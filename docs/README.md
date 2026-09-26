@@ -1,5 +1,9 @@
 # Documentation
 
+The current ownership, IO, and CUDA/PTX contracts are documented in
+[Migrating to owned values](migrate-to-owned-values.md),
+[Owned values](owned-values.md), and [Owned IO and CUDA/PTX](owned-io-ptx.md).
+
 This directory contains project documentation.
 
 ## User Guide
@@ -7,6 +11,9 @@ This directory contains project documentation.
 - The Felis Programming Language: [`docs/the-felis-programming-language/`](./the-felis-programming-language/)
 
 ## Design Notes
+
+- Compiler IR model, verification boundary, and numerical contracts:
+  [`docs/compiler-ir.md`](./compiler-ir.md).
 
 - Language design rationale: [`docs/language-design.md`](./language-design.md)
 - Builtin types and functions are documented as explicit source-level bindings
@@ -28,9 +35,11 @@ This directory contains project documentation.
   repository should not depend on external Rust crates or other non-Rust build
   tooling.
   This policy exists to keep behavior under project control as much as
-  possible, to reduce supply-chain and security risk, and to preserve a
-  realistic discipline for the self-hosted Felis compiler, where external
-  dependencies cannot be assumed.
+  possible and to reduce supply-chain and security risk. The current compiler
+  implementation is the Rust bootstrap in [`neco-rs/`](../neco-rs/); a
+  self-hosted Felis compiler is a future direction. Build and test the
+  bootstrap workspace from the repository root (`felis-lang/`) with
+  `cargo build --offline --workspace` and `cargo test --offline --workspace`.
 - [`std/`](../std/) is reserved for the Felis standard library.
 - [`tests/`](../tests/) is reserved for compiler test cases.
 - Documentation about how `std/` is organized should live in
@@ -39,3 +48,5 @@ This directory contains project documentation.
 - Documentation about how tests are organized should live in
   [`tests/README.md`](../tests/README.md) when repository-level guidance is
   needed.
+
+- [Owned values](owned-values.md): whole-unit ownership checking and IO-free array memory.

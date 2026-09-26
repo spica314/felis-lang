@@ -1,8 +1,8 @@
 # Introduction
 
-Felis is a programming language with prefix-style function calls, reference-based mutation, and typed effects such as IO.
+Felis is a programming language with prefix-style function calls, value-based ownership and typed effects such as IO.
 
-This book explains the basic language elements from a user's point of view. It focuses on the constructs needed to read and write small Felis programs: packages, entry points, values, functions, control flow, data types, references, collections, generics, and modules.
+This book explains the basic language elements from a user's point of view. It focuses on the constructs needed to read and write small Felis programs: packages, entry points, values, functions, control flow, data types, owned collections, generics, and modules.
 
 A minimal program looks like this:
 
@@ -26,8 +26,8 @@ To write a string to standard output, import and use IO from the standard librar
 
 #fn main : () #with IO {
     #let stdout : FileDescriptor <- IO::stdout;
-    #let message : & ArrayVL u8 = "Hello, world!\n";
-    #let _ : () <- IO::sys_write stdout message 14i32;
+    #let message = "Hello, world!\n";
+    #let _ <- IO::sys_write stdout message 14i32;
     ()
 }
 ```

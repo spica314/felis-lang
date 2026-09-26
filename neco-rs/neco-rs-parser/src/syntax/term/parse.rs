@@ -1,8 +1,8 @@
 use crate::lexer::{
-    TokenAmpersand, TokenAmpersandCaret, TokenArrow, TokenCharLiteral, TokenComma, TokenDot,
-    TokenDotArrow, TokenDoubleColon, TokenEquals, TokenIdentifier, TokenIntegerLiteral,
-    TokenKeyword, TokenKeywordKind, TokenLeftBrace, TokenLeftBracket, TokenLeftParen,
-    TokenRightBrace, TokenRightBracket, TokenRightParen, TokenSemicolon, TokenStringLiteral,
+    TokenArrow, TokenCharLiteral, TokenComma, TokenDot, TokenDotArrow, TokenDoubleColon,
+    TokenEquals, TokenIdentifier, TokenIntegerLiteral, TokenKeyword, TokenKeywordKind,
+    TokenLeftBrace, TokenLeftBracket, TokenLeftParen, TokenRightBrace, TokenRightBracket,
+    TokenRightParen, TokenSemicolon, TokenStringLiteral,
 };
 use crate::{Error, Parse, Result, Token};
 
@@ -90,7 +90,11 @@ fn parse_application_term(
     Ok(term)
 }
 
-fn parse_postfix_term(tokens: &[Token], i: &mut usize, option: TermParseOption) -> Result<Term> {
+pub(super) fn parse_postfix_term(
+    tokens: &[Token],
+    i: &mut usize,
+    option: TermParseOption,
+) -> Result<Term> {
     let mut term = parse_primary_term(tokens, i)?;
     loop {
         if TokenLeftBracket::parse(tokens, i)?.is_some() {
@@ -181,6 +185,33 @@ fn append_path_segment(term: Term, segment: TokenIdentifier) -> Result<Term> {
 }
 
 fn parse_primary_term(tokens: &[Token], i: &mut usize) -> Result<Term> {
+    if matches!(tokens.get(*i), Some(Token::Keyword(keyword)) if keyword.kind == TokenKeywordKind::Alloca)
+    {
+        return Err(Error::Message(
+            "`#alloca` has been removed; allocate owned arrays with the value API".to_string(),
+        ));
+    }
+    if let Some(Token::Keyword(keyword)) = tokens.get(*i) {
+        let removed = match keyword.kind {
+            TokenKeywordKind::Excl => Some("`#excl` has been removed with reference syntax"),
+            TokenKeywordKind::Borrow => Some("`#borrow` has been removed with reference syntax"),
+            _ => None,
+        };
+        if let Some(message) = removed {
+            return Err(Error::Message(message.to_string()));
+        }
+    }
+    if TokenKeyword::parse_with_option(tokens, i, Some(TokenKeywordKind::If))?.is_some() {
+        let branch = IfStatement::parse(tokens, i)?.ok_or_else(|| expected("if expression"))?;
+        branch.require_else()?;
+        return Ok(Term::If(branch));
+    }
+    if TokenKeyword::parse_with_option(tokens, i, Some(TokenKeywordKind::Loop))?.is_some() {
+        return Ok(Term::Loop(
+            LoopStatement::parse(tokens, i)?.ok_or_else(|| expected("loop expression"))?,
+        ));
+    }
+
     if TokenKeyword::parse_with_option(tokens, i, Some(TokenKeywordKind::Match))?.is_some() {
         return Ok(Term::Match(
             MatchExpression::parse(tokens, i)?.ok_or_else(|| expected("match expression"))?,
@@ -203,6 +234,17 @@ fn parse_primary_term(tokens: &[Token], i: &mut usize) -> Result<Term> {
             return Ok(Term::TypedBinder(binder));
         }
         let inner = Term::parse(tokens, i)?.ok_or_else(|| expected("grouped expression"))?;
+        if TokenComma::parse(tokens, i)?.is_some() {
+            let mut elements = vec![inner];
+            while TokenRightParen::parse(tokens, i)?.is_none() {
+                elements.push(Term::parse(tokens, i)?.ok_or_else(|| expected("tuple element"))?);
+                if TokenComma::parse(tokens, i)?.is_none() {
+                    expect_right_paren(tokens, i)?;
+                    break;
+                }
+            }
+            return Ok(Term::Tuple(elements));
+        }
         expect_right_paren(tokens, i)?;
         return Ok(Term::Group(Box::new(inner)));
     }
@@ -219,26 +261,13 @@ fn parse_primary_term(tokens: &[Token], i: &mut usize) -> Result<Term> {
         return Ok(Term::IntegerLiteral(number.lexeme));
     }
 
-    if TokenAmpersand::parse(tokens, i)?.is_some() {
-        return Ok(Term::Reference {
-            referent: Box::new(parse_application_term(
-                tokens,
-                i,
-                TermParseOption::default(),
-            )?),
-            exclusive: false,
-        });
-    }
-
-    if TokenAmpersandCaret::parse(tokens, i)?.is_some() {
-        return Ok(Term::Reference {
-            referent: Box::new(parse_application_term(
-                tokens,
-                i,
-                TermParseOption::default(),
-            )?),
-            exclusive: true,
-        });
+    if matches!(
+        tokens.get(*i),
+        Some(Token::Ampersand(_) | Token::AmpersandCaret(_))
+    ) {
+        return Err(Error::Message(
+            "source reference types `& T` and `&^ T` have been removed; pass and return owned values".to_string(),
+        ));
     }
 
     if is_path_start(tokens, *i) {
@@ -289,8 +318,11 @@ fn is_term_start(tokens: &[Token], i: usize) -> bool {
             if matches!(
                 keyword.kind,
                 TokenKeywordKind::Package
+                    | TokenKeywordKind::Alloca
                     | TokenKeywordKind::Match
                     | TokenKeywordKind::Forall
+                    | TokenKeywordKind::If
+                    | TokenKeywordKind::Loop
             )
     )
 }

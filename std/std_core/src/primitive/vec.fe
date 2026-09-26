@@ -1,100 +1,108 @@
 #use std_core::primitive::array::ArrayVL;
+#use std_core::primitive::array::arrayvl_new;
+#use std_core::primitive::array::arrayvl_resize;
 #use std_core::primitive::array::array_get;
 #use std_core::primitive::array::array_len;
 #use std_core::primitive::array::array_set;
-#use std_core::primitive::reference::ref_get;
-#use std_core::primitive::reference::ref_set;
-#use std_core::io::IO;
+#use std_core::primitive::array::array_free;
 #use std_core::primitive::i32::i32_add;
-#use std_core::primitive::i32::i32_gt;
 #use std_core::primitive::i32::i32_gte;
+#use std_core::primitive::i32::i32_gt;
 #use std_core::primitive::i32::i32_mul;
-#use std_core::primitive::i64::i64_from_i32;
 
+// Owned-only implementation. An ArrayVL stores capacity, while len records the
+// initialized prefix. Both travel together in the same linear value.
 #type Vec : (t : Type[0]) -> Type[0] {
-    vec : (t : Type[0]) -> ArrayVL t -> i64 -> Vec t,
+    vec : (t : Type[0]) -> ArrayVL t -> i32 -> Vec t,
 }
 
-#fn vec_arrayvl : (t : Type[0]) -> (array : Vec t) -> ArrayVL t {
-    #match array {
-        Vec::vec _ arrayvl _ => arrayvl,
+#fn vec_new : (t : Type[0]) -> (capacity : i32) -> Vec t {
+    Vec::vec t (std_core::primitive::array::arrayvl_new t capacity) 0i32
+}
+
+#fn vec_arrayvl : (t : Type[0]) -> (value : Vec t) -> ArrayVL t {
+    #match value { Vec::vec _ array _ => array, }
+}
+
+#fn vec_len : (t : Type[0]) -> (value : Vec t) -> (Vec t, i32) {
+    #match value {
+        Vec::vec _ array len => (Vec::vec t array len, len),
     }
 }
 
-#fn vec_capacity : (t : Type[0]) -> (array : Vec t) -> i32 #with IO {
-    #let arrayvl : ArrayVL t = vec_arrayvl t array;
-    array_len arrayvl
-}
-
-#fn vec_len : (t : Type[0]) -> (array : Vec t) -> i32 {
-    #match array {
-        Vec::vec _ _ len => i32_from_i64 len,
+#fn vec_capacity : (t : Type[0]) -> (value : Vec t) -> (Vec t, i32) {
+    #match value {
+        Vec::vec _ array len => {
+            #let (array, capacity) = std_core::primitive::array::array_len array;
+            (Vec::vec t array len, capacity)
+        },
     }
 }
 
-#fn vec_get : (t : Type[0]) -> (array : Vec t) -> (index : i32) -> t #with IO {
-    #let arrayvl : ArrayVL t = vec_arrayvl t array;
-    array_get arrayvl (i64_from_i32 index)
+#fn vec_get : (t : Type[0]) -> (value : Vec t) -> (index : i32) -> (Vec t, t) {
+    #match value {
+        Vec::vec _ array len => {
+            #let (array, capacity) = std_core::primitive::array::array_len array;
+            #let checked_index = #if std_core::primitive::i32::i32_gte index len { capacity } #else { index };
+            #let (array, element) = std_core::primitive::array::array_get array checked_index;
+            (Vec::vec t array len, element)
+        },
+    }
 }
 
-#fn vec_set : (t : Type[0]) -> (array : Vec t) -> (index : i32) -> (value : t) -> () #with IO {
-    #let arrayvl : ArrayVL t = vec_arrayvl t array;
-    #letref #excl arrayvl_ref : &^ ArrayVL t #borrow arrayvl;
-    array_set arrayvl_ref (i64_from_i32 index) value;
-    ()
+#fn vec_set : (t : Type[0]) -> (value : Vec t) -> (index : i32) -> (element : t) -> Vec t {
+    #match value {
+        Vec::vec _ array len => {
+            #let (array, capacity) = std_core::primitive::array::array_len array;
+            #let checked_index = #if std_core::primitive::i32::i32_gte index len { capacity } #else { index };
+            Vec::vec t (std_core::primitive::array::array_set array checked_index element) len
+        },
+    }
 }
 
-#fn vec_copy_into : (t : Type[0]) -> (source : Vec t) -> (dest_ref : &^ ArrayVL t) -> () #with IO {
-    #let index_ref : i32 = 0i32;
-    #let len : i32 = vec_len t source;
-    #letref #excl index_ref : &^ i32 #borrow index_ref;
-    #loop {
-        #let index : i32 <- ref_get i32 index_ref;
-        #if i32_gte index len {
-            #break;
-        };
-        #let value : t <- vec_get t source index;
-        array_set dest_ref index value;
-        #let next_index : i32 = i32_add index 1i32;
-        ref_set i32 index_ref next_index;
-    };
-    ()
+#fn vec_push : (t : Type[0]) -> (value : Vec t) -> (element : t) -> Vec t {
+    #match value {
+        Vec::vec _ array len => {
+            #let (array, capacity) = std_core::primitive::array::array_len array;
+            #let array = #if std_core::primitive::i32::i32_gte len capacity {
+                #let next_capacity = #if std_core::primitive::i32::i32_gt capacity 0i32 {
+                    std_core::primitive::i32::i32_mul capacity 2i32
+                } #else { 1i32 };
+                std_core::primitive::array::arrayvl_resize array next_capacity
+            } #else { array };
+            Vec::vec t (std_core::primitive::array::array_set array len element) (std_core::primitive::i32::i32_add len 1i32)
+        },
+    }
 }
 
-#fn vec_grow : (t : Type[0]) -> (array_ref : &^ Vec t) -> () #with IO {
-    #let array : Vec t <- ref_get (Vec t) array_ref;
-    #let capacity : i32 <- vec_capacity t array;
-    #let next_capacity_ref : i32 = 1i32;
-    #letref #excl next_capacity_ref : &^ i32 #borrow next_capacity_ref;
-    #if i32_gt capacity 0i32 {
-        ref_set i32 next_capacity_ref (i32_mul capacity 2i32);
-    };
-    #let next_capacity : i32 <- ref_get i32 next_capacity_ref;
-    #let arrayvl : ArrayVL t = vec_arrayvl t array;
-    #let next_arrayvl : ArrayVL t <- IO::arrayvl_new t next_capacity;
-    #letref #excl next_arrayvl_ref : &^ ArrayVL t #borrow next_arrayvl;
-    vec_copy_into t array next_arrayvl_ref;
-    #let _ : () <- IO::arrayvl_replace t arrayvl next_arrayvl;
-    ()
+#fn vec_copy_into : (t : Type[0]) -> (source : Vec t) -> (destination : ArrayVL t) -> (Vec t, ArrayVL t) {
+    #match source {
+        Vec::vec _ source_array len => {
+            #let (source_array, destination) = #loop
+                (source_array : ArrayVL t = source_array)
+                (destination : ArrayVL t = destination)
+                (index : i32 = 0i32) {
+                #if std_core::primitive::i32::i32_gte index len { #break (source_array, destination); };
+                #let (source_array, element) = std_core::primitive::array::array_get source_array index;
+                #let destination = std_core::primitive::array::array_set destination index element;
+                #continue source_array destination (std_core::primitive::i32::i32_add index 1i32);
+            };
+            (Vec::vec t source_array len, destination)
+        },
+    }
 }
 
-#fn vec_push : (t : Type[0]) -> (array_ref : &^ Vec t) -> (value : t) -> () #with IO {
-    #let array : Vec t <- ref_get (Vec t) array_ref;
-    #let len : i32 = vec_len t array;
-    #let capacity : i32 <- vec_capacity t array;
-    #if i32_gte len capacity {
-        vec_grow t array_ref;
-    };
-    #let grown_array : Vec t <- ref_get (Vec t) array_ref;
-    vec_set t grown_array len value;
-    ref_set (Vec t) array_ref (Vec::vec t (vec_arrayvl t grown_array) (i64_from_i32 (i32_add len 1i32)));
-    ()
+#fn vec_free : (t : Type[0]) -> (value : Vec t) -> () {
+    std_core::primitive::array::array_free (std_core::primitive::vec::vec_arrayvl t value)
 }
 
 #pub #use Vec;
+#pub #use vec_new;
 #pub #use vec_arrayvl;
-#pub #use vec_capacity;
 #pub #use vec_len;
+#pub #use vec_capacity;
 #pub #use vec_get;
 #pub #use vec_set;
 #pub #use vec_push;
+#pub #use vec_copy_into;
+#pub #use vec_free;

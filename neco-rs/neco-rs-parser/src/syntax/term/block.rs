@@ -1,5 +1,5 @@
 use super::{
-    IfStatement, LetRefStatement, LetStatement, LoopStatement,
+    IfStatement, LetStatement, TermParseOption,
     parse::{expect_right_brace, expect_semicolon, expected},
 };
 use super::{Statement, Term};
@@ -49,11 +49,9 @@ impl Parse for Block {
             if TokenKeyword::parse_with_option(tokens, &mut k, Some(TokenKeywordKind::LetRef))?
                 .is_some()
             {
-                let Some(statement) = LetRefStatement::parse(tokens, &mut k)? else {
-                    return Err(expected("let-ref statement"));
-                };
-                statements.push(Statement::LetRef(statement));
-                continue;
+                return Err(crate::Error::Message(
+                    "`#letref` has been removed; pass and return owned values".to_string(),
+                ));
             }
             if TokenKeyword::parse_with_option(tokens, &mut k, Some(TokenKeywordKind::If))?
                 .is_some()
@@ -61,30 +59,42 @@ impl Parse for Block {
                 let Some(statement) = IfStatement::parse(tokens, &mut k)? else {
                     return Err(expected("if statement"));
                 };
-                statements.push(Statement::If(statement));
-                continue;
-            }
-            if TokenKeyword::parse_with_option(tokens, &mut k, Some(TokenKeywordKind::Loop))?
-                .is_some()
-            {
-                let Some(statement) = LoopStatement::parse(tokens, &mut k)? else {
-                    return Err(expected("loop statement"));
-                };
-                statements.push(Statement::Loop(statement));
-                continue;
+                if TokenSemicolon::parse(tokens, &mut k)?.is_some() {
+                    statements.push(Statement::If(statement));
+                    continue;
+                }
+                statement.require_else()?;
+                tail = Some(Box::new(Term::If(statement)));
+                expect_right_brace(tokens, &mut k)?;
+                break;
             }
             if TokenKeyword::parse_with_option(tokens, &mut k, Some(TokenKeywordKind::Break))?
                 .is_some()
             {
+                let value = if matches!(tokens.get(k), Some(Token::Semicolon(_))) {
+                    None
+                } else {
+                    Some(Box::new(
+                        Term::parse(tokens, &mut k)?.ok_or_else(|| expected("break result"))?,
+                    ))
+                };
                 expect_semicolon(tokens, &mut k)?;
-                statements.push(Statement::Break);
+                statements.push(Statement::Break(value));
                 continue;
             }
             if TokenKeyword::parse_with_option(tokens, &mut k, Some(TokenKeywordKind::Continue))?
                 .is_some()
             {
+                let mut arguments = Vec::new();
+                while !matches!(tokens.get(k), Some(Token::Semicolon(_))) {
+                    arguments.push(super::parse::parse_postfix_term(
+                        tokens,
+                        &mut k,
+                        TermParseOption::default(),
+                    )?);
+                }
                 expect_semicolon(tokens, &mut k)?;
-                statements.push(Statement::Continue);
+                statements.push(Statement::Continue(arguments));
                 continue;
             }
 
@@ -92,7 +102,10 @@ impl Parse for Block {
                 return Err(expected("block statement or tail expression"));
             };
             if TokenSemicolon::parse(tokens, &mut k)?.is_some() {
-                statements.push(Statement::Expression(Box::new(expression)));
+                statements.push(match expression {
+                    Term::Loop(loop_expr) => Statement::Loop(loop_expr),
+                    other => Statement::Expression(Box::new(other)),
+                });
             } else {
                 tail = Some(Box::new(expression));
                 expect_right_brace(tokens, &mut k)?;

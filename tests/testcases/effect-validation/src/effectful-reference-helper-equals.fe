@@ -1,21 +1,14 @@
 #use std_core::io::IO;
-#use std_core::primitive::reference::ref_get;
-#use std_core::primitive::reference::ref_set;
-#use std_core::primitive::i32::i32_add;
 
 #entrypoint main;
 
-#fn add_into_ref : (value_ref : &^ i32) -> (delta : i32) -> i32 #with IO {
-    #let value : i32 <- ref_get i32 value_ref;
-    #let next_value : i32 = i32_add value delta;
-    ref_set i32 value_ref next_value;
-    ref_get i32 value_ref
+#fn effectful_value : (value : i32) -> i32 #with IO {
+    #let _ <- IO::stdout;
+    value
 }
 
 #fn main : () #with IO {
-    #let value : i32 = 40i32;
-    #letref #excl value_ref : &^ i32 #borrow value;
-    #let code : i32 = add_into_ref value_ref 2i32;
-    #let _ : () <- IO::sys_exit code;
+    #let result : i32 = effectful_value 42i32;
+    #let _ : () <- IO::sys_exit result;
     ()
 }

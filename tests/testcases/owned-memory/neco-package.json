@@ -1,0 +1,4 @@
+{
+    "name": "owned-memory",
+    "felis-bin-entrypoints": ["src/main.fe"]
+}

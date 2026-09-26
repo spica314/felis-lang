@@ -23,10 +23,12 @@ Access fields with `value.field`.
 #let sum : i32 = i32_add span.start span.end;
 ```
 
-Felis also supports `#struct(rc)`. It is declared like an ordinary struct and can be used with field access and references.
+Resource fields move with their containing struct; a struct containing an owner
+is itself linear. Automatic `#struct(rc)` declarations have been removed. Use
+an explicit `Rc T` handle for immutable shared payloads.
 
 ```felis
-#struct(rc) Point : Type[0] {
+#struct Point : Type[0] {
     x : i32,
     y : i32,
 }
@@ -60,10 +62,12 @@ Use `#match` to inspect values.
 }
 ```
 
-Recursive types use `#type(rc)`.
+Recursive types use ordinary algebraic declarations. Automatic `#type(rc)`
+reference counting has been removed; shared immutable values use explicit
+`Rc T` operations documented in [Owned Values and Memory](./ch-08-owned-values-and-memory.md).
 
 ```felis
-#type(rc) List : Type[0] {
+#type List : Type[0] {
     nil : List,
     cons : i32 -> List -> List,
 }

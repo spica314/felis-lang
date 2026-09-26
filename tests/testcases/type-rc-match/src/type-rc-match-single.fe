@@ -2,7 +2,7 @@
 #use std_core::primitive::i32::i32;
 #use std_core::primitive::i32::i32_add;
 
-#type(rc) Value : Type[0] {
+#type Value : Type[0] {
     single : i32 -> Value,
     pair : i32 -> i32 -> Value,
 }

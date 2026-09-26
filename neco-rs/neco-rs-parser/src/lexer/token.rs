@@ -651,6 +651,7 @@ pub enum TokenKeywordKind {
     Match,
     Let,
     LetRef,
+    Alloca,
     Loop,
     Use,
     Mod,

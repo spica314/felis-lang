@@ -7,18 +7,15 @@ use crate::{Error, Result};
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum LoweredType {
     Unit,
+    Tuple(Vec<LoweredType>),
     TypeUniverse,
+    Rc(Box<LoweredType>),
     Nominal(String),
     AppliedNominal(String),
     ArrayVl(ArrayElementType),
     ArrayVlPtx(ArrayElementType),
     Array(ArrayElementType, usize),
     UnsizedArray(ArrayElementType),
-    Reference {
-        referent: Box<LoweredType>,
-        exclusive: bool,
-        display: String,
-    },
 }
 
 pub(crate) fn validate_value_against_type(
@@ -26,12 +23,43 @@ pub(crate) fn validate_value_against_type(
     ty: &Term,
     program: &LoweredProgram,
 ) -> Result<()> {
+    if let Value::StoredAdt { ty: actual, .. } = value
+        && !same_type(actual, ty)
+    {
+        return Err(Error::Unsupported(
+            "stored ADT type arguments mismatch".into(),
+        ));
+    }
+    if let Value::CopyAdt { ty: actual, .. } = value {
+        return if same_type(actual, ty) {
+            Ok(())
+        } else {
+            Err(Error::Unsupported("copy ADT type mismatch".into()))
+        };
+    }
+    if let Some(payload) = super::owned_rc::payload_type(ty) {
+        return if matches!(value, Value::Rc { payload: actual, .. } if same_type(actual, payload)) {
+            Ok(())
+        } else {
+            Err(Error::Unsupported("Rc payload type mismatch".into()))
+        };
+    }
     let expected = LoweredType::from_term(ty, false)?;
+    if matches!(expected, LoweredType::Nominal(ref n) if n == "StaticBytes") {
+        return if matches!(value, Value::StaticBytes { .. }) {
+            Ok(())
+        } else {
+            Err(Error::Unsupported("expected StaticBytes".into()))
+        };
+    }
     validate_value_against_lowered_type(value, &expected, &render_term(ty), program)
 }
 
 impl LoweredType {
     fn from_term(ty: &Term, allow_unsized_array: bool) -> Result<Self> {
+        if let Some(payload) = super::owned_rc::payload_type(ty) {
+            return Ok(Self::Rc(Box::new(Self::from_term(payload, false)?)));
+        }
         if is_type_universe_annotation(ty) {
             return Ok(Self::TypeUniverse);
         }
@@ -41,6 +69,10 @@ impl LoweredType {
         }
 
         if let Some(element_type) = parse_ptx_slice_type_annotation(ty)? {
+            return Ok(Self::ArrayVlPtx(element_type));
+        }
+
+        if let Some(element_type) = parse_ptx_owner_type_annotation(ty)? {
             return Ok(Self::ArrayVlPtx(element_type));
         }
 
@@ -59,16 +91,14 @@ impl LoweredType {
         }
 
         match ty {
-            Term::Reference {
-                referent,
-                exclusive,
-            } => Ok(Self::Reference {
-                referent: Box::new(Self::from_term(referent, true)?),
-                exclusive: *exclusive,
-                display: render_reference_term(referent, *exclusive),
-            }),
             Term::Group(inner) => Self::from_term(inner, allow_unsized_array),
             Term::Unit => Ok(Self::Unit),
+            Term::Tuple(elements) => Ok(Self::Tuple(
+                elements
+                    .iter()
+                    .map(|ty| Self::from_term(ty, false))
+                    .collect::<Result<_>>()?,
+            )),
             Term::Path(path)
                 if path.token_keyword_package.is_none() && path.segments.len() == 1 =>
             {
@@ -103,9 +133,43 @@ fn validate_value_against_lowered_type(
     display: &str,
     program: &LoweredProgram,
 ) -> Result<()> {
-    if matches!(value, Value::Reference { .. })
-        && !matches!(expected, LoweredType::Reference { .. })
-    {
+    if let LoweredType::Rc(payload) = expected {
+        return if matches!(value, Value::Rc { payload: actual, .. } if LoweredType::from_term(actual, false).is_ok_and(|actual| actual == **payload))
+        {
+            Ok(())
+        } else {
+            Err(Error::Unsupported("Rc payload type mismatch".into()))
+        };
+    }
+    if matches!(expected, LoweredType::Nominal(n) if n == "StaticBytes") {
+        return if matches!(value, Value::StaticBytes { .. }) {
+            Ok(())
+        } else {
+            Err(Error::Unsupported("expected StaticBytes".into()))
+        };
+    }
+    if let Value::CopyAdt { ty, .. } = value {
+        return if LoweredType::from_term(ty, false)? == *expected {
+            Ok(())
+        } else {
+            Err(Error::Unsupported("copy ADT type mismatch".into()))
+        };
+    }
+    if let Value::StoredAdt { ty, .. } = value {
+        if &LoweredType::from_term(ty, false)? == expected {
+            return Ok(());
+        }
+        return Err(Error::Unsupported("stored ADT type mismatch".into()));
+    }
+    if let LoweredType::Tuple(types) = expected {
+        if let Value::Tuple(values) = value {
+            if values.len() == types.len() {
+                for (value, ty) in values.iter().zip(types) {
+                    validate_value_against_lowered_type(value, ty, display, program)?;
+                }
+                return Ok(());
+            }
+        }
         return Err(Error::Unsupported(format!(
             "expected a value of type `{display}` but got {value:?}"
         )));
@@ -182,17 +246,6 @@ fn validate_value_against_lowered_type(
         return Ok(());
     }
 
-    if let LoweredType::Reference {
-        referent,
-        exclusive,
-        display,
-    } = expected
-    {
-        return validate_reference_value_against_lowered_type(
-            value, referent, *exclusive, display, program,
-        );
-    }
-
     match expected {
         LoweredType::Unit => {
             if matches!(value, Value::Unit) {
@@ -251,207 +304,11 @@ pub(super) fn is_type_universe_annotation(ty: &Term) -> bool {
 
 fn is_type_argument(term: &Term) -> bool {
     matches!(
-        term,
-        Term::Unit
-            | Term::Path(_)
-            | Term::Application { .. }
-            | Term::Reference { .. }
-            | Term::Arrow(_)
+        super::ungroup(term),
+        Term::Tuple(_) | Term::Unit | Term::Path(_) | Term::Application { .. } | Term::Arrow(_)
     )
 }
-
-fn validate_reference_value_against_lowered_type(
-    value: &Value,
-    referent: &LoweredType,
-    exclusive: bool,
-    display: &str,
-    program: &LoweredProgram,
-) -> Result<()> {
-    if let Value::Reference {
-        value,
-        exclusive: actual_exclusive,
-    } = value
-    {
-        if exclusive && !actual_exclusive {
-            return Err(Error::Unsupported(format!(
-                "expected a value of type `{display}` but got {value:?}"
-            )));
-        }
-        return validate_value_against_lowered_type(value, referent, display, program);
-    }
-
-    if exclusive && aggregate_value_requires_reference(value) {
-        return Err(Error::Unsupported(format!(
-            "expected a value of type `{display}` but got {value:?}"
-        )));
-    }
-
-    if let LoweredType::ArrayVl(element_type) = referent {
-        return match value {
-            Value::StaticSlice { .. } if *element_type == ArrayElementType::U8 => Ok(()),
-            Value::Array {
-                element_type: actual_element_type,
-                kind: ArrayKind::Dynamic,
-                ..
-            } if actual_element_type == element_type => Ok(()),
-            Value::RuntimeArg(_) if *element_type == ArrayElementType::U8 => Ok(()),
-            _ => Err(Error::Unsupported(format!(
-                "expected a value of type `{display}` but got {value:?}"
-            ))),
-        };
-    }
-
-    if let LoweredType::ArrayVlPtx(element_type) = referent {
-        return match value {
-            Value::Array {
-                element_type: actual_element_type,
-                kind: ArrayKind::DeviceDynamic,
-                ..
-            } if actual_element_type == element_type => Ok(()),
-            _ => Err(Error::Unsupported(format!(
-                "expected a value of type `{display}` but got {value:?}"
-            ))),
-        };
-    }
-
-    if let LoweredType::UnsizedArray(element_type) = referent {
-        return match value {
-            Value::StaticSlice { .. } if *element_type == ArrayElementType::U8 => Ok(()),
-            Value::Array {
-                element_type: actual_element_type,
-                kind: ArrayKind::Dynamic,
-                ..
-            } if actual_element_type == element_type => Ok(()),
-            _ => Err(Error::Unsupported(format!(
-                "expected a value of type `{display}` but got {value:?}"
-            ))),
-        };
-    }
-
-    if let LoweredType::Array(element_type, len) = referent {
-        let Value::Array {
-            slot,
-            element_type: actual_element_type,
-            kind: ArrayKind::Fixed,
-        } = value
-        else {
-            return Err(Error::Unsupported(format!(
-                "expected a value of type `{display}` but got {value:?}"
-            )));
-        };
-        if actual_element_type != element_type {
-            return Err(Error::Unsupported(format!(
-                "expected a value of type `{display}` but got {value:?}"
-            )));
-        }
-        let actual_len = program
-            .arrays
-            .iter()
-            .find(|array| array.slot == *slot)
-            .map(|array| array.len)
-            .ok_or_else(|| {
-                Error::Unsupported(format!("unknown array slot `{slot}` while checking type"))
-            })?;
-        if actual_len != *len {
-            return Err(Error::Unsupported(format!(
-                "expected a value of type `{display}` but got {value:?}"
-            )));
-        }
-        return Ok(());
-    }
-
-    match referent {
-        LoweredType::Nominal(type_name) => match type_name.as_str() {
-            "i32"
-                if matches!(
-                    value,
-                    Value::I32Reference {
-                        exclusive: actual_exclusive,
-                        ..
-                    } if !exclusive || *actual_exclusive
-                ) =>
-            {
-                Ok(())
-            }
-            "i64"
-                if matches!(
-                    value,
-                    Value::I64Reference {
-                        exclusive: actual_exclusive,
-                        ..
-                    } if !exclusive || *actual_exclusive
-                ) =>
-            {
-                Ok(())
-            }
-            "f32"
-                if matches!(
-                    value,
-                    Value::F32Reference {
-                        exclusive: actual_exclusive,
-                        ..
-                    } if !exclusive || *actual_exclusive
-                ) =>
-            {
-                Ok(())
-            }
-            "u8" if matches!(
-                value,
-                Value::U8Reference {
-                    exclusive: actual_exclusive,
-                    ..
-                } if !exclusive || *actual_exclusive
-            ) =>
-            {
-                Ok(())
-            }
-            "bool"
-                if matches!(
-                    value,
-                    Value::BoolReference {
-                        exclusive: actual_exclusive,
-                        ..
-                    } if !exclusive || *actual_exclusive
-                ) =>
-            {
-                Ok(())
-            }
-            "PathBuf" if matches!(value, Value::PathBuf { .. }) => Ok(()),
-            type_name => match value {
-                Value::Constructor(constructor) if constructor.type_name == *type_name => Ok(()),
-                Value::Struct(struct_value) if struct_value.type_name == *type_name => Ok(()),
-                _ => Err(Error::Unsupported(format!(
-                    "expected a value of type `{display}` but got {value:?}"
-                ))),
-            },
-        },
-        LoweredType::AppliedNominal(type_name) => match value {
-            Value::Constructor(constructor) if constructor.type_name == *type_name => Ok(()),
-            Value::Struct(struct_value) if struct_value.type_name == *type_name => Ok(()),
-            _ => Err(Error::Unsupported(format!(
-                "expected a value of type `{display}` but got {value:?}"
-            ))),
-        },
-        _ => Err(Error::Unsupported(format!(
-            "unsupported reference type `{display}`"
-        ))),
-    }
-}
-
-fn aggregate_value_requires_reference(value: &Value) -> bool {
-    matches!(
-        value,
-        Value::Reference { .. }
-            | Value::Constructor(_)
-            | Value::Struct(_)
-            | Value::StaticSlice { .. }
-            | Value::RuntimeArg(_)
-            | Value::PathBuf { .. }
-            | Value::Array { .. }
-    )
-}
-
-fn parse_array_type_annotation(ty: &Term) -> Result<Option<(ArrayElementType, usize)>> {
+pub(super) fn parse_array_type_annotation(ty: &Term) -> Result<Option<(ArrayElementType, usize)>> {
     let Term::Application { callee, arguments } = ty else {
         return Ok(None);
     };
@@ -496,7 +353,7 @@ fn parse_unsized_array_type_annotation(ty: &Term) -> Result<Option<ArrayElementT
     parse_array_element_type(element_type_term, "Array").map(Some)
 }
 
-fn parse_slice_type_annotation(ty: &Term) -> Result<Option<ArrayElementType>> {
+pub(super) fn parse_slice_type_annotation(ty: &Term) -> Result<Option<ArrayElementType>> {
     let Term::Application { callee, arguments } = ty else {
         return Ok(None);
     };
@@ -518,16 +375,26 @@ fn parse_slice_type_annotation(ty: &Term) -> Result<Option<ArrayElementType>> {
 }
 
 fn parse_ptx_slice_type_annotation(ty: &Term) -> Result<Option<ArrayElementType>> {
+    parse_device_array_type_annotation(ty, "DeviceView")
+}
+
+fn parse_ptx_owner_type_annotation(ty: &Term) -> Result<Option<ArrayElementType>> {
+    parse_device_array_type_annotation(ty, "ArrayVLPTX")
+}
+
+fn parse_device_array_type_annotation(
+    ty: &Term,
+    type_name: &str,
+) -> Result<Option<ArrayElementType>> {
     let Term::Application { callee, arguments } = ty else {
         return Ok(None);
     };
     let Term::Path(path) = callee.as_ref() else {
         return Ok(None);
     };
-    if !is_simple_type_path(path, "ArrayVLPTX") {
+    if !is_simple_type_path(path, type_name) {
         return Ok(None);
     }
-    let type_name = "ArrayVLPTX";
 
     let [element_type_term] = arguments.as_slice() else {
         return Err(Error::Unsupported(format!(
@@ -725,9 +592,17 @@ fn parse_prefixed_u8_digits(digits: &str) -> std::result::Result<u8, ()> {
     }
 }
 
-fn render_term(term: &Term) -> String {
+pub(super) fn render_term(term: &Term) -> String {
     match term {
         Term::Unit => "()".to_string(),
+        Term::Tuple(elements) => format!(
+            "({},)",
+            elements
+                .iter()
+                .map(render_term)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
         Term::StringLiteral(value) => format!("{value:?}"),
         Term::CharLiteral(value) => format!("{value:?}"),
         Term::IntegerLiteral(value) => value.clone(),
@@ -749,6 +624,8 @@ fn render_term(term: &Term) -> String {
         }
         Term::Group(inner) => format!("({})", render_term(inner)),
         Term::TypedBinder(binder) => format!("({} : {})", binder.name, render_term(&binder.ty)),
+        Term::If(_) => "#if { ... } #else { ... }".to_string(),
+        Term::Loop(_) => "#loop { ... }".to_string(),
         Term::Block(_) => "{ ... }".to_string(),
         Term::Match(_) => "#match { ... }".to_string(),
         Term::Application { callee, arguments } => {
@@ -770,10 +647,6 @@ fn render_term(term: &Term) -> String {
                 .join(", ");
             format!("{rendered_path} {{ {rendered_fields} }}")
         }
-        Term::Reference {
-            referent,
-            exclusive,
-        } => render_reference_term(referent, *exclusive),
         Term::Arrow(arrow) => {
             let lhs = match &arrow.parameter {
                 ArrowParameter::Binder(binder) => {
@@ -791,14 +664,6 @@ fn render_term(term: &Term) -> String {
                 render_term(&forall.body)
             )
         }
-    }
-}
-
-fn render_reference_term(referent: &Term, exclusive: bool) -> String {
-    if exclusive {
-        format!("&^ {}", render_term(referent))
-    } else {
-        format!("& {}", render_term(referent))
     }
 }
 
@@ -834,4 +699,27 @@ pub(super) fn nul_terminated_bytes(value: &str) -> Vec<u8> {
     let mut bytes = value.as_bytes().to_vec();
     bytes.push(0);
     bytes
+}
+
+pub(super) fn same_type(a: &Term, b: &Term) -> bool {
+    match (super::ungroup(a), super::ungroup(b)) {
+        (
+            Term::Application {
+                callee: a,
+                arguments: aa,
+            },
+            Term::Application {
+                callee: b,
+                arguments: ba,
+            },
+        ) => {
+            same_type(a, b)
+                && aa.len() == ba.len()
+                && aa.iter().zip(ba).all(|(a, b)| same_type(a, b))
+        }
+        (Term::Tuple(a), Term::Tuple(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same_type(a, b))
+        }
+        (a, b) => render_term(a) == render_term(b),
+    }
 }

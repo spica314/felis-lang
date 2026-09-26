@@ -1,36 +1,46 @@
 # Tests
 
-This directory is reserved for compiler-facing test cases.
+This directory contains compiler-facing Felis programs and package fixtures.
+Source-level fixtures live under [`testcases/`](./testcases/); production Felis
+code such as the standard library lives under [`std/`](../std/).
 
-## Purpose
+## Runtime fixtures
 
-- Place compiler validation inputs under `tests/`.
-- Keep production-oriented Felis code such as the standard library under
-  [`std/`](../std/).
+`cargo test -p neco-rs --test runtime_fixtures` compiles and runs Linux x86-64
+ELF fixtures for values, control flow, arrays, standard-library code, IO, SAT,
+and the host ray-tracing path. On other hosts, set `NECO_RS_TEST_QEMU` to a
+compatible runner such as `qemu-x86_64`.
 
-## Directory Policy
+CUDA Driver API fixtures are ignored by default because they require a CUDA
+driver and `libcuda.so` at link and run time. On a CUDA-capable host, run an
+ignored fixture with `NECO_RS_TEST_CUDA=1`:
 
-- `tests/` is the canonical top-level location for compiler tests.
-- Source-level test programs and small package-shaped test fixtures should live
-  under [`tests/testcases/`](./testcases/).
+```sh
+NECO_RS_TEST_CUDA=1 cargo test -p neco-rs compiles_and_runs_cuda_cu_init_fixture -- --ignored --exact
+```
 
-## Current Layout
+## Ownership, IO, and PTX
 
-- `testcases/` contains compiler test inputs, including Felis source files and
-  package-shaped fixtures.
+The `owned_memory` tests cover linear arrays, strings, paths, explicit Rc,
+JSON, allocation failures, and normal-path release. Several tracing checks use
+Python 3 and `ptrace` to count actual mmap/munmap calls and inject allocation
+failure. `owned_io` tests cover owner returns on syscall success and failure,
+EOF, short reads and writes, argv copies, panic, and DeviceView PTX generation.
 
-## Runtime Execution Tests
+CUDA tests for owned buffers, all supported element types, transfers, repeated
+launches, and driver failures are ignored unless a CUDA driver is available:
 
-- Tests that actually execute generated ELF binaries run the Linux x86_64
-  output directly on Linux x86_64 hosts.
-- On other hosts, or when explicit emulation is desired, set
-  `NECO_RS_TEST_QEMU` to a compatible runner such as `qemu-x86_64`.
-- CUDA Driver API runtime fixtures are ignored by default because they require
-  a working CUDA driver installation and `libcuda.so` to be available to the
-  native linker and dynamic loader.
-- To run a CUDA fixture on a CUDA-capable host, explicitly run the ignored
-  test with `NECO_RS_TEST_CUDA=1`, for example:
+```sh
+cargo test -p neco-rs owned_io_cuda_ -- --ignored --test-threads=1
+NECO_RS_TEST_CUDA=1 cargo test --workspace cuda -- --ignored --test-threads=1
+```
 
-  ```sh
-  NECO_RS_TEST_CUDA=1 cargo test -p neco-rs compiles_and_runs_cuda_cu_init_fixture -- --ignored --exact
-  ```
+The host ray-tracing test lowers the complete project and generates PTX without
+requiring a GPU. GPU image checks keep the four-pixel, four-sample golden image;
+they do not render the full scene. GPT-2 checks use synthetic short safetensors
+prefixes and do not download or run a model.
+
+The compiler now checks ownership in the normal path. The former unit suites
+that asserted reference operations or their intermediate lowering IR were
+removed; the migrated source fixtures and owned memory/IO tests exercise the
+current contracts.

@@ -1,39 +1,23 @@
-#use std_core::primitive::reference::ref_get;
 #use std_core::io::IO;
-#use std_core::primitive::i32::i32;
 #use std_core::primitive::i32::i32_add;
 
-#type(rc) List : Type[0] {
+#type List : Type[0] {
     nil : List,
     cons : i32 -> List -> List,
 }
 
-#fn head_value : (head_ref : & i32) -> i32 #with IO {
-    (ref_get i32 head_ref)
-}
-
-#fn list_sum_ref : (list_ref : & List) -> i32 #with IO {
-    #match list_ref {
+#fn list_sum : (list : List) -> i32 {
+    #match list {
         List::nil => 0i32,
-        List::cons head tail => {
-            #let head_code : i32 = ref_get i32 head;
-            #match tail {
-                List::nil => head_code,
-                List::cons next_head _ => {
-                    #let next_code : i32 = ref_get i32 next_head;
-                    i32_add head_code next_code
-                }
-            }
-        }
+        List::cons head tail => i32_add head (list_sum tail),
     }
 }
 
 #entrypoint main;
 
 #fn main : () #with IO {
-    #let list : List = List::cons 20i32 (List::cons 22i32 List::nil);
-    #letref list_ref : & List #borrow list;
-    #let code : i32 <- list_sum_ref list_ref;
+    #let list = List::cons 20i32 (List::cons 22i32 List::nil);
+    #let code = list_sum list;
     #let _ : () <- IO::sys_exit code;
     ()
 }

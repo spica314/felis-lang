@@ -1,5 +1,4 @@
 #use std_core::io::IO;
-#use std_core::primitive::reference::ref_set;
 #use std_core::primitive::i32::i32;
 
 #entrypoint main;

@@ -1,5 +1,5 @@
 use super::TermParseOption;
-use super::parse::{expect_semicolon, expected};
+use super::parse::expected;
 use super::{Block, ElseBranch, Term};
 use crate::lexer::{TokenKeyword, TokenKeywordKind};
 use crate::{Parse, Result, Token};
@@ -53,14 +53,21 @@ impl Parse for IfStatement {
             } else {
                 None
             };
-        if !matches!(else_branch, Some(ElseBranch::If(_))) {
-            expect_semicolon(tokens, &mut k)?;
-        }
         *i = k;
         Ok(Some(Self {
             condition: Box::new(condition),
             then_block,
             else_branch,
         }))
+    }
+}
+
+impl IfStatement {
+    pub(crate) fn require_else(&self) -> Result<()> {
+        match &self.else_branch {
+            Some(ElseBranch::Block(_)) => Ok(()),
+            Some(ElseBranch::If(branch)) => branch.require_else(),
+            None => Err(expected("`#else` in if expression")),
+        }
     }
 }

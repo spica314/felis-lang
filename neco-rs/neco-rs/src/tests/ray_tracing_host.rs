@@ -1,0 +1,151 @@
+use std::fs;
+use std::path::PathBuf;
+use std::process::Command;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use neco_rs_parser::{ParsedPackage, ParsedRoot, parse_root, parse_source};
+
+use super::codegen_cli::parse_inline_binary_package;
+use crate::cli::set_output_executable;
+use crate::codegen::{
+    EntryAbi, build_linux_x86_64_program_executable, build_linux_x86_64_program_image,
+};
+use crate::linker::link_linux_x86_64_libc_start_executable;
+use crate::lowering::lower_package_to_program;
+
+const SOURCE: &str = include_str!(
+    "../../../../projects/ray-tracing-in-one-weekend-using-ptx/ray-tracing-in-one-weekend-using-ptx-bin/src/main.fe"
+);
+
+fn project_package() -> ParsedPackage {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../projects/ray-tracing-in-one-weekend-using-ptx");
+    let ParsedRoot::Workspace(mut workspace) = parse_root(root).expect("parse ray tracer") else {
+        panic!("expected workspace");
+    };
+    assert_eq!(workspace.packages.len(), 1);
+    workspace.packages.remove(0)
+}
+
+#[test]
+fn ray_tracing_host_lowers_actual_project_and_generates_ptx() {
+    let program = lower_package_to_program(&project_package()).expect("lower complete ray tracer");
+    assert_eq!(program.compiled_ptx.len(), 1);
+    let ptx = &program.data[program.compiled_ptx[0].data_index];
+    assert!(String::from_utf8_lossy(ptx).contains(".entry render_kernel"));
+    let image = build_linux_x86_64_program_image(&program, EntryAbi::LibcMain);
+    assert!(!image.code.is_empty());
+    assert!(
+        image
+            .external_calls
+            .iter()
+            .any(|call| call.symbol == "cuLaunchKernel")
+    );
+}
+
+#[test]
+fn ray_tracing_host_rejects_external_io_with_equals() {
+    let mut package = project_package();
+    let source = SOURCE.replace("<- IO::cu_init", "= IO::cu_init");
+    let file = package
+        .source_files
+        .iter_mut()
+        .find(|f| f.path.ends_with("src/main.fe"))
+        .unwrap();
+    let (tokens, syntax) = parse_source(&source).unwrap();
+    file.tokens = tokens;
+    file.syntax = syntax.unwrap();
+    let error = lower_package_to_program(&package).unwrap_err().to_string();
+    assert!(error.contains("IO expression must be bound"), "{error}");
+}
+
+#[test]
+fn ray_tracing_host_formats_pixels_with_reused_buffer() {
+    let imports = SOURCE
+        .lines()
+        .filter(|line| line.starts_with("#use "))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let helpers = SOURCE
+        .split("#fn append_byte")
+        .nth(1)
+        .unwrap()
+        .split("#fn main")
+        .next()
+        .unwrap();
+    let source = format!(
+        r#"{imports}
+        #fn append_byte{helpers}
+        #entrypoint main;
+        #fn main : () #with IO {{
+            #let stdout : FileDescriptor <- IO::stdout;
+            #let buffer = arrayvl_new u8 16i32;
+            #let buffer <- write_pixel stdout buffer 0i32 9i32 10i32;
+            #let buffer <- write_pixel stdout buffer 99i32 100i32 255i32;
+            #let buffer <- write_pixel stdout buffer 0i32 9i32 10i32;
+            array_free buffer;
+            ()
+        }}
+    "#
+    );
+    let package = parse_inline_binary_package("ray-tracing-host", &source);
+    let program = lower_package_to_program(&package).expect("lower pixel formatting");
+    let root = temp_dir("pixels");
+    fs::create_dir_all(&root).unwrap();
+    let executable = root.join("pixels");
+    fs::write(
+        &executable,
+        build_linux_x86_64_program_executable(&program)
+            .to_bytes()
+            .unwrap(),
+    )
+    .unwrap();
+    set_output_executable(&executable).unwrap();
+    let output = Command::new(&executable)
+        .output()
+        .expect("run pixel formatting");
+    assert!(output.status.success());
+    assert_eq!(output.stdout, b"0 9 10\n99 100 255\n0 9 10\n");
+    assert!(output.stderr.is_empty());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn ray_tracing_host_links_large_static_data_without_cuda() {
+    let package = parse_inline_binary_package(
+        "ray-tracing-large-data",
+        r#"
+        #entrypoint main;
+        #fn main : () #with IO {
+            #let stdout : FileDescriptor <- IO::stdout;
+            #let text = "ok\n";
+            #let _ <- IO::sys_write stdout text 3i32;
+            ()
+        }
+    "#,
+    );
+    let mut program = lower_package_to_program(&package).unwrap();
+    // Exceed the fixed 64 KiB gap between rodata and the argv/BSS address.
+    program.data.push(vec![b'x'; 0x13000]);
+    let image = build_linux_x86_64_program_image(&program, EntryAbi::LibcMain);
+    assert!(!image.requires_argv);
+    let root = temp_dir("large-data");
+    fs::create_dir_all(&root).unwrap();
+    let executable = root.join("large-data");
+    link_linux_x86_64_libc_start_executable(&image, &[], &executable).expect("link large rodata");
+    let output = Command::new(&executable)
+        .output()
+        .expect("run large rodata executable");
+    assert!(output.status.success());
+    assert_eq!(output.stdout, b"ok\n");
+    assert!(output.stderr.is_empty());
+    fs::remove_dir_all(root).unwrap();
+}
+
+fn temp_dir(label: &str) -> PathBuf {
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    std::env::temp_dir().join(format!("neco-ray-host-{label}-{unique}"))
+}

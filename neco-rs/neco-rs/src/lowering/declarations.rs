@@ -362,7 +362,9 @@ pub(super) fn pure_function_from_decl(function: &FunctionDeclaration) -> Result<
     })
 }
 
-fn statement_function_from_decl(function: &FunctionDeclaration) -> Result<StatementFunction> {
+pub(super) fn statement_function_from_decl(
+    function: &FunctionDeclaration,
+) -> Result<StatementFunction> {
     validate_function_effect(function)?;
 
     let mut parameter_names = HashSet::new();

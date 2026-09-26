@@ -6,7 +6,7 @@
     pair : i32 -> i32 -> Choice,
 }
 
-#pub #type(rc) List : Type[0] {
+#pub #type List : Type[0] {
     nil : List,
     cons : i32 -> List -> List,
 }

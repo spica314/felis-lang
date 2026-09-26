@@ -100,11 +100,37 @@ fn package_has_zero_arg_pure_function(
     Ok(false)
 }
 
-pub(super) fn collect_callable_packages(package: &ParsedPackage) -> Result<Vec<ParsedPackage>> {
+// Include public owned library modules and type declarations alongside the
+// standard builtin declarations for every compilation unit.
+pub(super) fn collect_owned_packages(package: &ParsedPackage) -> Result<Vec<ParsedPackage>> {
     let mut packages = resolve_workspace_dependency_packages(package)?;
-    packages.extend(find_standard_packages(package)?);
+    let mut standard = find_standard_packages(package)?;
+    for p in &mut standard {
+        for file in &mut p.source_files {
+            if !is_owned_standard_module(&file.path)
+                && !file.path.ends_with("std_core/src/result.fe")
+                && !file.path.ends_with("std_core/src/option.fe")
+            {
+                if file.path.ends_with("path.fe") {
+                    file.syntax.items.clear();
+                } else {
+                    file.syntax
+                        .items
+                        .retain(|i| matches!(i, Item::BindBuiltin(_) | Item::Mod(_)));
+                }
+            }
+        }
+    }
+    packages.extend(standard);
     packages.push(package.clone());
     Ok(packages)
+}
+
+fn is_owned_standard_module(path: &Path) -> bool {
+    path.ends_with("primitive/vec.fe")
+        || path.ends_with("string.fe")
+        || path.ends_with("path.fe")
+        || path.ends_with("std_json/src/lib.fe")
 }
 
 fn resolve_workspace_dependency_packages(package: &ParsedPackage) -> Result<Vec<ParsedPackage>> {

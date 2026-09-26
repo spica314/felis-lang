@@ -1,20 +1,34 @@
 #use std_core::io::IO;
 #use std_core::io::FileDescriptor;
 #use std_core::path::PathBuf;
+#use std_core::path::pathbuf_new;
+#use std_core::path::pathbuf_push;
+#use std_core::path::pathbuf_pop;
+#use std_core::path::pathbuf_free;
+#use std_core::primitive::array::array_new;
+#use std_core::primitive::array::array_get;
+#use std_core::primitive::array::array_free;
+#use std_core::string::string_from_static;
+#use std_core::string::string_free;
 
 #entrypoint main;
 
 #fn main : () #with IO {
     #let stdout : FileDescriptor <- IO::stdout;
-    #let path : PathBuf <- IO::pathbuf_new 64i32;
-    #letref #excl path_ref : &^ PathBuf #borrow path;
-    #let _ : () <- IO::pathbuf_push path_ref "discard.txt";
-    #let _ : () <- IO::pathbuf_pop path_ref;
-    #let _ : () <- IO::pathbuf_push path_ref "message.txt";
-    #let fd : FileDescriptor <- IO::sys_open path_ref 0i32 0i32;
-    #let bytes_ref : Array u8 128i32 <- IO::array_new u8 128i32;
-    #let len : i32 <- IO::sys_read fd bytes_ref 128i32;
+    #let path = pathbuf_new 64i32;
+    #let discard = string_from_static "discard.txt";
+    #let (path, discard) = pathbuf_push path discard;
+    string_free discard;
+    #let path = pathbuf_pop path;
+    #let name = string_from_static "message.txt";
+    #let (path, name) = pathbuf_push path name;
+    string_free name;
+    #let (path, fd) <- IO::sys_open path 0i32 0i32;
+    pathbuf_free path;
+    #let bytes = array_new u8 128i32;
+    #let (bytes, len) <- IO::sys_read fd bytes 128i32;
     #let _ : () <- IO::sys_close fd;
-    #let _ : () <- IO::sys_write stdout bytes_ref len;
+    #let (bytes, _) <- IO::sys_write stdout bytes len;
+    array_free bytes;
     ()
 }

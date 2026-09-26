@@ -1,15 +1,13 @@
 #use std_core::io::IO;
-#use std_core::primitive::f32::f32;
-#use std_core::primitive::i32::i32;
+#use std_core::primitive::f32::f32_eq;
 
 #entrypoint main;
 
 #fn main : () #with IO {
-    {
-        #let value : f32 = 1f32;
-        #letref value_ref : & f32 #borrow value;
-        ()
+    #let code = {
+        #let value : f32 = 1.0f32;
+        #if f32_eq value 1.0f32 { 42i32 } #else { 1i32 }
     };
-    #let _ : () <- IO::sys_exit 42i32;
+    #let _ : () <- IO::sys_exit code;
     ()
 }

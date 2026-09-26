@@ -1,5 +1,3 @@
-mod io;
-
 use std::collections::HashMap;
 
 use neco_rs_parser::{BindingPattern, PathExpression, Term};
@@ -14,14 +12,27 @@ use crate::{Error, Result};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Value {
     Unit,
+    Tuple(Vec<Value>),
     Type(Term),
-    Reference {
-        value: Box<Value>,
-        exclusive: bool,
+    // Ordinary ADTs materialized for runtime replacement and matching.
+    StoredAdt {
+        ty: Term,
+        heap_slot: usize,
     },
     Constructor(ConstructorValue),
     Struct(StructValue),
     FileDescriptor(I32Expr),
+    CopyAdt {
+        ty: Term,
+        value: Box<Value>,
+    },
+    Rc {
+        payload: Term,
+        heap_slot: usize,
+    },
+    StaticBytes {
+        slot: usize,
+    },
     StaticSlice {
         data_index: usize,
         len: i32,
@@ -31,30 +42,10 @@ pub(crate) enum Value {
         slot: usize,
     },
     I32(I32Expr),
-    I32Reference {
-        slot: usize,
-        exclusive: bool,
-    },
     I64(I64Expr),
-    I64Reference {
-        slot: usize,
-        exclusive: bool,
-    },
     F32(F32Expr),
-    F32Reference {
-        slot: usize,
-        exclusive: bool,
-    },
     U8(U8Expr),
-    U8Reference {
-        slot: usize,
-        exclusive: bool,
-    },
     Bool(ConditionExpr),
-    BoolReference {
-        slot: usize,
-        exclusive: bool,
-    },
     Array {
         slot: usize,
         element_type: ArrayElementType,
@@ -64,59 +55,75 @@ pub(crate) enum Value {
 
 pub(crate) fn lower_effect(
     binder: &BindingPattern,
-    ty: &Term,
+    _ty: &Term,
     term: &Term,
     state: &mut LoweringState,
     program: &mut LoweredProgram,
 ) -> Result<bool> {
-    match term {
-        Term::Path(path) => {
-            let segments = path_segments(path)?;
-            if let Some(result) = io::lower_io_reference(binder, ty, &segments, state, program) {
-                return result;
-            }
-
-            Err(Error::Unsupported(format!(
-                "unsupported effectful reference `{}`",
-                segments.join("::")
-            )))
-        }
-        Term::Application { callee, arguments } => {
-            let Term::Path(path) = callee.as_ref() else {
-                return Err(Error::Unsupported(
-                    "effectful entrypoint calls must use a path callee".to_string(),
-                ));
-            };
-
-            let segments = path_segments(path)?;
-            if let Some(result) =
-                io::lower_io_call(binder, ty, &segments, arguments, state, program)
-            {
-                return result;
-            }
-
-            Err(Error::Unsupported(format!(
-                "unsupported effectful call `{}`",
-                segments.join("::")
-            )))
-        }
-        _ => Err(Error::Unsupported(format!(
+    let Some(value) = crate::lowering::owned_io::lower(term, state, program)? else {
+        return Err(Error::Unsupported(format!(
             "unsupported effectful expression in entrypoint body: {term:?}"
-        ))),
-    }
+        )));
+    };
+    bind_pattern(binder, value, &mut state.environment)?;
+    Ok(matches!(
+        program.operations.last(),
+        Some(crate::ir::Operation::Exit(_))
+    ))
 }
 
 pub(crate) fn bind_pattern(
     pattern: &BindingPattern,
     value: Value,
     environment: &mut HashMap<String, Value>,
-) {
-    match pattern {
-        BindingPattern::Name(name) => {
-            environment.insert(name.clone(), value);
+) -> Result<()> {
+    fn collect(
+        pattern: &BindingPattern,
+        value: Value,
+        bindings: &mut HashMap<String, Value>,
+    ) -> Result<()> {
+        match (pattern, value) {
+            (BindingPattern::Name(name), value) => {
+                if bindings.insert(name.clone(), value).is_some() {
+                    return Err(Error::Unsupported(format!(
+                        "duplicate binding name `{name}`"
+                    )));
+                }
+            }
+            (BindingPattern::Wildcard, _) => {}
+            (BindingPattern::Struct { name, fields }, Value::Struct(mut value))
+                if *name == value.type_name && fields.len() == value.fields.len() =>
+            {
+                for (name, pattern) in fields {
+                    let index = value
+                        .fields
+                        .iter()
+                        .position(|f| f.name == *name)
+                        .ok_or_else(|| {
+                            Error::Unsupported("unknown or repeated struct binding field".into())
+                        })?;
+                    collect(pattern, value.fields.remove(index).value, bindings)?;
+                }
+            }
+            (BindingPattern::Tuple(patterns), Value::Tuple(values))
+                if patterns.len() == values.len() =>
+            {
+                for (pattern, value) in patterns.iter().zip(values) {
+                    collect(pattern, value, bindings)?;
+                }
+            }
+            _ => {
+                return Err(Error::Unsupported(
+                    "tuple binding pattern does not match value shape".into(),
+                ));
+            }
         }
-        BindingPattern::Wildcard => {}
+        Ok(())
     }
+    let mut bindings = HashMap::new();
+    collect(pattern, value, &mut bindings)?;
+    environment.extend(bindings);
+    Ok(())
 }
 
 pub(crate) fn resolve_value(term: &Term, environment: &HashMap<String, Value>) -> Result<Value> {
@@ -126,14 +133,6 @@ pub(crate) fn resolve_value(term: &Term, environment: &HashMap<String, Value>) -
             let value = resolve_value(receiver, environment)?;
             let struct_value = match value {
                 Value::Struct(struct_value) => struct_value,
-                Value::Reference { value, .. } => match *value {
-                    Value::Struct(struct_value) => struct_value,
-                    other => {
-                        return Err(Error::Unsupported(format!(
-                            "`.{field}` expects a struct value, got {other:?}"
-                        )));
-                    }
-                },
                 other => {
                     return Err(Error::Unsupported(format!(
                         "`.{field}` expects a struct value, got {other:?}"

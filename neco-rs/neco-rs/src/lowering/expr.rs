@@ -54,9 +54,6 @@ pub(crate) fn lower_i32_expr(term: &Term, state: &LoweringState) -> Result<I32Ex
             if let Some(expr) = lower_i32_literal_application(callee, arguments)? {
                 return Ok(expr);
             }
-            if let Some(expr) = lower_i32_reference_get_builtin_call(callee, arguments, state)? {
-                return Ok(expr);
-            }
             if let Some(expr) = lower_vec_get_i32_call(callee, arguments, state)? {
                 return Ok(expr);
             }
@@ -93,9 +90,6 @@ pub(crate) fn lower_i64_expr(term: &Term, state: &LoweringState) -> Result<I64Ex
             if let Some(expr) = lower_i64_literal_application(callee, arguments)? {
                 return Ok(expr);
             }
-            if let Some(expr) = lower_i64_reference_get_builtin_call(callee, arguments, state)? {
-                return Ok(expr);
-            }
             if let Some(expr) = lower_vec_get_i64_call(callee, arguments, state)? {
                 return Ok(expr);
             }
@@ -129,9 +123,6 @@ pub(crate) fn lower_f32_expr(term: &Term, state: &LoweringState) -> Result<F32Ex
             if let Some(expr) = lower_f32_literal_application(callee, arguments)? {
                 return Ok(expr);
             }
-            if let Some(expr) = lower_f32_reference_get_builtin_call(callee, arguments, state)? {
-                return Ok(expr);
-            }
             if let Some(expr) = lower_vec_get_f32_call(callee, arguments, state)? {
                 return Ok(expr);
             }
@@ -161,9 +152,6 @@ pub(crate) fn lower_u8_expr(term: &Term, state: &LoweringState) -> Result<U8Expr
         }
         Term::Application { callee, arguments } => {
             if let Some(expr) = lower_u8_literal_application(callee, arguments)? {
-                return Ok(expr);
-            }
-            if let Some(expr) = lower_u8_reference_get_builtin_call(callee, arguments, state)? {
                 return Ok(expr);
             }
             if let Some(expr) = lower_vec_get_u8_call(callee, arguments, state)? {
@@ -336,12 +324,6 @@ fn lower_bool_application_expr(term: &Term, state: &LoweringState) -> Result<Con
             render_path(path)
         )));
     };
-
-    if let Some(condition) =
-        lower_bool_reference_get_builtin_call(callee.as_ref(), arguments, state)?
-    {
-        return Ok(condition);
-    }
 
     if let Some(condition) = lower_bool_primitive_call(&primitive, arguments, state)? {
         return Ok(condition);
@@ -809,7 +791,7 @@ fn lower_array_get_call(
     let resolved = resolve_value(&receiver, &state.environment)?;
     let Some(array_slot) = array_slot_for_element(&resolved, ArrayElementType::I32) else {
         return Err(Error::Unsupported(format!(
-            "`get` expects an `i32` array reference, got {resolved:?}"
+            "`get` expects an owned `i32` array, got {resolved:?}"
         )));
     };
 
@@ -835,7 +817,7 @@ fn lower_array_len_call(
         _ => match dynamic_array_slot(&resolved) {
             Some(slot) => Ok(Some(I32Expr::ArrayLen { array_slot: slot })),
             None => Err(Error::Unsupported(format!(
-                "`array_len` expects a dynamic array reference, got {resolved:?}"
+                "`array_len` expects an owned dynamic array, got {resolved:?}"
             ))),
         },
     }
@@ -846,7 +828,6 @@ fn array_slot_for_element(value: &Value, expected_element_type: ArrayElementType
         Value::Array {
             slot, element_type, ..
         } if *element_type == expected_element_type => Some(*slot),
-        Value::Reference { value, .. } => array_slot_for_element(value, expected_element_type),
         _ => None,
     }
 }
@@ -858,7 +839,6 @@ fn dynamic_array_slot(value: &Value) -> Option<usize> {
             kind: ArrayKind::Dynamic,
             ..
         } => Some(*slot),
-        Value::Reference { value, .. } => dynamic_array_slot(value),
         _ => None,
     }
 }
@@ -1097,7 +1077,7 @@ fn lower_i64_array_get_call(
     let resolved = resolve_value(&receiver, &state.environment)?;
     let Some(array_slot) = array_slot_for_element(&resolved, ArrayElementType::I64) else {
         return Err(Error::Unsupported(format!(
-            "`get` expects an `i64` array reference, got {resolved:?}"
+            "`get` expects an owned `i64` array, got {resolved:?}"
         )));
     };
 
@@ -1121,7 +1101,7 @@ fn lower_i64_array_len_call(
     match dynamic_array_slot(&resolved) {
         Some(slot) => Ok(Some(I64Expr::ArrayLen { array_slot: slot })),
         None => Err(Error::Unsupported(format!(
-            "`array_len` expects a dynamic array reference, got {resolved:?}"
+            "`array_len` expects an owned dynamic array, got {resolved:?}"
         ))),
     }
 }
@@ -1139,7 +1119,7 @@ fn lower_f32_array_get_call(
     let resolved = resolve_value(&receiver, &state.environment)?;
     let Some(array_slot) = array_slot_for_element(&resolved, ArrayElementType::F32) else {
         return Err(Error::Unsupported(format!(
-            "`get` expects an `f32` array reference, got {resolved:?}"
+            "`get` expects an owned `f32` array, got {resolved:?}"
         )));
     };
 
@@ -1147,129 +1127,6 @@ fn lower_f32_array_get_call(
         array_slot,
         index: Box::new(lower_array_index_expr(&index, state)?),
     }))
-}
-
-fn lower_i32_reference_get_builtin_call(
-    callee: &Term,
-    arguments: &[Term],
-    state: &LoweringState,
-) -> Result<Option<I32Expr>> {
-    let Some(receiver) = reference_get_builtin_receiver(callee, arguments)? else {
-        return Ok(None);
-    };
-    ensure_io_effect_allowed(state, "ref_get")?;
-
-    match resolve_value(receiver, &state.environment)? {
-        Value::I32Reference { slot, .. } => Ok(Some(I32Expr::Local(slot))),
-        Value::Reference { value, .. } => match value.as_ref() {
-            Value::I32(expr) => Ok(Some(expr.clone())),
-            _ => Ok(None),
-        },
-        _ => Ok(None),
-    }
-}
-
-fn lower_f32_reference_get_builtin_call(
-    callee: &Term,
-    arguments: &[Term],
-    state: &LoweringState,
-) -> Result<Option<F32Expr>> {
-    let Some(receiver) = reference_get_builtin_receiver(callee, arguments)? else {
-        return Ok(None);
-    };
-    ensure_io_effect_allowed(state, "ref_get")?;
-
-    match resolve_value(receiver, &state.environment)? {
-        Value::F32Reference { slot, .. } => Ok(Some(F32Expr::Local(slot))),
-        Value::Reference { value, .. } => match value.as_ref() {
-            Value::F32(expr) => Ok(Some(expr.clone())),
-            _ => Ok(None),
-        },
-        _ => Ok(None),
-    }
-}
-
-fn lower_i64_reference_get_builtin_call(
-    callee: &Term,
-    arguments: &[Term],
-    state: &LoweringState,
-) -> Result<Option<I64Expr>> {
-    let Some(receiver) = reference_get_builtin_receiver(callee, arguments)? else {
-        return Ok(None);
-    };
-    ensure_io_effect_allowed(state, "ref_get")?;
-
-    match resolve_value(receiver, &state.environment)? {
-        Value::I64Reference { slot, .. } => Ok(Some(I64Expr::Local(slot))),
-        Value::Reference { value, .. } => match value.as_ref() {
-            Value::I64(expr) => Ok(Some(expr.clone())),
-            _ => Ok(None),
-        },
-        _ => Ok(None),
-    }
-}
-
-fn lower_u8_reference_get_builtin_call(
-    callee: &Term,
-    arguments: &[Term],
-    state: &LoweringState,
-) -> Result<Option<U8Expr>> {
-    let Some(receiver) = reference_get_builtin_receiver(callee, arguments)? else {
-        return Ok(None);
-    };
-    ensure_io_effect_allowed(state, "ref_get")?;
-
-    match resolve_value(receiver, &state.environment)? {
-        Value::U8Reference { slot, .. } => Ok(Some(U8Expr::Local(slot))),
-        Value::Reference { value, .. } => match value.as_ref() {
-            Value::U8(expr) => Ok(Some(expr.clone())),
-            _ => Ok(None),
-        },
-        _ => Ok(None),
-    }
-}
-
-fn lower_bool_reference_get_builtin_call(
-    callee: &Term,
-    arguments: &[Term],
-    state: &LoweringState,
-) -> Result<Option<ConditionExpr>> {
-    let Some(receiver) = reference_get_builtin_receiver(callee, arguments)? else {
-        return Ok(None);
-    };
-    ensure_io_effect_allowed(state, "ref_get")?;
-
-    match resolve_value(receiver, &state.environment)? {
-        Value::BoolReference { slot, .. } => Ok(Some(ConditionExpr::Local(slot))),
-        Value::Reference { value, .. } => match value.as_ref() {
-            Value::Bool(condition) => Ok(Some(condition.clone())),
-            _ => Ok(None),
-        },
-        _ => Ok(None),
-    }
-}
-
-fn reference_get_builtin_receiver<'a>(
-    callee: &'a Term,
-    arguments: &'a [Term],
-) -> Result<Option<&'a Term>> {
-    let Term::Path(path) = callee else {
-        return Ok(None);
-    };
-    if path.token_keyword_package.is_some()
-        || path.segments.len() != 1
-        || path.segments[0].lexeme != "ref_get"
-    {
-        return Ok(None);
-    }
-
-    let normalized = normalize_numeric_literal_arguments(arguments);
-    let [_ty, _receiver] = normalized.as_slice() else {
-        return Err(Error::Unsupported(
-            "`ref_get` must receive exactly a type and a reference".to_string(),
-        ));
-    };
-    Ok(Some(&arguments[1]))
 }
 
 fn lower_u8_array_get_call(
@@ -1301,7 +1158,7 @@ fn lower_u8_array_get_call(
 
     let Some(array_slot) = array_slot_for_element(&resolved, ArrayElementType::U8) else {
         return Err(Error::Unsupported(format!(
-            "`get` expects a `u8` array reference, got {resolved:?}"
+            "`get` expects an owned `u8` array, got {resolved:?}"
         )));
     };
 

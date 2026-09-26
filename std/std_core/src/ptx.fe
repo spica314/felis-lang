@@ -19,3 +19,11 @@
 #pub #use tid_x;
 #pub #use tid_y;
 #pub #use tid_z;
+
+// Owned compilation: per-thread linear access capability, not a host owner.
+#bind_builtin "DeviceView" #as DeviceView;
+#bind_builtin "device_get" #as device_get;
+#bind_builtin "device_set" #as device_set;
+#pub #use DeviceView;
+#pub #use device_get;
+#pub #use device_set;

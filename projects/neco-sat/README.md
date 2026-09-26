@@ -33,6 +33,11 @@ The implementation currently supports variables that appear in clauses up to
 index `12`, up to `256` parsed clauses, and up to `2048` parsed literals. These
 limits keep exhaustive search practical and fit the current fixed-array style.
 
+Scan counters, digit-presence flags, assignment-mask decoding, and digit
+accumulation use scalar loop state. Parser positions, counts, and solver results
+move through function arguments and results. The search still visits masks in
+ascending order.
+
 ## Expected behavior
 
 Building and running `neco-sat-bin` with DIMACS input prints `SAT` and exits

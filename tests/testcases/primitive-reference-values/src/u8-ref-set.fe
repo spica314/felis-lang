@@ -1,15 +1,15 @@
 #use std_core::io::IO;
-#use std_core::primitive::reference::ref_get;
-#use std_core::primitive::reference::ref_set;
 #use std_core::primitive::u8::u8;
+#use std_core::primitive::i32::i32_from_u8;
 
 #entrypoint main;
 
+#fn replace_value : (old : u8) -> u8 {
+    42u8
+}
+
 #fn main : () #with IO {
-    #let value : u8 = 1u8;
-    #letref #excl value_ref : &^ u8 #borrow value;
-    ref_set u8 value_ref 42u8;
-    #let code : u8 <- ref_get u8 value_ref;
-    #let _ : () <- IO::sys_exit code;
+    #let code = replace_value 1u8;
+    #let _ : () <- IO::sys_exit (i32_from_u8 code);
     ()
 }

@@ -1,0 +1,22 @@
+#use std_core::io::IO;
+#use std_core::primitive::i32::i32;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_eq;
+
+#fn sum_to : (n : i32) -> i32 {
+    #loop (i : i32 = 0i32) (sum : i32 = 0i32) {
+        #if i32_eq i n {
+            #break sum;
+        };
+        #continue (i32_add i 1i32) (i32_add sum i);
+    }
+}
+
+#entrypoint main;
+
+#fn main : () #with IO {
+    #let zero : i32 = sum_to 0i32;
+    #let sum : i32 = sum_to 3i32;
+    #let _ : () <- IO::sys_exit (i32_add zero sum);
+    ()
+}

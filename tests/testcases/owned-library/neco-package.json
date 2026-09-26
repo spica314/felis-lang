@@ -1,0 +1,4 @@
+{
+    "name": "owned-library",
+    "felis-bin-entrypoints": ["src/main.fe"]
+}

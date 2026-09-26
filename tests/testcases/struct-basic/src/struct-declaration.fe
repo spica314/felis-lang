@@ -6,7 +6,7 @@
     end : i32,
 }
 
-#struct(rc) Point : Type[0] {
+#struct Point : Type[0] {
     x : i32,
     y : i32,
 }

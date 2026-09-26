@@ -1,3 +1,0 @@
-#type Pattern : Type[0] {
-    wildcard : Pattern,
-}

@@ -38,6 +38,12 @@ The current manifest design covers these manifest fields:
 - `native-libraries`: lists additional shared libraries to pass to the native
   linker as `-l<name>` entries when `native-link-mode` is `libc-start`.
 
+For `libc-start` programs that do not use runtime arguments, BSS is placed
+after static data when that data exceeds the default BSS address. This allows
+large embedded PTX kernels. Programs using runtime arguments retain the fixed
+argument-storage address; large static data overlapping that address remains
+unsupported. Code and static-data start addresses are still fixed.
+
 Binary entrypoint source files can then mark the selected function with an
 `#entrypoint` declaration ending with `;`, for example
 `#entrypoint main;`.

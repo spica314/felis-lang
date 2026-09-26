@@ -1,8 +1,10 @@
-#use std_core::primitive::reference::ref_get;
-#use std_core::primitive::reference::ref_set;
 #use std_core::io::FileDescriptor;
 #use std_core::io::IO;
 #use std_core::primitive::array::Array;
+#use std_core::primitive::array::ArrayVL;
+#use std_core::primitive::array::array_new;
+#use std_core::primitive::array::arrayvl_new;
+#use std_core::primitive::array::array_free;
 #use std_core::primitive::i32::i32_eq;
 
 #entrypoint main;
@@ -10,59 +12,44 @@
 #fn main : () #with IO {
     #let stdin : FileDescriptor <- IO::stdin;
     #let stdout : FileDescriptor <- IO::stdout;
-    #let input : Array u8 10000i32 <- IO::array_new u8 10000i32;
-    #letref #excl input_ref : &^ Array u8 10000i32 #borrow input;
-    #let len : i32 <- IO::sys_read stdin input_ref 10000i32;
-    #let sat_ref : & ArrayVL u8 = "SAT\n";
-    #let unsat_ref : & ArrayVL u8 = "UNSAT\n";
-    #let error_ref : & ArrayVL u8 = "ERROR\n";
+    #let input : ArrayVL u8 = arrayvl_new u8 10000i32;
+    #let (input, len) <- IO::sys_read stdin input 10000i32;
+    #let (input, index, header_ok) = parse_header input len 0i32;
 
-    #let assignments : Array i32 12i32 <- IO::array_new i32 12i32;
-    #letref #excl assignments_ref : &^ Array i32 12i32 #borrow assignments;
-    #let lit_vars : Array i32 2048i32 <- IO::array_new i32 2048i32;
-    #letref #excl lit_vars_ref : &^ Array i32 2048i32 #borrow lit_vars;
-    #let lit_negated : Array i32 2048i32 <- IO::array_new i32 2048i32;
-    #letref #excl lit_negated_ref : &^ Array i32 2048i32 #borrow lit_negated;
-    #let clause_starts : Array i32 256i32 <- IO::array_new i32 256i32;
-    #letref #excl clause_starts_ref : &^ Array i32 256i32 #borrow clause_starts;
-    #let clause_ends : Array i32 256i32 <- IO::array_new i32 256i32;
-    #letref #excl clause_ends_ref : &^ Array i32 256i32 #borrow clause_ends;
-
-    #let index : i32 = 0i32;
-    #letref #excl index : &^ i32 #borrow index;
-    #let var_count : i32 = 0i32;
-    #letref #excl var_count : &^ i32 #borrow var_count;
-    #let clause_count : i32 = 0i32;
-    #letref #excl clause_count : &^ i32 #borrow clause_count;
-    #let literal_count : i32 = 0i32;
-    #letref #excl literal_count : &^ i32 #borrow literal_count;
-    #let ok : i32 = 1i32;
-    #letref #excl ok : &^ i32 #borrow ok;
-
-    parse_header input_ref len index ok;
-    #let ok_after_header : i32 <- ref_get i32 ok;
-    #if i32_eq ok_after_header 1i32 {
-        parse_clause_literals input_ref len index lit_vars_ref lit_negated_ref clause_starts_ref clause_ends_ref var_count clause_count literal_count ok;
+    #let assignments : Array i32 12i32 = array_new i32 12i32;
+    #let lit_vars : Array i32 2048i32 = array_new i32 2048i32;
+    #let lit_negated : Array i32 2048i32 = array_new i32 2048i32;
+    #let clause_starts : Array i32 256i32 = array_new i32 256i32;
+    #let clause_ends : Array i32 256i32 = array_new i32 256i32;
+    #let (input, lit_vars, lit_negated, clause_starts, clause_ends, index, var_count, clause_count, literal_count, ok) = #if i32_eq header_ok 1i32 {
+        parse_clause_literals input len index lit_vars lit_negated clause_starts clause_ends 0i32 0i32 0i32 1i32
+    } #else {
+        (input, lit_vars, lit_negated, clause_starts, clause_ends, index, 0i32, 0i32, 0i32, 0i32)
     };
 
-    #let ok_after_clauses : i32 <- ref_get i32 ok;
-    #if i32_eq ok_after_clauses 0i32 {
-        #let _ : () <- IO::sys_write stdout error_ref 6i32;
+    #if i32_eq ok 0i32 {
+        array_free input;
+        array_free assignments;
+        array_free lit_vars;
+        array_free lit_negated;
+        array_free clause_starts;
+        array_free clause_ends;
+        #let _ <- IO::sys_write stdout "ERROR\n" 6i32;
         #let _ : () <- IO::sys_exit 2i32;
     };
 
-    #let found : i32 = 0i32;
-    #letref #excl found : &^ i32 #borrow found;
-    #let parsed_var_count : i32 <- ref_get i32 var_count;
-    #let parsed_clause_count : i32 <- ref_get i32 clause_count;
-    solve assignments_ref lit_vars_ref lit_negated_ref clause_starts_ref clause_ends_ref parsed_var_count parsed_clause_count found;
-
-    #let found_value : i32 <- ref_get i32 found;
-    #if i32_eq found_value 1i32 {
-        #let _ : () <- IO::sys_write stdout sat_ref 4i32;
+    #let (assignments, lit_vars, lit_negated, clause_starts, clause_ends, found) = solve assignments lit_vars lit_negated clause_starts clause_ends var_count clause_count;
+    array_free input;
+    array_free assignments;
+    array_free lit_vars;
+    array_free lit_negated;
+    array_free clause_starts;
+    array_free clause_ends;
+    #if i32_eq found 1i32 {
+        #let _ <- IO::sys_write stdout "SAT\n" 4i32;
         #let _ : () <- IO::sys_exit 10i32;
     } #else {
-        #let _ : () <- IO::sys_write stdout unsat_ref 6i32;
+        #let _ <- IO::sys_write stdout "UNSAT\n" 6i32;
         #let _ : () <- IO::sys_exit 20i32;
     };
     ()

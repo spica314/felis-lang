@@ -112,12 +112,10 @@ The documented observable properties are:
 
 - A declaration has a name and a type-level annotation after `:`.
 - The body lists public constructors.
-- `#pub #type(rc)` makes the declared type part of the module's public surface.
-- The `rc` modifier enables automatic reference counting for values of the
-  declared type.
+- `#pub #type` makes the declared type part of the module's public surface.
 
-This means `#type(rc)` is the declaration form for types that participate in
-reference-counted lifetime management.
+Automatic `rc` type modifiers are no longer accepted. Immutable shared payloads
+use explicit `Rc T` handles; see the [migration guide](migrate-to-owned-values.md).
 
 ## Public Theorem Declarations
 
@@ -225,8 +223,7 @@ Example:
 ```felis
 #let s : Eq[0] Nat (nat_add p Nat::zero) p = proof p;
 #let stdout : FileDescriptor <- IO::stdout;
-#let hello_world : & Array u8 = "Hello, world!";
-#letref hello_world_ref : & Array u8 #borrow hello_world;
+#let hello_world = "Hello, world!";
 ```
 
 The documented shape is:
@@ -238,12 +235,11 @@ The documented shape is:
 The currently observed variations are:
 
 - `#let <name> : <type> <- <value>;` for binding the result of an effectful expression.
-- `#letref <name> : & <type> #borrow <source>;` for introducing an immutable
-  reference to an existing local binding.
-- `#letref #excl <name> : &^ <type> #borrow <source>;` for introducing an
-  exclusive reference to an existing local binding.
+- Resource-valued bindings are linear: each normal path must return, store, or
+  explicitly free the owner exactly once.
 
-In this form, `#excl` and `&^` must agree; the non-`#excl` form uses `&`.
+The source does not support reference bindings. The former `#letref`, `#excl`,
+and `#borrow` forms are rejected.
 
 ## String Literals And Reserved Method Calls
 
@@ -259,12 +255,11 @@ then rejected during lowering.
 Reserved example:
 
 ```felis
-#let hello_world_bytes_ref : & Array u8 = hello_world_ref .> as_bytes;
+#let hello_world_length = static_bytes_len hello_world;
 ```
 
 This means `.>` is not a currently usable expression form. Use the existing
-builtin function-call forms instead, such as reference and array helper
-functions, until a method-resolution model is defined and implemented.
+builtin function-call forms instead, such as owned array and string helpers.
 
 ## Universal Quantification
 
@@ -287,3 +282,11 @@ The documented shape is:
 These supporting forms are documented here only to the extent needed to read
 the current standard-library declarations. A fuller expression-level syntax
 document can be added separately when needed.
+
+## Removed Local Reference Storage
+
+Source local storage is value-based. `& T`, `&^ T`, `#letref`, `#excl`,
+`#borrow`, and `#alloca` are rejected by the parser. Use function results,
+`#if`/`#match` values, tuples, and `#loop` state to carry updates. Array
+allocation and mutation are IO-free and return the updated owner. See the
+[owned values migration guide](migrate-to-owned-values.md).

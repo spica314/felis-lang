@@ -7,7 +7,9 @@ use crate::ir::{
     InternalAbiValue, InternalCallArgument, LoweredProgram, OpenPath, Operation, U8Expr,
 };
 
+mod aggregate_storage;
 mod layout;
+mod owned;
 
 use layout::*;
 
@@ -211,7 +213,27 @@ fn emit_operations(
                 arguments,
                 result,
             } => {
-                emit_internal_call_arguments(arguments, code, program);
+                let mut argument_leaves = Vec::new();
+                for argument in arguments {
+                    internal_argument_leaves(argument, &mut argument_leaves);
+                }
+                let mut result_leaves = Vec::new();
+                if let Some(result) = result {
+                    internal_value_leaves(result, &mut result_leaves);
+                }
+                // Keep rsp aligned, including the hidden return-buffer pointer.
+                let words = argument_leaves.len() + 1 + result_leaves.len();
+                let padding = words % 2;
+                let buffer_bytes = (result_leaves.len() + padding) * 8;
+                code.extend_from_slice(&[0x48, 0x81, 0xec]);
+                code.extend_from_slice(&(buffer_bytes as u32).to_le_bytes());
+                for argument in argument_leaves.iter().rev() {
+                    emit_internal_argument_to_rax(argument, code, program);
+                    code.push(0x50);
+                }
+                code.extend_from_slice(&[0x4c, 0x8d, 0x9c, 0x24]); // lea r11, [rsp + args]
+                code.extend_from_slice(&((argument_leaves.len() * 8) as i32).to_le_bytes());
+                code.extend_from_slice(&[0x41, 0x53]); // push r11
                 code.push(0xe8);
                 let patch_at = code.len();
                 code.extend_from_slice(&0i32.to_le_bytes());
@@ -219,7 +241,15 @@ fn emit_operations(
                     patch_at,
                     name: name.clone(),
                 });
-                emit_internal_call_result_store(result.as_ref(), code, program);
+                code.extend_from_slice(&[0x48, 0x81, 0xc4]);
+                code.extend_from_slice(&(((argument_leaves.len() + 1) * 8) as u32).to_le_bytes());
+                for result in result_leaves {
+                    code.push(0x58);
+                    emit_internal_call_result_store(Some(result), code, program);
+                }
+                if padding != 0 {
+                    code.extend_from_slice(&[0x48, 0x83, 0xc4, 8]);
+                }
             }
             Operation::ReturnInternal { value } => {
                 emit_internal_return_value(value.as_ref(), code, program);
@@ -255,6 +285,41 @@ fn emit_operations(
                 code.extend_from_slice(&[0x88, 0x85]);
                 code.extend_from_slice(&slot_offset.to_le_bytes());
             }
+            Operation::OwnedHeapFree { heap_slot, len } => {
+                code.extend_from_slice(&[0x48, 0x8b, 0xbd]);
+                code.extend_from_slice(&heap_slot_offset(program, *heap_slot).to_le_bytes());
+                code.push(0xbe);
+                code.extend_from_slice(&len.to_le_bytes());
+                code.extend_from_slice(&[0xb8, 11, 0, 0, 0, 0x0f, 0x05]);
+                emit_negative_syscall_result_check(code);
+            }
+            Operation::StaticBytesInit {
+                array_slot,
+                data_index,
+                len,
+            } => {
+                code.extend_from_slice(&[0x48, 0xb8]);
+                code.extend_from_slice(&addresses[*data_index].to_le_bytes());
+                emit_array_memory(&[0x48, 0x89, 0x85], *array_slot, 0, code, program);
+                code.push(0xb8);
+                code.extend_from_slice(&len.to_le_bytes());
+                emit_array_memory(&[0x89, 0x85], *array_slot, 8, code, program);
+            }
+            Operation::RcRetainChecked { heap_slot } => {
+                code.extend_from_slice(&[0x48, 0x8b, 0x85]);
+                code.extend_from_slice(&heap_slot_offset(program, *heap_slot).to_le_bytes());
+                code.extend_from_slice(&[0x83, 0x00, 1, 0x71, 2, 0x0f, 0x0b]); // add dword [rax],1; jno; ud2
+            }
+            Operation::OwnedArrayAlloc { array_slot, len } => {
+                owned::alloc(*array_slot, len, code, program)
+            }
+            Operation::OwnedArrayFree { array_slot } => owned::free(*array_slot, code, program),
+            Operation::OwnedArrayCheck { array_slot, index } => {
+                owned::check(*array_slot, index, code, program)
+            }
+            Operation::OwnedArrayCopy { dest, source } => {
+                owned::copy(*dest, *source, code, program)
+            }
             Operation::Mmap { len, result_slot } => {
                 code.extend_from_slice(&[0x31, 0xff]);
                 emit_i32_expr_to_eax(len, code, program);
@@ -285,31 +350,43 @@ fn emit_operations(
                 code.extend_from_slice(&[0xb8, 0x09, 0x00, 0x00, 0x00]);
                 code.extend_from_slice(&[0x0f, 0x05]);
                 emit_negative_syscall_result_check(code);
-                let slot_offset = array_slot_offset(program, *array_slot);
-                code.extend_from_slice(&[0x48, 0x89, 0x85]);
-                code.extend_from_slice(&slot_offset.to_le_bytes());
+
+                emit_array_memory(&[0x48, 0x89, 0x85], *array_slot, 0, code, program);
                 emit_i32_expr_to_eax(len, code, program);
-                let len_offset = array_len_offset(program, *array_slot);
-                code.extend_from_slice(&[0x89, 0x85]);
-                code.extend_from_slice(&len_offset.to_le_bytes());
+
+                emit_array_memory(&[0x89, 0x85], *array_slot, 8, code, program);
             }
             Operation::ArrayReplace {
                 dest_slot,
                 source_slot,
             } => {
-                let source_offset = array_slot_offset(program, *source_slot);
-                let dest_offset = array_slot_offset(program, *dest_slot);
-                code.extend_from_slice(&[0x48, 0x8b, 0x85]);
-                code.extend_from_slice(&source_offset.to_le_bytes());
-                code.extend_from_slice(&[0x48, 0x89, 0x85]);
-                code.extend_from_slice(&dest_offset.to_le_bytes());
+                emit_array_memory(&[0x48, 0x8b, 0x85], *source_slot, 0, code, program);
+                emit_array_memory(&[0x48, 0x89, 0x85], *dest_slot, 0, code, program);
 
-                let source_len_offset = array_len_offset(program, *source_slot);
-                let dest_len_offset = array_len_offset(program, *dest_slot);
-                code.extend_from_slice(&[0x48, 0x8b, 0x85]);
-                code.extend_from_slice(&source_len_offset.to_le_bytes());
-                code.extend_from_slice(&[0x48, 0x89, 0x85]);
-                code.extend_from_slice(&dest_len_offset.to_le_bytes());
+                emit_array_memory(&[0x48, 0x8b, 0x85], *source_slot, 8, code, program);
+                emit_array_memory(&[0x48, 0x89, 0x85], *dest_slot, 8, code, program);
+            }
+            Operation::ArrayAlias {
+                dest_heap_slot,
+                source_array,
+            } => {
+                emit_array_descriptor(*source_array, code, program);
+                code.extend_from_slice(&[0x4c, 0x89, 0x9d]);
+                code.extend_from_slice(&heap_slot_offset(program, *dest_heap_slot).to_le_bytes());
+            }
+            Operation::HeapStoreSlot {
+                heap_slot,
+                byte_offset,
+                source,
+            } => {
+                aggregate_storage::store(*heap_slot, *byte_offset, *source, code, program);
+            }
+            Operation::HeapLoadSlot {
+                heap_slot,
+                byte_offset,
+                dest,
+            } => {
+                aggregate_storage::load(*heap_slot, *byte_offset, *dest, code, program);
             }
             Operation::HeapStoreI32 {
                 heap_slot,
@@ -397,9 +474,7 @@ fn emit_operations(
             } => {
                 match path {
                     OpenPath::PathBuf(array_slot) => {
-                        let slot_offset = array_slot_offset(program, *array_slot);
-                        code.extend_from_slice(&[0x48, 0x8b, 0xbd]);
-                        code.extend_from_slice(&slot_offset.to_le_bytes());
+                        emit_array_memory(&[0x48, 0x8b, 0xbd], *array_slot, 0, code, program);
                     }
                 }
                 emit_i32_expr_to_eax(flags, code, program);
@@ -431,9 +506,8 @@ fn emit_operations(
             } => {
                 emit_i32_expr_to_eax(fd, code, program);
                 code.extend_from_slice(&[0x89, 0xc7]);
-                let slot_offset = array_slot_offset(program, *array_slot);
-                code.extend_from_slice(&[0x48, 0x8b, 0xb5]);
-                code.extend_from_slice(&slot_offset.to_le_bytes());
+
+                emit_array_memory(&[0x48, 0x8b, 0xb5], *array_slot, 0, code, program);
                 emit_i32_expr_to_eax(len, code, program);
                 code.extend_from_slice(&[0x89, 0xc2]);
                 code.extend_from_slice(&[0xb8, 0x00, 0x00, 0x00, 0x00]);
@@ -441,6 +515,60 @@ fn emit_operations(
                 let result_offset = i32_slot_offset(program, *result_slot);
                 code.extend_from_slice(&[0x89, 0x85]);
                 code.extend_from_slice(&result_offset.to_le_bytes());
+            }
+            Operation::OwnedCudaCall {
+                symbol,
+                args,
+                result_slot,
+            } => owned::cuda_call(symbol, args, *result_slot, code, context),
+            Operation::OwnedCudaRequire { result_slot } => {
+                emit_i32_expr_to_eax(&I32Expr::Local(*result_slot), code, program);
+                code.extend_from_slice(&[0x85, 0xc0, 0x74, 2, 0x0f, 0x0b]);
+            }
+            Operation::OwnedDeviceInit { array_slot, len } => {
+                emit_i32_expr_to_eax(len, code, program);
+                code.extend_from_slice(&[0x85, 0xc0, 0x79, 2, 0x0f, 0x0b]);
+                emit_array_memory(&[0x89, 0x85], *array_slot, 8, code, program);
+                code.extend_from_slice(&[0x31, 0xc0]);
+                emit_array_memory(&[0x48, 0x89, 0x85], *array_slot, 0, code, program);
+            }
+            Operation::OwnedDeviceCheck { array_slot } => {
+                emit_array_memory(&[0x48, 0x8b, 0x85], *array_slot, 0, code, program);
+                code.extend_from_slice(&[0x48, 0x85, 0xc0, 0x75, 2, 0x0f, 0x0b]);
+            }
+            Operation::OwnedOpen {
+                array_slot,
+                flags,
+                mode,
+                result_slot,
+            } => {
+                emit_array_memory(&[0x48, 0x8b, 0xbd], *array_slot, 0, code, program);
+                emit_i32_expr_to_eax(flags, code, program);
+                code.extend_from_slice(&[0x89, 0xc6]);
+                emit_i32_expr_to_eax(mode, code, program);
+                code.extend_from_slice(&[0x89, 0xc2, 0xb8, 2, 0, 0, 0, 0x0f, 0x05]);
+                code.extend_from_slice(&[0x89, 0x85]);
+                code.extend_from_slice(&i32_slot_offset(program, *result_slot).to_le_bytes());
+            }
+            Operation::OwnedArg { array_slot, index } => {
+                owned::arg(*array_slot, index, code, program)
+            }
+            Operation::OwnedIoLength { array_slot, len } => {
+                owned::io_length(*array_slot, len, code, program);
+            }
+            Operation::OwnedWrite {
+                fd,
+                array_slot,
+                len,
+                result_slot,
+            } => {
+                emit_i32_expr_to_eax(fd, code, program);
+                code.extend_from_slice(&[0x89, 0xc7]);
+                emit_array_memory(&[0x48, 0x8b, 0xb5], *array_slot, 0, code, program);
+                emit_i32_expr_to_eax(len, code, program);
+                code.extend_from_slice(&[0x89, 0xc2, 0xb8, 1, 0, 0, 0, 0x0f, 0x05]);
+                code.extend_from_slice(&[0x89, 0x85]);
+                code.extend_from_slice(&i32_slot_offset(program, *result_slot).to_le_bytes());
             }
             Operation::WriteStatic {
                 fd,
@@ -465,9 +593,8 @@ fn emit_operations(
                 debug_assert_eq!(array.element_type, ArrayElementType::U8);
                 emit_i32_expr_to_eax(fd, code, program);
                 code.extend_from_slice(&[0x89, 0xc7]);
-                let slot_offset = array_slot_offset(program, *array_slot);
-                code.extend_from_slice(&[0x48, 0x8b, 0xb5]);
-                code.extend_from_slice(&slot_offset.to_le_bytes());
+
+                emit_array_memory(&[0x48, 0x8b, 0xb5], *array_slot, 0, code, program);
                 emit_i32_expr_to_eax(len, code, program);
                 code.extend_from_slice(&[0x89, 0xc2]);
                 code.extend_from_slice(&[0xb8, 0x01, 0x00, 0x00, 0x00]);
@@ -624,9 +751,7 @@ fn emit_operations(
                 len,
                 result_slot,
             } => {
-                let slot_offset = array_slot_offset(program, *array_slot);
-                code.extend_from_slice(&[0x48, 0x8d, 0xbd]);
-                code.extend_from_slice(&slot_offset.to_le_bytes());
+                emit_array_memory(&[0x48, 0x8d, 0xbd], *array_slot, 0, code, program);
                 emit_i32_expr_to_eax(len, code, program);
                 let element_size = array_element_size(array_allocation(program, *array_slot));
                 if element_size != 1 {
@@ -643,9 +768,8 @@ fn emit_operations(
                 code.extend_from_slice(&[0x89, 0x85]);
                 code.extend_from_slice(&result_offset.to_le_bytes());
                 emit_i32_expr_to_eax(len, code, program);
-                let len_offset = array_len_offset(program, *array_slot);
-                code.extend_from_slice(&[0x89, 0x85]);
-                code.extend_from_slice(&len_offset.to_le_bytes());
+
+                emit_array_memory(&[0x89, 0x85], *array_slot, 8, code, program);
             }
             Operation::CuMemcpyHtoDV2 {
                 dest_slot,
@@ -653,12 +777,9 @@ fn emit_operations(
                 len,
                 result_slot,
             } => {
-                let dest_offset = array_slot_offset(program, *dest_slot);
-                code.extend_from_slice(&[0x48, 0x8b, 0xbd]);
-                code.extend_from_slice(&dest_offset.to_le_bytes());
-                let source_offset = array_slot_offset(program, *source_slot);
-                code.extend_from_slice(&[0x48, 0x8b, 0xb5]);
-                code.extend_from_slice(&source_offset.to_le_bytes());
+                emit_array_memory(&[0x48, 0x8b, 0xbd], *dest_slot, 0, code, program);
+
+                emit_array_memory(&[0x48, 0x8b, 0xb5], *source_slot, 0, code, program);
                 emit_array_copy_byte_len_to_rdx(*source_slot, len, code, program);
                 context.external_calls.push(ExternalCall {
                     offset: code.len(),
@@ -675,12 +796,9 @@ fn emit_operations(
                 len,
                 result_slot,
             } => {
-                let dest_offset = array_slot_offset(program, *dest_slot);
-                code.extend_from_slice(&[0x48, 0x8b, 0xbd]);
-                code.extend_from_slice(&dest_offset.to_le_bytes());
-                let source_offset = array_slot_offset(program, *source_slot);
-                code.extend_from_slice(&[0x48, 0x8b, 0xb5]);
-                code.extend_from_slice(&source_offset.to_le_bytes());
+                emit_array_memory(&[0x48, 0x8b, 0xbd], *dest_slot, 0, code, program);
+
+                emit_array_memory(&[0x48, 0x8b, 0xb5], *source_slot, 0, code, program);
                 emit_array_copy_byte_len_to_rdx(*source_slot, len, code, program);
                 context.external_calls.push(ExternalCall {
                     offset: code.len(),
@@ -872,26 +990,37 @@ fn emit_internal_parameters(
     code: &mut Vec<u8>,
     program: &LoweredProgram,
 ) {
-    for (index, parameter) in parameters.iter().enumerate() {
-        emit_register_to_internal_value(index, parameter, code, program);
+    let mut leaves = Vec::new();
+    for parameter in parameters {
+        internal_value_leaves(parameter, &mut leaves);
+    }
+    for (index, parameter) in leaves.iter().enumerate() {
+        code.extend_from_slice(&[0x48, 0x8b, 0x85]);
+        code.extend_from_slice(&((24 + index * 8) as i32).to_le_bytes());
+        emit_internal_call_result_store(Some(parameter), code, program);
     }
 }
 
-fn emit_internal_call_arguments(
-    arguments: &[InternalCallArgument],
-    code: &mut Vec<u8>,
-    program: &LoweredProgram,
-) {
-    assert!(
-        arguments.len() <= 6,
-        "internal calls currently support up to six arguments"
-    );
-    for argument in arguments {
-        emit_internal_argument_to_rax(argument, code, program);
-        code.push(0x50);
+fn internal_value_leaves<'a>(value: &'a InternalAbiValue, leaves: &mut Vec<&'a InternalAbiValue>) {
+    if let InternalAbiValue::Aggregate(values) = value {
+        for value in values {
+            internal_value_leaves(value, leaves);
+        }
+    } else {
+        leaves.push(value);
     }
-    for index in (0..arguments.len()).rev() {
-        emit_pop_to_argument_register(index, code);
+}
+
+fn internal_argument_leaves<'a>(
+    value: &'a InternalCallArgument,
+    leaves: &mut Vec<&'a InternalCallArgument>,
+) {
+    if let InternalCallArgument::Aggregate(values) = value {
+        for value in values {
+            internal_argument_leaves(value, leaves);
+        }
+    } else {
+        leaves.push(value);
     }
 }
 
@@ -901,6 +1030,14 @@ fn emit_internal_argument_to_rax(
     program: &LoweredProgram,
 ) {
     match argument {
+        InternalCallArgument::ArrayField { slot, offset } => {
+            emit_array_memory(&[0x48, 0x8b, 0x85], *slot, *offset, code, program)
+        }
+        InternalCallArgument::Aggregate(_) => unreachable!("flattened internal argument"),
+        InternalCallArgument::F32(value) => {
+            emit_f32_expr_to_xmm0(value, code, program);
+            code.extend_from_slice(&[0x66, 0x0f, 0x7e, 0xc0]); // movd eax, xmm0
+        }
         InternalCallArgument::I32(value) => emit_i32_expr_to_eax(value, code, program),
         InternalCallArgument::I64(value) => emit_i64_expr_to_rax(value, code, program),
         InternalCallArgument::U8(value) => emit_u8_expr_to_eax(value, code, program),
@@ -919,7 +1056,14 @@ fn emit_internal_return_value(
     program: &LoweredProgram,
 ) {
     if let Some(value) = value {
-        emit_internal_argument_to_rax(value, code, program);
+        let mut leaves = Vec::new();
+        internal_argument_leaves(value, &mut leaves);
+        for (index, value) in leaves.iter().enumerate() {
+            emit_internal_argument_to_rax(value, code, program);
+            code.extend_from_slice(&[0x4c, 0x8b, 0x5d, 0x10]); // return buffer at rbp+16
+            code.extend_from_slice(&[0x49, 0x89, 0x83]);
+            code.extend_from_slice(&((index * 8) as i32).to_le_bytes());
+        }
     }
 }
 
@@ -932,6 +1076,14 @@ fn emit_internal_call_result_store(
         return;
     };
     match result {
+        InternalAbiValue::ArrayField { slot, offset } => {
+            emit_array_memory(&[0x48, 0x89, 0x85], *slot, *offset, code, program)
+        }
+        InternalAbiValue::Aggregate(_) => unreachable!("flattened internal result"),
+        InternalAbiValue::F32(slot) => {
+            code.extend_from_slice(&[0x89, 0x85]);
+            code.extend_from_slice(&f32_slot_offset(program, *slot).to_le_bytes());
+        }
         InternalAbiValue::I32(slot) => {
             let slot_offset = i32_slot_offset(program, *slot);
             code.extend_from_slice(&[0x89, 0x85]);
@@ -958,89 +1110,6 @@ fn emit_internal_call_result_store(
             code.extend_from_slice(&slot_offset.to_le_bytes());
         }
     }
-}
-
-fn emit_register_to_internal_value(
-    register_index: usize,
-    value: &InternalAbiValue,
-    code: &mut Vec<u8>,
-    program: &LoweredProgram,
-) {
-    match value {
-        InternalAbiValue::I32(slot) => {
-            let slot_offset = i32_slot_offset(program, *slot);
-            emit_argument_register_to_slot(register_index, slot_offset, false, code);
-        }
-        InternalAbiValue::I64(slot) => {
-            let slot_offset = i64_slot_offset(program, *slot);
-            emit_argument_register_to_slot(register_index, slot_offset, true, code);
-        }
-        InternalAbiValue::U8(slot) => {
-            let slot_offset = u8_slot_offset(program, *slot);
-            emit_argument_register_byte_to_slot(register_index, slot_offset, code);
-        }
-        InternalAbiValue::Bool(slot) => {
-            let slot_offset = bool_slot_offset(program, *slot);
-            emit_argument_register_byte_to_slot(register_index, slot_offset, code);
-        }
-        InternalAbiValue::HeapPtr(slot) => {
-            let slot_offset = heap_slot_offset(program, *slot);
-            emit_argument_register_to_slot(register_index, slot_offset, true, code);
-        }
-    }
-}
-
-fn emit_pop_to_argument_register(register_index: usize, code: &mut Vec<u8>) {
-    match register_index {
-        0 => code.push(0x5f),
-        1 => code.push(0x5e),
-        2 => code.push(0x5a),
-        3 => code.push(0x59),
-        4 => code.extend_from_slice(&[0x41, 0x58]),
-        5 => code.extend_from_slice(&[0x41, 0x59]),
-        _ => unreachable!("checked before emission"),
-    }
-}
-
-fn emit_argument_register_to_slot(
-    register_index: usize,
-    slot_offset: i32,
-    qword: bool,
-    code: &mut Vec<u8>,
-) {
-    match (register_index, qword) {
-        (0, false) => code.extend_from_slice(&[0x89, 0xbd]),
-        (1, false) => code.extend_from_slice(&[0x89, 0xb5]),
-        (2, false) => code.extend_from_slice(&[0x89, 0x95]),
-        (3, false) => code.extend_from_slice(&[0x89, 0x8d]),
-        (4, false) => code.extend_from_slice(&[0x44, 0x89, 0x85]),
-        (5, false) => code.extend_from_slice(&[0x44, 0x89, 0x8d]),
-        (0, true) => code.extend_from_slice(&[0x48, 0x89, 0xbd]),
-        (1, true) => code.extend_from_slice(&[0x48, 0x89, 0xb5]),
-        (2, true) => code.extend_from_slice(&[0x48, 0x89, 0x95]),
-        (3, true) => code.extend_from_slice(&[0x48, 0x89, 0x8d]),
-        (4, true) => code.extend_from_slice(&[0x4c, 0x89, 0x85]),
-        (5, true) => code.extend_from_slice(&[0x4c, 0x89, 0x8d]),
-        _ => unreachable!("checked before emission"),
-    }
-    code.extend_from_slice(&slot_offset.to_le_bytes());
-}
-
-fn emit_argument_register_byte_to_slot(
-    register_index: usize,
-    slot_offset: i32,
-    code: &mut Vec<u8>,
-) {
-    match register_index {
-        0 => code.extend_from_slice(&[0x40, 0x88, 0xbd]),
-        1 => code.extend_from_slice(&[0x40, 0x88, 0xb5]),
-        2 => code.extend_from_slice(&[0x88, 0x95]),
-        3 => code.extend_from_slice(&[0x88, 0x8d]),
-        4 => code.extend_from_slice(&[0x44, 0x88, 0x85]),
-        5 => code.extend_from_slice(&[0x44, 0x88, 0x8d]),
-        _ => unreachable!("checked before emission"),
-    }
-    code.extend_from_slice(&slot_offset.to_le_bytes());
 }
 
 fn emit_condition_false_jumps(

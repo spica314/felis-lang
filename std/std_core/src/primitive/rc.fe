@@ -1,0 +1,11 @@
+// Explicit, linear immutable shared ownership.
+#bind_builtin "Rc" #as Rc;
+#bind_builtin "rc_new" #as rc_new;
+#bind_builtin "rc_share" #as rc_share;
+#bind_builtin "rc_read" #as rc_read;
+#bind_builtin "rc_release" #as rc_release;
+#pub #use Rc;
+#pub #use rc_new;
+#pub #use rc_share;
+#pub #use rc_read;
+#pub #use rc_release;

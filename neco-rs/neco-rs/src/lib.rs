@@ -6,6 +6,7 @@ use std::time::Duration;
 
 mod cli;
 mod codegen;
+pub mod core_ir;
 mod effect;
 mod ir;
 mod linker;
@@ -13,7 +14,6 @@ mod lowering;
 #[cfg(test)]
 mod tests;
 
-use lowering::lower_package_to_program;
 use neco_rs_parser::parse_root;
 
 #[derive(Debug)]
@@ -92,19 +92,31 @@ where
                     (package, output)
                 }
             };
-            compile_package_to_elf(&package, &output)?;
+            emit_package(
+                &package,
+                &output,
+                lowering::lower_package_to_program(&package)?,
+            )?;
             Ok(0)
         }
         cli::CliCommand::Run => {
             let package = cli::select_package_for_run(parsed, options.binary_name.as_deref())?;
             let output = cli::default_output_path(&package);
-            compile_package_to_elf(&package, &output)?;
+            emit_package(
+                &package,
+                &output,
+                lowering::lower_package_to_program(&package)?,
+            )?;
             run_output(&output)
         }
         cli::CliCommand::Test => {
             for package in cli::select_packages_for_test(parsed) {
                 let output = cli::test_output_path(&package);
-                compile_package_to_elf(&package, &output)?;
+                emit_package(
+                    &package,
+                    &output,
+                    lowering::lower_package_to_program(&package)?,
+                )?;
                 let status = run_output(&output)?;
                 if status != 0 {
                     return Ok(status);
@@ -118,11 +130,15 @@ where
 pub fn compile_path_to_elf(input: &Path, output: &Path) -> Result<()> {
     let parsed = parse_root(input)?;
     let package = cli::select_package_for_build(parsed, output)?;
-    compile_package_to_elf(&package, output)
+    let program = lowering::lower_package_to_program(&package)?;
+    emit_package(&package, output, program)
 }
 
-fn compile_package_to_elf(package: &neco_rs_parser::ParsedPackage, output: &Path) -> Result<()> {
-    let program = lower_package_to_program(package)?;
+fn emit_package(
+    package: &neco_rs_parser::ParsedPackage,
+    output: &Path,
+    program: ir::LoweredProgram,
+) -> Result<()> {
     write_compiled_ptx_artifacts(package, &program)?;
     if let Some(parent) = output.parent() {
         fs::create_dir_all(parent).map_err(|source| Error::Io {

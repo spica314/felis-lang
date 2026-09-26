@@ -1,6 +1,13 @@
 #use std_core::io::IO;
 #use std_core::io::FileDescriptor;
 #use std_core::path::PathBuf;
+#use std_core::path::pathbuf_new;
+#use std_core::path::pathbuf_push;
+#use std_core::path::pathbuf_free;
+#use std_core::string::string_from_static;
+#use std_core::string::string_free;
+#use std_core::primitive::array::arrayvl_new;
+#use std_core::primitive::array::array_free;
 #use std_core::primitive::array::ArrayVL;
 #use std_core::primitive::array::array_get;
 #use std_core::primitive::i32::i32;
@@ -21,18 +28,21 @@
 }
 
 #fn main : () #with IO {
-    #let path : PathBuf <- IO::pathbuf_new 64i32;
-    #letref #excl path_ref : &^ PathBuf #borrow path;
-    #let _ : () <- IO::pathbuf_push path_ref "projects/gpt-2/.local/model.safetensors";
-    #let fd : FileDescriptor <- IO::sys_open path_ref 0i32 0i32;
-    #let prefix : ArrayVL u8 <- IO::arrayvl_new u8 8i32;
-    #letref #excl prefix_ref : &^ ArrayVL u8 #borrow prefix;
-    #let _ : i32 <- IO::sys_read fd prefix_ref 8i32;
-    #let _ : () <- IO::sys_close fd;
-    #let byte0 : u8 = array_get prefix_ref 0i32;
-    #let byte1 : u8 = array_get prefix_ref 1i32;
-    #let byte2 : u8 = array_get prefix_ref 2i32;
-    #let byte3 : u8 = array_get prefix_ref 3i32;
+    #let path = pathbuf_new 64i32;
+    #let text = string_from_static "projects/gpt-2/.local/model.safetensors";
+    #let (path, text) = pathbuf_push path text;
+    string_free text;
+    #let (path, fd) <- IO::sys_open path 0i32 0i32;
+    pathbuf_free path;
+    #let prefix = arrayvl_new u8 8i32;
+    #let (prefix, count) <- IO::sys_read fd prefix 8i32;
+    #let _ <- IO::sys_close fd;
+    #let (prefix, byte0) = array_get prefix 0i32;
+    #let (prefix, byte1) = array_get prefix 1i32;
+    #let (prefix, byte2) = array_get prefix 2i32;
+    #let (prefix, byte3) = array_get prefix 3i32;
+    array_free prefix;
+    #let _ <- #if i32_eq count 8i32 { () } #else { #let _ <- IO::sys_exit 1i32; };
     #let header_len : i32 = read_safetensors_header_len_from_prefix byte0 byte1 byte2 byte3;
     #if i32_eq header_len 14283i32 {
         #let _ : () <- IO::sys_exit 0i32;

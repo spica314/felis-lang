@@ -107,6 +107,47 @@ impl<'a> SymbolTable<'a> {
             })
     }
 
+    pub(super) fn owned_names(&self) -> std::collections::HashMap<String, String> {
+        let mut names = std::collections::HashMap::new();
+        for e in &self.entries {
+            let (local, canonical) = match e.declaration {
+                DeclarationRef::BindBuiltin(d) => {
+                    let id = if matches!(
+                        d.builtin_name.as_str(),
+                        "array_new"
+                            | "arrayvl_new"
+                            | "array_get"
+                            | "array_set"
+                            | "array_len"
+                            | "array_clone"
+                            | "array_free"
+                            | "arrayvl_resize"
+                            | "static_bytes_len"
+                            | "static_bytes_get"
+                            | "rc_new"
+                            | "rc_share"
+                            | "rc_read"
+                            | "rc_release"
+                    ) {
+                        format!("@owned:{}", d.builtin_name)
+                    } else {
+                        d.builtin_name.clone()
+                    };
+                    names.insert(d.alias.clone(), id.clone());
+                    (d.alias.clone(), id)
+                }
+                DeclarationRef::Function(d) => (d.name.name.clone(), d.name.name.clone()),
+                DeclarationRef::Struct(d) => (d.name.name.clone(), d.name.name.clone()),
+                DeclarationRef::Type(d) => (d.name.name.clone(), d.name.name.clone()),
+            };
+            let mut path = vec![e.package_name.to_string()];
+            path.extend(e.module_path.clone());
+            path.push(local);
+            names.insert(path.join("::"), canonical);
+        }
+        names
+    }
+
     pub(super) fn package_exists(&self, package_name: &str) -> bool {
         self.package_names.contains(&package_name)
     }

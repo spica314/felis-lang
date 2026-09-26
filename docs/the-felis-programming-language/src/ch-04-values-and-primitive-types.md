@@ -147,8 +147,29 @@ unescaped character must be ASCII. The supported escapes are `\'`, `\"`, `\\`,
 #let newline : u8 = '\n';
 ```
 
-String literals are used as `& ArrayVL u8`.
+String literals are immutable `StaticBytes` values. Use
+`string_from_static` when an owned `String` is required.
 
 ```felis
-#let message : & ArrayVL u8 = "Hello, world!\n";
+#let message : StaticBytes = "Hello, world!\n";
 ```
+
+## Tuples
+
+A tuple is an ordered, fixed-size product: `(i32, bool)` is a type and
+`(42i32, true)` is a value. `(x)` groups an expression, while `(x,)` is a
+one-element tuple. Multiple elements may also have a trailing comma. `()` remains
+unit. Each element is a complete expression, so `(i32_add x y, true)` is valid.
+Elements are evaluated and saved once, from left to right.
+
+Tuple types match structurally by arity, order, and element types, with no implicit
+conversion or flattening. Struct elements still use nominal type identity.
+Supported elements are unit, `i32`, `i64`, `f32`, `u8`, `bool`, nested tuples, and
+finite ordinary structs containing only these types. Struct fields can themselves
+be tuples. References, arrays, ArrayVL, RC values, ADTs, functions, device storage,
+cyclic layouts, and unresolved types are outside this boundary.
+
+Use a typed `#let` pattern to extract elements, including from a tuple previously
+bound to a single name. Numeric projections such as `.0` and tuple match patterns
+are not supported. Tuples introduce no general Copy, borrowing, or resource
+management rule.

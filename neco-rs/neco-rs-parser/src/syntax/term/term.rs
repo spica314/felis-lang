@@ -1,6 +1,6 @@
 use super::{
-    ArrowTerm, Block, ForallTerm, MatchExpression, StructLiteralField, TermParseOption,
-    TypedBinder, parse::parse_arrow_term,
+    ArrowTerm, Block, ForallTerm, IfStatement, LoopStatement, MatchExpression, StructLiteralField,
+    TermParseOption, TypedBinder, parse::parse_arrow_term,
 };
 use crate::syntax::PathExpression;
 use crate::{Parse, Result, Token};
@@ -8,6 +8,7 @@ use crate::{Parse, Result, Token};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Term {
     Unit,
+    Tuple(Vec<Term>),
     StringLiteral(String),
     CharLiteral(char),
     IntegerLiteral(String),
@@ -15,6 +16,8 @@ pub enum Term {
     Group(Box<Term>),
     TypedBinder(TypedBinder),
     Block(Block),
+    Loop(LoopStatement),
+    If(IfStatement),
     Match(MatchExpression),
     Application {
         callee: Box<Term>,
@@ -31,10 +34,6 @@ pub enum Term {
     StructLiteral {
         path: PathExpression,
         fields: Vec<StructLiteralField>,
-    },
-    Reference {
-        referent: Box<Term>,
-        exclusive: bool,
     },
     Arrow(ArrowTerm),
     Forall(ForallTerm),

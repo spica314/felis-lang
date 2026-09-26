@@ -3,6 +3,7 @@
 #pub #mod f32;
 #pub #mod i32;
 #pub #mod i64;
-#pub #mod reference;
 #pub #mod u8;
 #pub #mod vec;
+#pub #mod static_bytes;
+#pub #mod rc;

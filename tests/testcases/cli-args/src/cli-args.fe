@@ -1,32 +1,40 @@
 #use std_core::io::IO;
 #use std_core::io::FileDescriptor;
-#use std_core::path::PathBuf;
-#use std_core::primitive::array::Array;
-#use std_core::primitive::array::ArrayVL;
-#use std_core::primitive::array::array_get;
+#use std_core::path::pathbuf_new;
+#use std_core::path::pathbuf_push;
+#use std_core::path::pathbuf_free;
+#use std_core::string::String;
+#use std_core::string::string_free;
+#use std_core::string::string_get_u8;
+#use std_core::primitive::array::arrayvl_new;
+#use std_core::primitive::array::array_free;
 #use std_core::primitive::i32::i32_add;
 #use std_core::primitive::i32::i32_from_u8;
-#use std_core::primitive::u8::u8;
 
 #entrypoint main;
 
+#fn read_digits : (digits : String) -> (String, i32) {
+    #let (digits, left_digit) = string_get_u8 digits 0i32;
+    #let (digits, right_digit) = string_get_u8 digits 1i32;
+    (digits, i32_add (i32_from_u8 left_digit) (i32_from_u8 right_digit))
+}
+
 #fn main : () #with IO {
     #let stdout : FileDescriptor <- IO::stdout;
-    #let path_ref : & ArrayVL u8 <- IO::arg 1i32;
-    #let digits_ref : & ArrayVL u8 <- IO::arg 2i32;
-    #let path : PathBuf <- IO::pathbuf_new 256i32;
-    #letref #excl buf_ref : &^ PathBuf #borrow path;
-    #let _ : () <- IO::pathbuf_push buf_ref path_ref;
-    #let fd : FileDescriptor <- IO::sys_open buf_ref 0i32 0i32;
-    #let bytes_ref : Array u8 64i32 <- IO::array_new u8 64i32;
-    #let len : i32 <- IO::sys_read fd bytes_ref 64i32;
+    #let path_arg : String <- IO::arg 1i32;
+    #let digits_arg : String <- IO::arg 2i32;
+    #let path = pathbuf_new 256i32;
+    #let (path, path_arg) = pathbuf_push path path_arg;
+    string_free path_arg;
+    #let (path, fd) <- IO::sys_open path 0i32 0i32;
+    pathbuf_free path;
+    #let bytes = arrayvl_new u8 64i32;
+    #let (bytes, len) <- IO::sys_read fd bytes 64i32;
     #let _ : () <- IO::sys_close fd;
-    #let _ : () <- IO::sys_write stdout bytes_ref len;
-    #let left_digit : u8 = array_get digits_ref 0i32;
-    #let right_digit : u8 = array_get digits_ref 1i32;
-    #let left : i32 = i32_from_u8 left_digit;
-    #let right : i32 = i32_from_u8 right_digit;
-    #let code : i32 = i32_add left right;
+    #let (bytes, _) <- IO::sys_write stdout bytes len;
+    array_free bytes;
+    #let (digits_arg, code) = read_digits digits_arg;
+    string_free digits_arg;
     #let _ : () <- IO::sys_exit code;
     ()
 }

@@ -1,5 +1,10 @@
 # Standard Library Surface
 
+The ordinary compiler path uses [owned IO and CUDA/PTX](owned-io-ptx.md),
+including IO tuple results and linear DeviceView kernels. Arrays, Vec, String,
+and PathBuf use explicit owner-returning operations. See [Owned CPU values](owned-values.md)
+and the [migration guide](migrate-to-owned-values.md) for the ownership rules.
+
 This document records the currently documented public surface of the Felis
 standard library.
 
@@ -14,6 +19,25 @@ The standard library is now split into two workspace packages:
 
 `std_math` exposes `math`.
 
+## Value-based memory operations
+
+Array allocation, reads, writes, resizing, cloning, and freeing are pure memory
+operations and do not require IO. Reads return the owner and value; updates
+return the new owner. IO calls still require `#with IO` and `<-`.
+
+For example, the next Vec capacity is selected without a temporary reference:
+
+```felis
+#let next_capacity : i32 = #if i32_gt capacity 0i32 {
+    i32_mul capacity 2i32
+} #else {
+    1i32
+};
+```
+
+The Rust bootstrap checks ownership across functions, aggregates, branches,
+loops, IO, and PTX in the current compiler path.
+
 ## Primitive Module
 
 The `primitive` branch exposes compiler-provided builtin bindings as ordinary
@@ -25,13 +49,14 @@ currently re-exports:
 - `Array`
 - `ArrayVL`
 - `ArrayVLPTX`
+- `array_new`
+- `arrayvl_new`
 - `array_get`
 - `array_set`
 - `array_len`
-- `append_u8`
-- `append_nul_terminated_u8`
-- `append_dyn_nul_terminated_u8`
-- `fill_u8`
+- `array_clone`
+- `array_free`
+- `arrayvl_resize`
 
 [`std/std_core/src/primitive/vec.fe`](../std/std_core/src/primitive/vec.fe)
 currently re-exports:
@@ -43,6 +68,36 @@ currently re-exports:
 - `vec_get`
 - `vec_set`
 - `vec_push`
+
+[`vec.fe`](../std/std_core/src/primitive/vec.fe)
+exports `Vec`, `vec_new`, `vec_arrayvl`, `vec_capacity`, `vec_len`, `vec_get`,
+`vec_set`, `vec_push`, `vec_copy_into`, and `vec_free`. Read calls return the
+vector with the scalar result; update calls return the new vector. The owned
+implementation supports the current scalar array element types.
+
+[`string.fe`](../std/std_core/src/primitive/string.fe) exports
+`String`, `string_new`, `string_from_vec`, `string_from_arrayvl`,
+`string_with_len`, `string_as_vec`, `string_as_arrayvl`, `string_len`,
+`string_capacity`, `string_get_u8`, `string_set_u8`, `string_push_u8`, and
+`string_free` in the standard compiler path. It also exports `string_from_static`,
+`string_substring`, `string_copy_from_string_range_into`,
+`string_copy_from_vec_range_into`, `mark_string_eq`, `mark_string_span_eq`,
+`mark_string_starts_with`, `mark_string_starts_with_at`, and `string_scan_u8`.
+These return all input owners and require no IO. See [Owned CPU values](owned-values.md)
+for bounds, capacity, and result contracts.
+
+`std_core::primitive::static_bytes` exports `StaticBytes`, `static_bytes_len`,
+and `static_bytes_get`. `std_core::primitive::rc` exports explicit `Rc`,
+`rc_new`, `rc_share`, `rc_read`, and `rc_release`. Both are supported in owned
+compilation units. The independent owned JSON entry is `std_json`, whose
+`json_parse` returns the source with `Result (Rc Json) JsonParseError`. Its
+`json_read`, `json_string_read`, `json_array_read`, and `json_object_read`
+explicitly retain child handles.
+
+[`path.fe`](../std/std_core/src/primitive/path.fe) exports
+`PathBuf`, `pathbuf_new`, `pathbuf_push`, `pathbuf_pop`, and `pathbuf_free` in
+owned compilation units. Push returns both the updated path and its input
+string; pop preserves the terminating NUL.
 
 [`std/std_core/src/primitive/bool.fe`](../std/std_core/src/primitive/bool.fe)
 currently re-exports:
@@ -110,12 +165,6 @@ currently re-exports:
 - `i64_from_i32`
 - `i64_from_u8`
 - `i64_from_f32`
-
-[`std/std_core/src/primitive/reference.fe`](../std/std_core/src/primitive/reference.fe)
-currently re-exports:
-
-- `ref_get`
-- `ref_set`
 
 [`std/std_core/src/primitive/u8.fe`](../std/std_core/src/primitive/u8.fe)
 currently re-exports:

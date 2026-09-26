@@ -1,27 +1,27 @@
 #use std_core::io::IO;
-#use std_core::primitive::array::ArrayVL;
-#use std_core::primitive::array::array_get;
-#use std_core::primitive::array::array_set;
-#use std_core::primitive::i32::i32;
+#use std_core::primitive::vec::Vec;
+#use std_core::primitive::vec::vec_get;
+#use std_core::primitive::vec::vec_new;
+#use std_core::primitive::vec::vec_push;
+#use std_core::primitive::vec::vec_free;
 #use std_core::primitive::i32::i32_add;
 
 #entrypoint main;
 
-#fn sum3 : (array_ref : &^ ArrayVL i32) -> i32 #with IO {
-    #let a0 : i32 = array_get array_ref 0i32;
-    #let a1 : i32 = array_get array_ref 1i32;
-    #let a2 : i32 = array_get array_ref 2i32;
-    #let a0_plus_a1 : i32 = i32_add a0 a1;
-    i32_add a0_plus_a1 a2
+#fn sum3 : (values : Vec i32) -> (i32, Vec i32) {
+    #let (values, a0) = vec_get i32 values 0i32;
+    #let (values, a1) = vec_get i32 values 1i32;
+    #let (values, a2) = vec_get i32 values 2i32;
+    (i32_add (i32_add a0 a1) a2, values)
 }
 
 #fn main : () #with IO {
-    #let arrayvl : ArrayVL i32 <- IO::arrayvl_new i32 4i32;
-    #letref #excl arrayvl_ref : &^ ArrayVL i32 #borrow arrayvl;
-    array_set arrayvl_ref 0i32 7i32;
-    array_set arrayvl_ref 1i32 14i32;
-    array_set arrayvl_ref 2i32 21i32;
-    #let r : i32 <- sum3 arrayvl_ref;
-    #let _ : () <- IO::sys_exit r;
+    #let values : Vec i32 = vec_new i32 4i32;
+    #let values : Vec i32 = vec_push i32 values 7i32;
+    #let values : Vec i32 = vec_push i32 values 14i32;
+    #let values : Vec i32 = vec_push i32 values 21i32;
+    #let (result, values) = sum3 values;
+    vec_free i32 values;
+    #let _ : () <- IO::sys_exit result;
     ()
 }

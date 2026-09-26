@@ -11,13 +11,11 @@ use crate::codegen::{
     build_linux_x86_64_program_image,
 };
 use crate::ir::{
-    ArrayAllocation, ArrayElementType, ArrayKind, ComparisonKind, CompiledPtxArtifact,
-    ConditionExpr, ExitCodeExpr, F32Expr, I32Expr, I64Expr, InternalAbiValue, InternalCallArgument,
-    KernelArgumentRef, LoweredProgram, OpenPath, Operation, PathBufSource, U8Expr,
+    ArrayAllocation, ArrayElementType, ArrayKind, ComparisonKind, ConditionExpr, ExitCodeExpr,
+    I32Expr, I64Expr, InternalAbiValue, InternalCallArgument, LoweredProgram, Operation, U8Expr,
 };
 use crate::lowering::lower_package_to_program;
 use crate::run_cli;
-use crate::write_compiled_ptx_artifacts;
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -41,26 +39,7 @@ fn selected_fixture_package(root: &Path, binary_name: &str) -> ParsedPackage {
     select_binary_from_package(package, &PathBuf::from(binary_name)).expect("select binary")
 }
 
-fn operations_contain_static_data_get(operations: &[Operation]) -> bool {
-    operations.iter().any(|operation| match operation {
-        Operation::ArraySetU8 {
-            value: U8Expr::StaticDataGet { .. },
-            ..
-        } => true,
-        Operation::If {
-            then_operations,
-            else_operations,
-            ..
-        } => {
-            operations_contain_static_data_get(then_operations)
-                || operations_contain_static_data_get(else_operations)
-        }
-        Operation::Loop { body_operations } => operations_contain_static_data_get(body_operations),
-        _ => false,
-    })
-}
-
-fn parse_inline_binary_package(name: &str, source: &str) -> ParsedPackage {
+pub(super) fn parse_inline_binary_package(name: &str, source: &str) -> ParsedPackage {
     let source_path = PathBuf::from("src/main.fe");
     let (tokens, syntax) = neco_rs_parser::parse_source(source).expect("parse source");
     let root_dir = repo_root().join("tests/testcases").join(name);
@@ -85,7 +64,7 @@ fn parse_inline_binary_package(name: &str, source: &str) -> ParsedPackage {
     }
 }
 
-fn run_lowered_program(program: &LoweredProgram, name: &str) -> i32 {
+pub(super) fn run_lowered_program(program: &LoweredProgram, name: &str) -> i32 {
     const TEXT_FILE_BUSY: i32 = 26;
     const MAX_ATTEMPTS: usize = 20;
 
@@ -453,6 +432,8 @@ fn builds_elf_image_with_dynamic_array_mmap_failure_check() {
         data: Vec::new(),
         compiled_ptx: Vec::new(),
         arrays: vec![ArrayAllocation {
+            descriptor_alias: None,
+            owned: false,
             slot: 0,
             len: 0,
             element_type: ArrayElementType::U8,
@@ -485,6 +466,8 @@ fn builds_elf_image_with_array_get_bounds_check() {
         data: Vec::new(),
         compiled_ptx: Vec::new(),
         arrays: vec![ArrayAllocation {
+            descriptor_alias: None,
+            owned: false,
             slot: 0,
             len: 1,
             element_type: ArrayElementType::I32,
@@ -521,6 +504,8 @@ fn builds_elf_image_with_array_set_bounds_check() {
         data: Vec::new(),
         compiled_ptx: Vec::new(),
         arrays: vec![ArrayAllocation {
+            descriptor_alias: None,
+            owned: false,
             slot: 0,
             len: 1,
             element_type: ArrayElementType::I32,

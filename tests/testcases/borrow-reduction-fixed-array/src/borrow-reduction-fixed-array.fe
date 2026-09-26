@@ -1,0 +1,23 @@
+#use std_core::io::IO;
+#use std_core::primitive::array::array_new;
+#use std_core::primitive::array::array_set;
+#use std_core::primitive::array::array_get;
+#use std_core::primitive::array::array_free;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_from_u8;
+
+#entrypoint main;
+
+#fn main : () #with IO {
+    #let bytes = array_new u8 3i32;
+    #let bytes = array_set bytes 0i32 'a';
+    #let bytes = array_set bytes 1i32 'b';
+    #let bytes = array_set bytes 2i32 'c';
+    #let (bytes, a) = array_get bytes 0i32;
+    #let (bytes, b) = array_get bytes 1i32;
+    #let (bytes, c) = array_get bytes 2i32;
+    #let sum = i32_add (i32_from_u8 a) (i32_add (i32_from_u8 b) (i32_from_u8 c));
+    array_free bytes;
+    #let _ : () <- IO::sys_exit sum;
+    ()
+}

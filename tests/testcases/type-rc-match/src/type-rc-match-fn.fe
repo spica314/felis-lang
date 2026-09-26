@@ -1,29 +1,21 @@
-#use std_core::primitive::reference::ref_get;
-#use std_core::primitive::reference::ref_set;
 #use std_core::io::IO;
-#use std_core::primitive::i32::i32;
 
-#type(rc) Token : Type[0] {
+#type Token : Type[0] {
     empty : Token,
     number : i32 -> Token,
 }
 
-#fn apply_token : (token : Token) -> (code_ref : &^ i32) -> () #with IO {
+#fn token_code : (token : Token) -> i32 {
     #match token {
-        Token::empty => ref_set i32 code_ref 1i32,
-        Token::number value => ref_set i32 code_ref value,
-    };
-    ()
+        Token::empty => 1i32,
+        Token::number value => value,
+    }
 }
 
 #entrypoint main;
 
 #fn main : () #with IO {
-    #let code_ref : i32 = 0i32;
-    #letref #excl code_ref : &^ i32 #borrow code_ref;
-    #let token : Token = Token::number 42i32;
-    apply_token token code_ref;
-    #let code : i32 <- ref_get i32 code_ref;
+    #let code = token_code (Token::number 42i32);
     #let _ : () <- IO::sys_exit code;
     ()
 }

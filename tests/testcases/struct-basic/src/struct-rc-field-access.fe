@@ -2,7 +2,7 @@
 #use std_core::primitive::i32::i32;
 #use std_core::primitive::i32::i32_add;
 
-#struct(rc) Point : Type[0] {
+#struct Point : Type[0] {
     x : i32,
     y : i32,
 }

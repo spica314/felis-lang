@@ -19,9 +19,31 @@ fn parses_package_fixtures() {
         if !path.join("neco-package.json").exists() {
             continue;
         }
+        // These sources intentionally exercise syntax that the parser rejects.
+        if path
+            .file_name()
+            .is_some_and(|name| name == "primitive-reference-mutability")
+        {
+            continue;
+        }
 
         parse_root(&path)
             .unwrap_or_else(|error| panic!("fixture `{}` should parse: {error}", path.display()));
+    }
+}
+
+#[test]
+fn rejects_removed_reference_syntax_fixtures() {
+    let source_dir = repo_root().join("tests/testcases/primitive-reference-mutability/src");
+    for entry in std::fs::read_dir(&source_dir).expect("reference rejection fixture source dir") {
+        let path = entry.expect("fixture source").path();
+        let source = std::fs::read_to_string(&path).expect("fixture source contents");
+        let error = parse_source(&source).expect_err("removed reference syntax must be rejected");
+        assert!(
+            error.to_string().contains("removed"),
+            "unexpected diagnostic for {}: {error}",
+            path.display()
+        );
     }
 }
 

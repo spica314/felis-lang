@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::codegen::{ExecutableImageLayout, ProgramImage};
+use crate::codegen::ProgramImage;
 use crate::{Error, Result};
 
 pub(crate) fn link_linux_x86_64_libc_start_executable(
@@ -33,7 +33,7 @@ fn link_linux_x86_64_libc_start_executable_with_cc(
         path: Some(assembly_path.clone()),
         source,
     })?;
-    fs::write(&linker_script_path, linker_script(image.layout)).map_err(|source| Error::Io {
+    fs::write(&linker_script_path, linker_script(image)).map_err(|source| Error::Io {
         path: Some(linker_script_path.clone()),
         source,
     })?;
@@ -149,18 +149,26 @@ fn push_byte_directives(assembly: &mut String, bytes: &[u8]) {
     }
 }
 
-fn linker_script(layout: ExecutableImageLayout) -> String {
+fn linker_script(image: &ProgramImage) -> String {
+    let layout = image.layout;
+    // Only generated argv accesses require BSS at the fixed address. Otherwise
+    // leave room for large static data such as an embedded PTX kernel.
+    let bss_address = if image.requires_argv {
+        format!("{:#x}", layout.argv_global_address)
+    } else {
+        format!("MAX(ALIGN(8), {:#x})", layout.argv_global_address)
+    };
     format!(
         r#"SECTIONS {{
   . = {:#x};
   .text : {{ *(.text.neco) *(.text .text.*) }}
   . = {:#x};
   .rodata : {{ *(.rodata.neco) *(.rodata .rodata.*) }}
-  . = {:#x};
+  . = {};
   .bss : {{ *(.bss.neco) *(.bss .bss.* COMMON) }}
 }} INSERT AFTER .interp;
 "#,
-        layout.code_virtual_address, layout.data_virtual_address, layout.argv_global_address
+        layout.code_virtual_address, layout.data_virtual_address, bss_address
     )
 }
 

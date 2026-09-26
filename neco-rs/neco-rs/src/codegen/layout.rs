@@ -169,14 +169,6 @@ pub(super) fn array_slot_offset(program: &LoweredProgram, slot: usize) -> i32 {
     FrameLayout::new(program).array_slot_offset(slot)
 }
 
-pub(super) fn array_len_offset(program: &LoweredProgram, slot: usize) -> i32 {
-    FrameLayout::new(program).array_len_offset(slot)
-}
-
-pub(super) fn array_logical_len_offset(program: &LoweredProgram, slot: usize) -> i32 {
-    FrameLayout::new(program).array_len_offset(slot)
-}
-
 pub(super) fn static_data_address(program: &LoweredProgram, data_index: usize) -> u64 {
     LINUX_X86_64_EXECUTABLE_LAYOUT.data_addresses(program)[data_index]
 }
@@ -216,6 +208,9 @@ pub(super) fn emit_array_initializers(
     code: &mut Vec<u8>,
 ) {
     for array in &program.arrays {
+        if array.descriptor_alias.is_some() {
+            continue;
+        }
         let slot_offset = layout.array_slot_offset(array.slot);
         if matches!(array.kind, ArrayKind::DeviceDynamic) {
             code.extend_from_slice(&[0x48, 0xc7, 0x85]);
@@ -236,6 +231,9 @@ pub(super) fn emit_array_initializers(
 }
 
 pub(super) fn array_descriptor_size(array: &ArrayAllocation) -> usize {
+    if array.descriptor_alias.is_some() {
+        return 0;
+    }
     match array.kind {
         ArrayKind::Fixed => ARRAY_DESCRIPTOR_SIZE,
         ArrayKind::Dynamic => ARRAY_DESCRIPTOR_SIZE,
@@ -244,7 +242,10 @@ pub(super) fn array_descriptor_size(array: &ArrayAllocation) -> usize {
 }
 
 pub(super) fn array_storage_size(array: &ArrayAllocation) -> usize {
-    if matches!(array.kind, ArrayKind::DeviceDynamic) {
+    if array.owned
+        || array.descriptor_alias.is_some()
+        || matches!(array.kind, ArrayKind::DeviceDynamic)
+    {
         return 0;
     }
     let element_size = array_element_size(array);
@@ -281,12 +282,16 @@ mod tests {
             compiled_ptx: Vec::new(),
             arrays: vec![
                 ArrayAllocation {
+                    descriptor_alias: None,
+                    owned: false,
                     slot: 0,
                     len: 3,
                     element_type: ArrayElementType::I32,
                     kind: ArrayKind::Fixed,
                 },
                 ArrayAllocation {
+                    descriptor_alias: None,
+                    owned: false,
                     slot: 1,
                     len: 8,
                     element_type: ArrayElementType::U8,
@@ -330,6 +335,8 @@ mod tests {
             data: Vec::new(),
             compiled_ptx: Vec::new(),
             arrays: vec![ArrayAllocation {
+                descriptor_alias: None,
+                owned: false,
                 slot: 0,
                 len: 0,
                 element_type: ArrayElementType::U8,
@@ -367,9 +374,8 @@ pub(super) fn emit_i32_array_set(
     emit_i32_expr_to_eax(value, code, program);
     code.extend_from_slice(&[0x89, 0xc2]);
     code.push(0x59);
-    let slot_offset = array_slot_offset(program, array_slot);
-    code.extend_from_slice(&[0x48, 0x8b, 0x9d]);
-    code.extend_from_slice(&slot_offset.to_le_bytes());
+
+    emit_array_memory(&[0x48, 0x8b, 0x9d], array_slot, 0, code, program);
     code.extend_from_slice(&[0x89, 0x14, 0x0b]);
 }
 
@@ -403,9 +409,8 @@ pub(super) fn emit_i64_array_set(
     emit_i64_expr_to_rax(value, code, program);
     code.extend_from_slice(&[0x48, 0x89, 0xc2]);
     code.push(0x59);
-    let slot_offset = array_slot_offset(program, array_slot);
-    code.extend_from_slice(&[0x48, 0x8b, 0x9d]);
-    code.extend_from_slice(&slot_offset.to_le_bytes());
+
+    emit_array_memory(&[0x48, 0x8b, 0x9d], array_slot, 0, code, program);
     code.extend_from_slice(&[0x48, 0x89, 0x14, 0x0b]);
 }
 
@@ -423,22 +428,17 @@ pub(super) fn emit_f32_array_set(
     code.push(0x51);
     emit_f32_expr_to_xmm0(value, code, program);
     code.push(0x59);
-    let slot_offset = array_slot_offset(program, array_slot);
-    code.extend_from_slice(&[0x48, 0x8b, 0x9d]);
-    code.extend_from_slice(&slot_offset.to_le_bytes());
+
+    emit_array_memory(&[0x48, 0x8b, 0x9d], array_slot, 0, code, program);
     code.extend_from_slice(&[0xf3, 0x0f, 0x11, 0x04, 0x0b]);
 }
 
 pub(super) fn emit_array_len(array_slot: usize, code: &mut Vec<u8>, program: &LoweredProgram) {
-    let len_offset = array_logical_len_offset(program, array_slot);
-    code.extend_from_slice(&[0x8b, 0x85]);
-    code.extend_from_slice(&len_offset.to_le_bytes());
+    emit_array_memory(&[0x8b, 0x85], array_slot, 8, code, program);
 }
 
 pub(super) fn emit_i64_array_len(array_slot: usize, code: &mut Vec<u8>, program: &LoweredProgram) {
-    let len_offset = array_logical_len_offset(program, array_slot);
-    code.extend_from_slice(&[0x48, 0x8b, 0x85]);
-    code.extend_from_slice(&len_offset.to_le_bytes());
+    emit_array_memory(&[0x48, 0x8b, 0x85], array_slot, 8, code, program);
 }
 
 pub(super) fn emit_u8_array_set(
@@ -455,9 +455,8 @@ pub(super) fn emit_u8_array_set(
     emit_u8_expr_to_eax(value, code, program);
     code.extend_from_slice(&[0x89, 0xc2]);
     code.push(0x59);
-    let slot_offset = array_slot_offset(program, array_slot);
-    code.extend_from_slice(&[0x48, 0x8b, 0x9d]);
-    code.extend_from_slice(&slot_offset.to_le_bytes());
+
+    emit_array_memory(&[0x48, 0x8b, 0x9d], array_slot, 0, code, program);
     code.extend_from_slice(&[0x88, 0x14, 0x0b]);
 }
 
@@ -468,9 +467,7 @@ pub(super) fn emit_pathbuf_push(
     program: &LoweredProgram,
     addresses: &[u64],
 ) {
-    let path_offset = array_slot_offset(program, path_slot);
-    code.extend_from_slice(&[0x48, 0x8b, 0xbd]);
-    code.extend_from_slice(&path_offset.to_le_bytes());
+    emit_array_memory(&[0x48, 0x8b, 0xbd], path_slot, 0, code, program);
 
     let find_nul_start = code.len();
     code.extend_from_slice(&[0x80, 0x3f, 0x00]);
@@ -502,9 +499,7 @@ pub(super) fn emit_pathbuf_push(
             code.extend_from_slice(&[0x48, 0x89, 0xc6]);
         }
         PathBufSource::Array(array_slot) => {
-            let source_offset = array_slot_offset(program, *array_slot);
-            code.extend_from_slice(&[0x48, 0x8b, 0xb5]);
-            code.extend_from_slice(&source_offset.to_le_bytes());
+            emit_array_memory(&[0x48, 0x8b, 0xb5], *array_slot, 0, code, program);
         }
     }
 
@@ -528,9 +523,7 @@ pub(super) fn emit_pathbuf_push(
 }
 
 pub(super) fn emit_pathbuf_pop(path_slot: usize, code: &mut Vec<u8>, program: &LoweredProgram) {
-    let path_offset = array_slot_offset(program, path_slot);
-    code.extend_from_slice(&[0x48, 0x8b, 0xbd]);
-    code.extend_from_slice(&path_offset.to_le_bytes());
+    emit_array_memory(&[0x48, 0x8b, 0xbd], path_slot, 0, code, program);
     code.extend_from_slice(&[0x48, 0x89, 0xfb]);
     code.extend_from_slice(&[0x48, 0x31, 0xc9]);
 
@@ -585,9 +578,8 @@ pub(super) fn emit_array_get(
     code.extend_from_slice(&[0x48, 0x89, 0xc1]);
     emit_array_bounds_check(array_slot, code, program);
     code.extend_from_slice(&[0x48, 0xc1, 0xe1, 0x02]);
-    let slot_offset = array_slot_offset(program, array_slot);
-    code.extend_from_slice(&[0x48, 0x8b, 0x9d]);
-    code.extend_from_slice(&slot_offset.to_le_bytes());
+
+    emit_array_memory(&[0x48, 0x8b, 0x9d], array_slot, 0, code, program);
     code.extend_from_slice(&[0x8b, 0x04, 0x0b]);
 }
 
@@ -601,9 +593,8 @@ pub(super) fn emit_i64_array_get(
     code.extend_from_slice(&[0x48, 0x89, 0xc1]);
     emit_array_bounds_check(array_slot, code, program);
     code.extend_from_slice(&[0x48, 0xc1, 0xe1, 0x03]);
-    let slot_offset = array_slot_offset(program, array_slot);
-    code.extend_from_slice(&[0x48, 0x8b, 0x9d]);
-    code.extend_from_slice(&slot_offset.to_le_bytes());
+
+    emit_array_memory(&[0x48, 0x8b, 0x9d], array_slot, 0, code, program);
     code.extend_from_slice(&[0x48, 0x8b, 0x04, 0x0b]);
 }
 
@@ -617,9 +608,8 @@ pub(super) fn emit_f32_array_get(
     code.extend_from_slice(&[0x48, 0x89, 0xc1]);
     emit_array_bounds_check(array_slot, code, program);
     code.extend_from_slice(&[0x48, 0xc1, 0xe1, 0x02]);
-    let slot_offset = array_slot_offset(program, array_slot);
-    code.extend_from_slice(&[0x48, 0x8b, 0x9d]);
-    code.extend_from_slice(&slot_offset.to_le_bytes());
+
+    emit_array_memory(&[0x48, 0x8b, 0x9d], array_slot, 0, code, program);
     code.extend_from_slice(&[0xf3, 0x0f, 0x10, 0x04, 0x0b]);
 }
 
@@ -632,9 +622,8 @@ pub(super) fn emit_u8_array_get(
     emit_i64_expr_to_rax(index, code, program);
     code.extend_from_slice(&[0x48, 0x89, 0xc1]);
     emit_array_bounds_check(array_slot, code, program);
-    let slot_offset = array_slot_offset(program, array_slot);
-    code.extend_from_slice(&[0x48, 0x8b, 0x9d]);
-    code.extend_from_slice(&slot_offset.to_le_bytes());
+
+    emit_array_memory(&[0x48, 0x8b, 0x9d], array_slot, 0, code, program);
     code.extend_from_slice(&[0x0f, 0xb6, 0x04, 0x0b]);
 }
 
@@ -643,9 +632,8 @@ fn emit_array_bounds_check(array_slot: usize, code: &mut Vec<u8>, program: &Lowe
     code.extend_from_slice(&[0x0f, 0x88]);
     let negative_index_patch = code.len();
     code.extend_from_slice(&0i32.to_le_bytes());
-    let len_offset = array_logical_len_offset(program, array_slot);
-    code.extend_from_slice(&[0x8b, 0x85]);
-    code.extend_from_slice(&len_offset.to_le_bytes());
+
+    emit_array_memory(&[0x8b, 0x85], array_slot, 8, code, program);
     code.extend_from_slice(&[0x48, 0x98]);
     code.extend_from_slice(&[0x48, 0x39, 0xc1]);
     code.extend_from_slice(&[0x0f, 0x83]);
@@ -664,4 +652,41 @@ fn emit_array_bounds_check(array_slot: usize, code: &mut Vec<u8>, program: &Lowe
     }
     let valid_offset = valid_start as i32 - (valid_patch + 4) as i32;
     code[valid_patch..valid_patch + 4].copy_from_slice(&valid_offset.to_le_bytes());
+}
+
+// Emit a descriptor access through r11 when an ADT carries an existing array.
+// The instruction's register operand and width are unchanged.
+pub(super) fn emit_array_memory(
+    opcode: &[u8],
+    slot: usize,
+    field: i32,
+    code: &mut Vec<u8>,
+    program: &LoweredProgram,
+) {
+    if array_allocation(program, slot).descriptor_alias.is_some() {
+        emit_array_descriptor(slot, code, program);
+        let mut opcode = opcode.to_vec();
+        if (0x40..=0x4f).contains(&opcode[0]) {
+            opcode[0] |= 1;
+        } else {
+            opcode.insert(0, 0x41);
+        }
+        let last = opcode.len() - 1;
+        opcode[last] = (opcode[last] & 0xf8) | 3;
+        code.extend_from_slice(&opcode);
+        code.extend_from_slice(&field.to_le_bytes());
+    } else {
+        code.extend_from_slice(opcode);
+        code.extend_from_slice(&(array_slot_offset(program, slot) + field).to_le_bytes());
+    }
+}
+
+pub(super) fn emit_array_descriptor(slot: usize, code: &mut Vec<u8>, program: &LoweredProgram) {
+    let (opcode, offset) = if let Some(alias) = array_allocation(program, slot).descriptor_alias {
+        ([0x4c, 0x8b, 0x9d], heap_slot_offset(program, alias))
+    } else {
+        ([0x4c, 0x8d, 0x9d], array_slot_offset(program, slot))
+    };
+    code.extend_from_slice(&opcode);
+    code.extend_from_slice(&offset.to_le_bytes());
 }

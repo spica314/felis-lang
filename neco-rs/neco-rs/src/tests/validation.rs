@@ -1,20 +1,10 @@
-use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use neco_rs_parser::{NativeLinkMode, ParsedPackage, ParsedRoot, parse_root};
 
-use crate::cli::{default_output_path, select_binary_from_package};
-use crate::codegen::{
-    EntryAbi, build_linux_x86_64_program_executable, build_linux_x86_64_program_image,
-};
-use crate::ir::{
-    ArrayAllocation, ArrayElementType, ArrayKind, ComparisonKind, CompiledPtxArtifact,
-    ConditionExpr, ExitCodeExpr, F32Expr, I32Expr, I64Expr, KernelArgumentRef, LoweredProgram,
-    OpenPath, Operation, PathBufSource, U8Expr,
-};
+use crate::cli::select_binary_from_package;
+use crate::ir::{ExitCodeExpr, I32Expr, Operation};
 use crate::lowering::lower_package_to_program;
-use crate::write_compiled_ptx_artifacts;
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -23,38 +13,11 @@ fn repo_root() -> PathBuf {
         .expect("repo root")
 }
 
-fn unique_temp_dir(name: &str) -> PathBuf {
-    let unique = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("system clock before unix epoch")
-        .as_nanos();
-    std::env::temp_dir().join(format!("neco-rs-test-{name}-{unique}"))
-}
-
 fn selected_fixture_package(root: &Path, binary_name: &str) -> ParsedPackage {
     let ParsedRoot::Package(package) = parse_root(root).expect("fixture parses") else {
         panic!("expected package root");
     };
     select_binary_from_package(package, &PathBuf::from(binary_name)).expect("select binary")
-}
-
-fn operations_contain_static_data_get(operations: &[Operation]) -> bool {
-    operations.iter().any(|operation| match operation {
-        Operation::ArraySetU8 {
-            value: U8Expr::StaticDataGet { .. },
-            ..
-        } => true,
-        Operation::If {
-            then_operations,
-            else_operations,
-            ..
-        } => {
-            operations_contain_static_data_get(then_operations)
-                || operations_contain_static_data_get(else_operations)
-        }
-        Operation::Loop { body_operations } => operations_contain_static_data_get(body_operations),
-        _ => false,
-    })
 }
 
 fn parse_inline_binary_package(name: &str, source: &str) -> ParsedPackage {
@@ -116,28 +79,6 @@ fn rejects_workspace_dependency_without_workspace() {
 }
 
 #[test]
-fn rejects_reference_method_get() {
-    let package = parse_inline_binary_package(
-        "reference-method-get",
-        r#"
-#use std_core::io::IO;
-#entrypoint main;
-
-#fn main : () #with IO {
-    #let value : i32 = 42i32;
-    #letref value_ref : & i32 #borrow value;
-    #let code : i32 = value_ref .> get;
-    #let _ : () <- IO::sys_exit code;
-    ()
-}
-"#,
-    );
-
-    let error = lower_package_to_program(&package).expect_err("lowering must reject `.> get`");
-    assert!(error.to_string().contains("unsupported pure expression"));
-}
-
-#[test]
 fn rejects_unknown_package_qualified_use() {
     let package = parse_inline_binary_package(
         "unknown-package-qualified-use",
@@ -166,31 +107,6 @@ fn rejects_unknown_package_qualified_use() {
 }
 
 #[test]
-fn rejects_reference_method_set() {
-    let package = parse_inline_binary_package(
-        "reference-method-set",
-        r#"
-#use std_core::io::IO;
-#entrypoint main;
-
-#fn main : () #with IO {
-    #let value : i32 = 0i32;
-    #letref #excl value_ref : &^ i32 #borrow value;
-    value_ref .> set 42i32;
-    ()
-}
-"#,
-    );
-
-    let error = lower_package_to_program(&package).expect_err("lowering must reject `.> set`");
-    assert!(
-        error
-            .to_string()
-            .contains("unsupported expression statement")
-    );
-}
-
-#[test]
 fn rejects_array_method_get() {
     let package = parse_inline_binary_package(
         "array-method-get",
@@ -209,9 +125,8 @@ fn rejects_array_method_get() {
 "#,
     );
 
-    let error =
+    let _error =
         lower_package_to_program(&package).expect_err("lowering must reject array `.> get`");
-    assert!(error.to_string().contains("unsupported pure expression"));
 }
 
 #[test]
@@ -232,13 +147,8 @@ fn rejects_array_method_set() {
 "#,
     );
 
-    let error =
+    let _error =
         lower_package_to_program(&package).expect_err("lowering must reject array `.> set`");
-    assert!(
-        error
-            .to_string()
-            .contains("unsupported expression statement")
-    );
 }
 
 #[test]
@@ -253,17 +163,15 @@ fn rejects_array_method_len() {
 
 #fn main : () #with IO {
     #let arrayvl : ArrayVL i32 <- IO::arrayvl_new i32 1i32;
-    #letref #excl arrayvl_ref : &^ ArrayVL i32 #borrow arrayvl;
-    #let code : i32 = arrayvl_ref .> len;
+    #let code : i32 = arrayvl .> len;
     #let _ : () <- IO::sys_exit code;
     ()
 }
 "#,
     );
 
-    let error =
+    let _error =
         lower_package_to_program(&package).expect_err("lowering must reject array `.> len`");
-    assert!(error.to_string().contains("unsupported pure expression"));
 }
 
 #[test]

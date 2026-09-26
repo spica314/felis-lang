@@ -5,7 +5,6 @@
 #entrypoint main;
 
 #fn main : () #with IO {
-    #let message : & ArrayVL u8 = "panic-basic\n";
-    #let _ : () <- IO::panic message;
+    #let _ : () <- IO::panic "panic-basic\n";
     ()
 }

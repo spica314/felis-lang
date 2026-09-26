@@ -1,0 +1,4 @@
+{
+    "name": "loop-values",
+    "felis-bin-entrypoints": ["src/sum.fe"]
+}

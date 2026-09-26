@@ -1,5 +1,3 @@
-#use std_core::primitive::reference::ref_get;
-#use std_core::primitive::reference::ref_set;
 #use std_core::io::IO;
 #use std_core::primitive::i32::i32_add;
 #use std_core::primitive::i32::i32_eq;
@@ -7,24 +5,13 @@
 #entrypoint main;
 
 #fn main : () #with IO {
-    #let counter : i32 = 1i32;
-    #letref #excl counter : &^ i32 #borrow counter;
-    #let sum : i32 = 0i32;
-    #letref #excl sum : &^ i32 #borrow sum;
-    #loop {
-        #let sum_value : i32 <- ref_get i32 sum;
-        #let counter_value : i32 <- ref_get i32 counter;
-        #let new_sum : i32 = i32_add sum_value counter_value;
-        ref_set i32 sum new_sum;
-        #let counter_for_break : i32 <- ref_get i32 counter;
-        #if i32_eq counter_for_break 10i32 {
-            #break;
-        };
-        #let counter_for_increment : i32 <- ref_get i32 counter;
-        #let new_counter : i32 = i32_add counter_for_increment 1i32;
-        ref_set i32 counter new_counter;
+    #let (_, sum) = #loop
+        (counter : i32 = 1i32)
+        (sum : i32 = 0i32) {
+        #let next_sum = i32_add sum counter;
+        #if i32_eq counter 10i32 { #break (counter, next_sum); };
+        #continue (i32_add counter 1i32) next_sum;
     };
-    #let code : i32 <- ref_get i32 sum;
-    #let _ : () <- IO::sys_exit code;
+    #let _ : () <- IO::sys_exit sum;
     ()
 }

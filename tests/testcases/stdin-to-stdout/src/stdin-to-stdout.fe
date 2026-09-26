@@ -1,14 +1,17 @@
 #use std_core::io::IO;
 #use std_core::io::FileDescriptor;
 #use std_core::primitive::u8::u8;
+#use std_core::primitive::array::arrayvl_new;
+#use std_core::primitive::array::array_free;
 
 #entrypoint main;
 
 #fn main : () #with IO {
     #let stdin : FileDescriptor <- IO::stdin;
     #let stdout : FileDescriptor <- IO::stdout;
-    #let bytes_ref : Array u8 1000i32 <- IO::array_new u8 1000i32;
-    #let len : i32 <- IO::sys_read stdin bytes_ref 1000i32;
-    #let _ : () <- IO::sys_write stdout bytes_ref len;
+    #let bytes = arrayvl_new u8 1000i32;
+    #let (bytes, len) <- IO::sys_read stdin bytes 1000i32;
+    #let (bytes, _) <- IO::sys_write stdout bytes len;
+    array_free bytes;
     ()
 }

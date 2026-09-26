@@ -1,12 +1,17 @@
 #use std_core::io::FileDescriptor;
 #use std_core::io::IO;
 #use std_core::path::PathBuf;
+#use std_core::path::pathbuf_free;
 #use std_core::primitive::array::ArrayVL;
+#use std_core::primitive::array::array_free;
 #use std_core::primitive::array::array_get;
+#use std_core::primitive::array::arrayvl_new;
 #use std_core::primitive::i32::i32;
 #use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_eq;
 #use std_core::primitive::i32::i32_from_u8;
 #use std_core::primitive::i32::i32_mul;
+#use std_core::primitive::u8::u8;
 #use std_core::result::Result;
 
 #pub #type SafetensorsReadError : Type[0] {
@@ -21,16 +26,20 @@
     i32_add (i32_add part0 part1) (i32_add part2 part3)
 }
 
-#pub #fn safetensors_read_header_len : (path_ref : &^ PathBuf) -> Result i32 SafetensorsReadError #with IO {
-    #let fd : FileDescriptor <- IO::sys_open path_ref 0i32 0i32;
-    #let prefix : ArrayVL u8 <- IO::arrayvl_new u8 8i32;
-    #letref #excl prefix_ref : &^ ArrayVL u8 #borrow prefix;
-    #let _ : i32 <- IO::sys_read fd prefix_ref 8i32;
-    #let _ : () <- IO::sys_close fd;
-    #let byte0 : u8 = array_get prefix_ref 0i32;
-    #let byte1 : u8 = array_get prefix_ref 1i32;
-    #let byte2 : u8 = array_get prefix_ref 2i32;
-    #let byte3 : u8 = array_get prefix_ref 3i32;
-    #let header_len : i32 = safetensors_header_len_from_bytes byte0 byte1 byte2 byte3;
-    Result::ok i32 SafetensorsReadError header_len
+#pub #fn safetensors_read_header_len : (path : PathBuf) -> Result i32 SafetensorsReadError #with IO {
+    #let (path, fd) <- IO::sys_open path 0i32 0i32;
+    pathbuf_free path;
+    #let prefix : ArrayVL u8 = arrayvl_new u8 8i32;
+    #let (prefix, count) <- IO::sys_read fd prefix 8i32;
+    #let _ <- IO::sys_close fd;
+    #let (prefix, byte0) = array_get prefix 0i32;
+    #let (prefix, byte1) = array_get prefix 1i32;
+    #let (prefix, byte2) = array_get prefix 2i32;
+    #let (prefix, byte3) = array_get prefix 3i32;
+    array_free prefix;
+    #if i32_eq count 8i32 {
+        Result::ok i32 SafetensorsReadError (safetensors_header_len_from_bytes byte0 byte1 byte2 byte3)
+    } #else {
+        Result::err i32 SafetensorsReadError SafetensorsReadError::unknown_error
+    }
 }

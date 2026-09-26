@@ -1,26 +1,78 @@
-#use std_core::io::IO;
 #use std_core::primitive::array::ArrayVL;
-#use std_core::primitive::i32::i32;
-#use std_core::primitive::u8::u8;
+#use std_core::string::String;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_gte;
+#use std_core::primitive::i32::i32_gt;
+#use std_core::primitive::i32::i32_mul;
+#use std_core::primitive::u8::u8_eq;
 
-#bind_builtin "PathBuf" #as PathBuf;
-
-#fn pathbuf_new : (capacity : i32) -> PathBuf #with IO {
-    #let path : PathBuf <- IO::pathbuf_new capacity;
-    path
+// The backing array has room for a NUL at `len`. Its physical length is at
+// least one, and logical capacity excludes that terminator slot.
+#type PathBuf : Type[0] {
+    path : ArrayVL u8 -> i32 -> PathBuf,
 }
 
-#fn pathbuf_push : (path_ref : &^ PathBuf) -> (source_ref : & ArrayVL u8) -> () #with IO {
-    #let _ : () <- IO::pathbuf_push path_ref source_ref;
-    ()
+#fn pathbuf_new : (capacity : i32) -> PathBuf {
+    // Preserve a negative capacity so allocation rejects it; -1 must not
+    // become a valid zero-byte allocation with no room for the terminator.
+    #let allocation_len = #if std_core::primitive::i32::i32_lt capacity 0i32 { capacity }
+        #else { std_core::primitive::i32::i32_add capacity 1i32 };
+    #let array = std_core::primitive::array::arrayvl_new u8 allocation_len;
+    PathBuf::path (std_core::primitive::array::array_set array 0i32 0u8) 0i32
 }
 
-#fn pathbuf_pop : (path_ref : &^ PathBuf) -> () #with IO {
-    #let _ : () <- IO::pathbuf_pop path_ref;
-    ()
+#fn pathbuf_push : (path : PathBuf) -> (source : String) -> (PathBuf, String) {
+    #match path {
+        PathBuf::path array len => {
+            #let (source, source_len) = std_core::string::string_len source;
+            #let required = std_core::primitive::i32::i32_add len source_len;
+            #let (array, physical_capacity) = std_core::primitive::array::array_len array;
+            #let array = #if std_core::primitive::i32::i32_gte required physical_capacity {
+                #let doubled = std_core::primitive::i32::i32_mul physical_capacity 2i32;
+                #let minimum = std_core::primitive::i32::i32_add required 1i32;
+                #let capacity = #if std_core::primitive::i32::i32_gt doubled minimum { doubled } #else { minimum };
+                std_core::primitive::array::arrayvl_resize array capacity
+            } #else { array };
+            #let (array, source) = #loop
+                (array : ArrayVL u8 = array)
+                (source : String = source)
+                (index : i32 = 0i32) {
+                #if std_core::primitive::i32::i32_gte index source_len { #break (array, source); };
+                #let (source, byte) = std_core::string::string_get_u8 source index;
+                #let array = std_core::primitive::array::array_set array (std_core::primitive::i32::i32_add len index) byte;
+                #continue array source (std_core::primitive::i32::i32_add index 1i32);
+            };
+            #let array = std_core::primitive::array::array_set array required 0u8;
+            (PathBuf::path array required, source)
+        },
+    }
+}
+
+#fn pathbuf_pop : (path : PathBuf) -> PathBuf {
+    #match path {
+        PathBuf::path array len => {
+            #let (array, cut) = #loop
+                (array : ArrayVL u8 = array)
+                (index : i32 = 0i32)
+                (last_slash : i32 = 0i32) {
+                #if std_core::primitive::i32::i32_gte index len { #break (array, last_slash); };
+                #let (array, byte) = std_core::primitive::array::array_get array index;
+                #let last_slash = #if std_core::primitive::u8::u8_eq byte 47u8 { index } #else { last_slash };
+                #continue array (std_core::primitive::i32::i32_add index 1i32) last_slash;
+            };
+            PathBuf::path (std_core::primitive::array::array_set array cut 0u8) cut
+        },
+    }
+}
+
+#fn pathbuf_free : (path : PathBuf) -> () {
+    #match path {
+        PathBuf::path array _ => std_core::primitive::array::array_free array,
+    }
 }
 
 #pub #use PathBuf;
 #pub #use pathbuf_new;
 #pub #use pathbuf_push;
 #pub #use pathbuf_pop;
+#pub #use pathbuf_free;

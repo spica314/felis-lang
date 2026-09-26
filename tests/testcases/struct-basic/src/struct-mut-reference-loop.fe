@@ -1,24 +1,20 @@
-#use std_core::primitive::reference::ref_get;
-#use std_core::primitive::reference::ref_set;
 #use std_core::io::IO;
-#use std_core::primitive::i32::i32;
 #use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_eq;
 
-#struct Span : Type[0] {
-    start : i32,
-    end : i32,
-}
+#struct Span : Type[0] { start : i32, end : i32, }
 
 #entrypoint main;
 
 #fn main : () #with IO {
-    #let span : Span = Span { start = 1i32, end = 2i32 };
-    #letref #excl span_ref : &^ Span #borrow span;
-    #loop {
-        ref_set Span span_ref Span { start = 20i32, end = 22i32 };
-        #break;
+    #let original = Span { start = 1i32, end = 2i32 };
+    #let updated = #loop
+        (span : Span = original)
+        (done : i32 = 0i32) {
+        #if i32_eq done 1i32 { #break span; };
+        #continue (Span { start = 20i32, end = 22i32 }) 1i32;
     };
-    #let updated : Span <- ref_get Span span_ref;
-    #let _ : () <- IO::sys_exit (i32_add updated.start updated.end);
+    #let code = i32_add updated.start updated.end;
+    #let _ : () <- IO::sys_exit code;
     ()
 }

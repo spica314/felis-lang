@@ -1,0 +1,4 @@
+{
+    "name": "borrow-reduction-arrays",
+    "felis-bin-entrypoints": ["src/borrow-reduction-arrays.fe"]
+}

@@ -108,6 +108,7 @@ pub(crate) fn lex(source: &str) -> Result<Vec<Token>> {
                 "#match" => TokenKeywordKind::Match,
                 "#let" => TokenKeywordKind::Let,
                 "#letref" => TokenKeywordKind::LetRef,
+                "#alloca" => TokenKeywordKind::Alloca,
                 "#loop" => TokenKeywordKind::Loop,
                 "#use" => TokenKeywordKind::Use,
                 "#mod" => TokenKeywordKind::Mod,

@@ -146,15 +146,12 @@
           }
         },
         {
-          "match": "(#(?:let|letref))\\s+(#excl\\s+)?([A-Za-z_][A-Za-z0-9_]*)\\b",
+          "match": "(#let)\\s+([A-Za-z_][A-Za-z0-9_]*)\\b",
           "captures": {
             "1": {
               "name": "keyword.declaration.variable.felis"
             },
             "2": {
-              "name": "keyword.operator.felis"
-            },
-            "3": {
               "name": "variable.other.readwrite.felis"
             }
           }
@@ -169,11 +166,11 @@
         },
         {
           "name": "keyword.declaration.felis",
-          "match": "#(?:bind_builtin|compile_ptx|entrypoint|fn|let|letref|mod|prop|pub|struct|theorem|type|use)\\b"
+          "match": "#(?:bind_builtin|compile_ptx|entrypoint|fn|let|mod|prop|pub|struct|theorem|type|use)\\b"
         },
         {
           "name": "keyword.operator.felis",
-          "match": "#(?:as|borrow|excl|forall|with)\\b"
+          "match": "#(?:as|forall|with)\\b"
         },
         {
           "name": "keyword.operator.arrow.felis",

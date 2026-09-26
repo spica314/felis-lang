@@ -14,6 +14,11 @@ The implementation is not a complete Felis compiler yet. Many language
 features are still handled by targeted lowering rules for entrypoint-oriented
 programs, built-in primitives, and the current standard-library surface.
 
+The independent `core_ir` model, verifier, builder, and dump are implemented.
+CPU and PTX lowering still use their existing paths. See the
+[compiler IR documentation](../docs/compiler-ir.md) for the migration boundary
+and numerical contracts.
+
 ## Crates
 
 - `neco-rs` is the compiler driver, lowering pipeline, Linux x86-64 code

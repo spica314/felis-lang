@@ -2,18 +2,18 @@
 #use std_core::primitive::i32::i32;
 #use std_core::primitive::i32::i32_add;
 
-#type(rc) Token : Type[0] {
+#type Token : Type[0] {
     int : i32 -> Token,
     plus : Token,
     eof : Token,
 }
 
-#type(rc) Tokens : Type[0] {
+#type Tokens : Type[0] {
     nil : Tokens,
     cons : Token -> Tokens -> Tokens,
 }
 
-#type(rc) Expr : Type[0] {
+#type Expr : Type[0] {
     literal : i32 -> Expr,
     add : Expr -> Expr -> Expr,
 }
@@ -41,8 +41,8 @@
                         },
                     }
                 },
-                Token::int _ => left,
-                Token::eof => left,
+                Token::int _ => parse_tail left rest,
+                Token::eof => parse_tail left rest,
             }
         },
     }

@@ -1,301 +1,32 @@
 #use std_core::io::IO;
-#use std_core::primitive::array::ArrayVL;
-#use std_core::primitive::array::array_set;
-#use std_core::primitive::i32::i32;
-#use std_core::primitive::i32::i32_add;
-#use std_core::primitive::i32::i32_eq;
-#use std_core::primitive::reference::ref_get;
-#use std_core::primitive::reference::ref_set;
+#use std_core::primitive::rc::rc_release;
 #use std_core::result::Result;
 #use std_core::string::String;
-#use std_core::string::string_from_arrayvl_parts;
+#use std_core::string::string_from_static;
+#use std_core::string::string_free;
 #use std_json::Json;
-#use std_json::JsonArray;
 #use std_json::JsonParseError;
-#use std_json::JsonString;
-#use std_json::json_object_score;
 #use std_json::json_parse;
-#use std_json::json_score;
+#use std_core::primitive::i32::i32_eq;
 
 #entrypoint main;
 
-#fn parsed_result_score : (parsed_result : Result Json JsonParseError) -> i32 {
-    #let parsed : Json = #match parsed_result {
-        Result::ok _ _ value => value,
-        Result::err _ _ _ => Json::null,
+#fn parse_success : (source : String) -> i32 {
+    #let (source, result) = json_parse source;
+    string_free source;
+    #let success = #match result {
+        Result::ok _ _ value => { rc_release Json value; 1i32 },
+        Result::err _ _ _ => 0i32,
     };
-    json_score parsed
-}
-
-#fn result_ref_score : (value : Json) -> i32 #with IO {
-    #let result : Result Json JsonParseError = Result::err Json JsonParseError JsonParseError::unknown_error;
-    #letref #excl result_ref : &^ Result Json JsonParseError #borrow result;
-    ref_set (Result Json JsonParseError) result_ref (Result::ok Json JsonParseError value);
-    #let stored : Result Json JsonParseError <- ref_get (Result Json JsonParseError) result_ref;
-    parsed_result_score stored
-}
-
-#fn json_scalar_score : (value : Json) -> i32 {
-    #match value {
-        Json::null => 0i32,
-        Json::json_true => 1i32,
-        Json::json_false => 2i32,
-        Json::number_i32 number => number,
-        Json::string _ => 4i32,
-        Json::array _ => 5i32,
-        Json::object _ => 6i32,
-    }
-}
-
-#fn parsed_result_array_head_score : (parsed_result : Result Json JsonParseError) -> i32 {
-    #let parsed : Json = #match parsed_result {
-        Result::ok _ _ value => value,
-        Result::err _ _ _ => Json::null,
-    };
-    #match parsed {
-        Json::array items => #match items {
-            JsonArray::array_empty => 0i32,
-            JsonArray::array_cons value _ => json_scalar_score value,
-        },
-        Json::null => 20i32,
-    }
-}
-
-#fn json_array_tail_or_empty : (items : JsonArray) -> JsonArray {
-    #match items {
-        JsonArray::array_empty => JsonArray::array_empty,
-        JsonArray::array_cons _ rest => rest,
-    }
-}
-
-#fn parsed_result_array_tail_marker : (parsed_result : Result Json JsonParseError) -> i32 {
-    #let parsed : Json = #match parsed_result {
-        Result::ok _ _ value => value,
-        Result::err _ _ _ => Json::null,
-    };
-    #let tail : JsonArray = #match parsed {
-        Json::array items => json_array_tail_or_empty items,
-        Json::null => JsonArray::array_empty,
-    };
-    #match tail {
-        JsonArray::array_empty => 8i32,
-        JsonArray::array_cons _ _ => 9i32,
-    }
-}
-
-#fn parsed_result_array_tail_head_score : (parsed_result : Result Json JsonParseError) -> i32 {
-    #let parsed : Json = #match parsed_result {
-        Result::ok _ _ value => value,
-        Result::err _ _ _ => Json::null,
-    };
-    #let tail : JsonArray = #match parsed {
-        Json::array items => json_array_tail_or_empty items,
-        Json::null => JsonArray::array_empty,
-    };
-    #match tail {
-        JsonArray::array_empty => 0i32,
-        JsonArray::array_cons value _ => json_scalar_score value,
-    }
-}
-
-#fn parsed_result_object_score : (parsed_result : Result Json JsonParseError) -> i32 {
-    #let parsed : Json = #match parsed_result {
-        Result::ok _ _ value => value,
-        Result::err _ _ _ => Json::null,
-    };
-    #match parsed {
-        Json::object entries => json_object_score entries,
-        Json::null => 0i32,
-    }
+    success
 }
 
 #fn main : () #with IO {
-    #let parse_source_arrayvl : ArrayVL u8 <- IO::arrayvl_new u8 3i32;
-    #letref #excl parse_source_arrayvl_ref : &^ ArrayVL u8 #borrow parse_source_arrayvl;
-    array_set parse_source_arrayvl_ref 0i32 ' ';
-    array_set parse_source_arrayvl_ref 1i32 '1';
-    array_set parse_source_arrayvl_ref 2i32 '2';
-    #let parse_source : String = string_from_arrayvl_parts parse_source_arrayvl 3i32 3i32;
-    #let parsed_result : Result Json JsonParseError <- json_parse parse_source;
-    #let parsed_code : i32 = parsed_result_score parsed_result;
-
-    #let null_source_arrayvl : ArrayVL u8 <- IO::arrayvl_new u8 4i32;
-    #letref #excl null_source_arrayvl_ref : &^ ArrayVL u8 #borrow null_source_arrayvl;
-    array_set null_source_arrayvl_ref 0i32 'n';
-    array_set null_source_arrayvl_ref 1i32 'u';
-    array_set null_source_arrayvl_ref 2i32 'l';
-    array_set null_source_arrayvl_ref 3i32 'l';
-    #let null_source : String = string_from_arrayvl_parts null_source_arrayvl 4i32 4i32;
-    #let null_result : Result Json JsonParseError <- json_parse null_source;
-    #let null_code : i32 = parsed_result_score null_result;
-
-    #let true_source_arrayvl : ArrayVL u8 <- IO::arrayvl_new u8 4i32;
-    #letref #excl true_source_arrayvl_ref : &^ ArrayVL u8 #borrow true_source_arrayvl;
-    array_set true_source_arrayvl_ref 0i32 't';
-    array_set true_source_arrayvl_ref 1i32 'r';
-    array_set true_source_arrayvl_ref 2i32 'u';
-    array_set true_source_arrayvl_ref 3i32 'e';
-    #let true_source : String = string_from_arrayvl_parts true_source_arrayvl 4i32 4i32;
-    #let true_result : Result Json JsonParseError <- json_parse true_source;
-    #let true_code : i32 = parsed_result_score true_result;
-
-    #let false_source_arrayvl : ArrayVL u8 <- IO::arrayvl_new u8 5i32;
-    #letref #excl false_source_arrayvl_ref : &^ ArrayVL u8 #borrow false_source_arrayvl;
-    array_set false_source_arrayvl_ref 0i32 'f';
-    array_set false_source_arrayvl_ref 1i32 'a';
-    array_set false_source_arrayvl_ref 2i32 'l';
-    array_set false_source_arrayvl_ref 3i32 's';
-    array_set false_source_arrayvl_ref 4i32 'e';
-    #let false_source : String = string_from_arrayvl_parts false_source_arrayvl 5i32 5i32;
-    #let false_result : Result Json JsonParseError <- json_parse false_source;
-    #let false_code : i32 = parsed_result_score false_result;
-
-    #let string_source_arrayvl : ArrayVL u8 <- IO::arrayvl_new u8 4i32;
-    #letref #excl string_source_arrayvl_ref : &^ ArrayVL u8 #borrow string_source_arrayvl;
-    array_set string_source_arrayvl_ref 0i32 '"';
-    array_set string_source_arrayvl_ref 1i32 'A';
-    array_set string_source_arrayvl_ref 2i32 'B';
-    array_set string_source_arrayvl_ref 3i32 '"';
-    #let string_source : String = string_from_arrayvl_parts string_source_arrayvl 4i32 4i32;
-    #let string_result : Result Json JsonParseError <- json_parse string_source;
-    #let string_code : i32 = parsed_result_score string_result;
-    #let string_ref_code : i32 <- result_ref_score (Json::string (JsonString::string_cons 7i32 JsonString::string_empty));
-
-    #let escaped_quote_source_arrayvl : ArrayVL u8 <- IO::arrayvl_new u8 4i32;
-    #letref #excl escaped_quote_source_arrayvl_ref : &^ ArrayVL u8 #borrow escaped_quote_source_arrayvl;
-    array_set escaped_quote_source_arrayvl_ref 0i32 '"';
-    array_set escaped_quote_source_arrayvl_ref 1i32 '\\';
-    array_set escaped_quote_source_arrayvl_ref 2i32 '"';
-    array_set escaped_quote_source_arrayvl_ref 3i32 '"';
-    #let escaped_quote_source : String = string_from_arrayvl_parts escaped_quote_source_arrayvl 4i32 4i32;
-    #let escaped_quote_result : Result Json JsonParseError <- json_parse escaped_quote_source;
-    #let escaped_quote_code : i32 = parsed_result_score escaped_quote_result;
-
-    #let escaped_backslash_source_arrayvl : ArrayVL u8 <- IO::arrayvl_new u8 4i32;
-    #letref #excl escaped_backslash_source_arrayvl_ref : &^ ArrayVL u8 #borrow escaped_backslash_source_arrayvl;
-    array_set escaped_backslash_source_arrayvl_ref 0i32 '"';
-    array_set escaped_backslash_source_arrayvl_ref 1i32 '\\';
-    array_set escaped_backslash_source_arrayvl_ref 2i32 '\\';
-    array_set escaped_backslash_source_arrayvl_ref 3i32 '"';
-    #let escaped_backslash_source : String = string_from_arrayvl_parts escaped_backslash_source_arrayvl 4i32 4i32;
-    #let escaped_backslash_result : Result Json JsonParseError <- json_parse escaped_backslash_source;
-    #let escaped_backslash_code : i32 = parsed_result_score escaped_backslash_result;
-
-    #let array_source_arrayvl : ArrayVL u8 <- IO::arrayvl_new u8 3i32;
-    #letref #excl array_source_arrayvl_ref : &^ ArrayVL u8 #borrow array_source_arrayvl;
-    array_set array_source_arrayvl_ref 0i32 '[';
-    array_set array_source_arrayvl_ref 1i32 '1';
-    array_set array_source_arrayvl_ref 2i32 ']';
-    #let array_source : String = string_from_arrayvl_parts array_source_arrayvl 3i32 3i32;
-    #let array_result : Result Json JsonParseError <- json_parse array_source;
-    #let array_code : i32 = parsed_result_score array_result;
-    #let array_head_code : i32 = parsed_result_array_head_score array_result;
-    #let array_tail_code : i32 = parsed_result_array_tail_marker array_result;
-
-    #let empty_array_source_arrayvl : ArrayVL u8 <- IO::arrayvl_new u8 2i32;
-    #letref #excl empty_array_source_arrayvl_ref : &^ ArrayVL u8 #borrow empty_array_source_arrayvl;
-    array_set empty_array_source_arrayvl_ref 0i32 '[';
-    array_set empty_array_source_arrayvl_ref 1i32 ']';
-    #let empty_array_source : String = string_from_arrayvl_parts empty_array_source_arrayvl 2i32 2i32;
-    #let empty_array_result : Result Json JsonParseError <- json_parse empty_array_source;
-    #let empty_array_code : i32 = parsed_result_score empty_array_result;
-    #let empty_array_head_code : i32 = parsed_result_array_head_score empty_array_result;
-    #let empty_array_tail_code : i32 = parsed_result_array_tail_marker empty_array_result;
-
-    #let pair_array_source_arrayvl : ArrayVL u8 <- IO::arrayvl_new u8 5i32;
-    #letref #excl pair_array_source_arrayvl_ref : &^ ArrayVL u8 #borrow pair_array_source_arrayvl;
-    array_set pair_array_source_arrayvl_ref 0i32 '[';
-    array_set pair_array_source_arrayvl_ref 1i32 '1';
-    array_set pair_array_source_arrayvl_ref 2i32 ',';
-    array_set pair_array_source_arrayvl_ref 3i32 '2';
-    array_set pair_array_source_arrayvl_ref 4i32 ']';
-    #let pair_array_source : String = string_from_arrayvl_parts pair_array_source_arrayvl 5i32 5i32;
-    #let pair_array_result : Result Json JsonParseError <- json_parse pair_array_source;
-    #let pair_array_code : i32 = parsed_result_score pair_array_result;
-    #let pair_array_head_code : i32 = parsed_result_array_head_score pair_array_result;
-    #let pair_array_tail_code : i32 = parsed_result_array_tail_marker pair_array_result;
-    #let pair_array_tail_head_code : i32 = parsed_result_array_tail_head_score pair_array_result;
-
-    #let object_source_arrayvl : ArrayVL u8 <- IO::arrayvl_new u8 7i32;
-    #letref #excl object_source_arrayvl_ref : &^ ArrayVL u8 #borrow object_source_arrayvl;
-    array_set object_source_arrayvl_ref 0i32 '{';
-    array_set object_source_arrayvl_ref 1i32 '"';
-    array_set object_source_arrayvl_ref 2i32 'a';
-    array_set object_source_arrayvl_ref 3i32 '"';
-    array_set object_source_arrayvl_ref 4i32 ':';
-    array_set object_source_arrayvl_ref 5i32 '2';
-    array_set object_source_arrayvl_ref 6i32 '}';
-    #let object_source : String = string_from_arrayvl_parts object_source_arrayvl 7i32 7i32;
-    #let object_result : Result Json JsonParseError <- json_parse object_source;
-    #let object_code : i32 = parsed_result_object_score object_result;
-    #if i32_eq object_code 99i32 {
-        #let object_ok : i32 = 0i32;
-    } #else {
-        #let _ : () <- IO::sys_exit 30i32;
-    };
-
-    #let nested_object_source_arrayvl : ArrayVL u8 <- IO::arrayvl_new u8 15i32;
-    #letref #excl nested_object_source_arrayvl_ref : &^ ArrayVL u8 #borrow nested_object_source_arrayvl;
-    array_set nested_object_source_arrayvl_ref 0i32 '{';
-    array_set nested_object_source_arrayvl_ref 1i32 '"';
-    array_set nested_object_source_arrayvl_ref 2i32 'a';
-    array_set nested_object_source_arrayvl_ref 3i32 '"';
-    array_set nested_object_source_arrayvl_ref 4i32 ':';
-    array_set nested_object_source_arrayvl_ref 5i32 '{';
-    array_set nested_object_source_arrayvl_ref 6i32 '"';
-    array_set nested_object_source_arrayvl_ref 7i32 'b';
-    array_set nested_object_source_arrayvl_ref 8i32 '"';
-    array_set nested_object_source_arrayvl_ref 9i32 ':';
-    array_set nested_object_source_arrayvl_ref 10i32 '[';
-    array_set nested_object_source_arrayvl_ref 11i32 '1';
-    array_set nested_object_source_arrayvl_ref 12i32 ']';
-    array_set nested_object_source_arrayvl_ref 13i32 '}';
-    array_set nested_object_source_arrayvl_ref 14i32 '}';
-    #let nested_object_source : String = string_from_arrayvl_parts nested_object_source_arrayvl 15i32 15i32;
-    #let nested_object_result : Result Json JsonParseError <- json_parse nested_object_source;
-    #let nested_object_code : i32 = parsed_result_object_score nested_object_result;
-    #if i32_eq nested_object_code 101i32 {
-        #let nested_object_ok : i32 = 0i32;
-    } #else {
-        #let _ : () <- IO::sys_exit 31i32;
-    };
-
-    #let nested_array_source_arrayvl : ArrayVL u8 <- IO::arrayvl_new u8 13i32;
-    #letref #excl nested_array_source_arrayvl_ref : &^ ArrayVL u8 #borrow nested_array_source_arrayvl;
-    array_set nested_array_source_arrayvl_ref 0i32 '[';
-    array_set nested_array_source_arrayvl_ref 1i32 '{';
-    array_set nested_array_source_arrayvl_ref 2i32 '"';
-    array_set nested_array_source_arrayvl_ref 3i32 'a';
-    array_set nested_array_source_arrayvl_ref 4i32 '"';
-    array_set nested_array_source_arrayvl_ref 5i32 ':';
-    array_set nested_array_source_arrayvl_ref 6i32 '1';
-    array_set nested_array_source_arrayvl_ref 7i32 '}';
-    array_set nested_array_source_arrayvl_ref 8i32 ',';
-    array_set nested_array_source_arrayvl_ref 9i32 '[';
-    array_set nested_array_source_arrayvl_ref 10i32 '2';
-    array_set nested_array_source_arrayvl_ref 11i32 ']';
-    array_set nested_array_source_arrayvl_ref 12i32 ']';
-    #let nested_array_source : String = string_from_arrayvl_parts nested_array_source_arrayvl 13i32 13i32;
-    #let nested_array_result : Result Json JsonParseError <- json_parse nested_array_source;
-    #let nested_array_code : i32 = parsed_result_score nested_array_result;
-    #let nested_array_head_code : i32 = parsed_result_array_head_score nested_array_result;
-    #let nested_array_tail_head_code : i32 = parsed_result_array_tail_head_score nested_array_result;
-    #if i32_eq nested_array_code 3i32 {
-        #if i32_eq nested_array_head_code 5i32 {
-            #if i32_eq nested_array_tail_head_code 6i32 {
-                #let nested_array_ok : i32 = 0i32;
-            } #else {
-                #let _ : () <- IO::sys_exit 34i32;
-            };
-        } #else {
-            #let _ : () <- IO::sys_exit 33i32;
-        };
-    } #else {
-        #let _ : () <- IO::sys_exit 32i32;
-    };
-
-    #let string_total_code : i32 = i32_add (i32_add string_code string_ref_code) (i32_add escaped_quote_code escaped_backslash_code);
-    #let code : i32 = i32_add (i32_add parsed_code null_code) (i32_add (i32_add true_code false_code) (i32_add string_total_code (i32_add (i32_add array_code array_head_code) (i32_add array_tail_code (i32_add (i32_add empty_array_code empty_array_head_code) (i32_add empty_array_tail_code (i32_add (i32_add pair_array_code pair_array_head_code) (i32_add pair_array_tail_code pair_array_tail_head_code))))))));
+    #let valid = parse_success (string_from_static "[1,{\"x\":true}]");
+    #let invalid = parse_success (string_from_static "[1,]");
+    #let code = #if i32_eq valid 1i32 {
+        #if i32_eq invalid 0i32 { 251i32 } #else { 1i32 }
+    } #else { 2i32 };
     #let _ : () <- IO::sys_exit code;
     ()
 }

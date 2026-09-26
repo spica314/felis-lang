@@ -1,16 +1,22 @@
 #use std_core::io::IO;
 #use std_core::io::FileDescriptor;
 #use std_core::path::PathBuf;
+#use std_core::path::pathbuf_new;
+#use std_core::path::pathbuf_push;
+#use std_core::path::pathbuf_free;
+#use std_core::string::string_from_static;
+#use std_core::string::string_free;
 
 #entrypoint main;
 
 #fn main : () #with IO {
-    #let path : PathBuf <- IO::pathbuf_new 32i32;
-    #letref #excl path_ref : &^ PathBuf #borrow path;
-    #let _ : () <- IO::pathbuf_push path_ref "created.txt";
-    #let fd : FileDescriptor <- IO::sys_open path_ref 577i32 420i32;
-    #let message_ref : & ArrayVL u8 = "open/write/close fixture\n";
-    #let _ : () <- IO::sys_write fd message_ref 25i32;
+    #let path = pathbuf_new 32i32;
+    #let name = string_from_static "created.txt";
+    #let (path, name) = pathbuf_push path name;
+    string_free name;
+    #let (path, fd) <- IO::sys_open path 577i32 420i32;
+    pathbuf_free path;
+    #let _ : i32 <- IO::sys_write fd "open/write/close fixture\n" 25i32;
     #let _ : () <- IO::sys_close fd;
     ()
 }

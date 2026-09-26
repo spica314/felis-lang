@@ -2,7 +2,7 @@
 #use std_core::primitive::i32::i32;
 #use std_core::primitive::i32::i32_add;
 
-#type(rc) List : Type[0] {
+#type List : Type[0] {
     nil : List,
     cons : i32 -> List -> List,
 }

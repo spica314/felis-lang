@@ -67,3 +67,36 @@ Felis intentionally does not require these operations to be represented as
 methods on builtin types. Keeping builtin capabilities as explicit symbols
 reduces dependence on more advanced language features and keeps compiler and
 specification evolution simpler.
+
+## Local Tuple Values
+
+Tuples provide structural products without requiring a named struct. A comma
+separates tuple elements; parentheses alone continue to group terms, and `()`
+remains unit. Destructuring belongs to explicitly typed `#let` bindings. Tuple
+construction evaluates and saves each element from left to right, once.
+
+The bootstrap initially admits only finite combinations of unit, numeric scalars,
+bool, tuples, and resource-free ordinary structs. This same recursive boundary
+applies to CPU/PTX control flow and tuple elements inside structs. It avoids
+introducing resource duplication, implicit sharing, or lifetime rules. Type
+identity preserves nesting and nominal struct names even when the backend stores
+separate scalar components. No external tuple ABI is specified.
+
+## Owned Source Values
+
+Felis source passes values and has no `& T`, `&^ T`, `#letref`, `#excl`,
+`#borrow`, or `#alloca` forms. Copyable scalar data can be reused. Arrays,
+containers, explicit Rc handles, and aggregates containing these resources move
+linearly. Reads return the owner and copied result; updates return the new owner.
+Each normal path must return or explicitly consume every live owner.
+
+Allocation, reads, writes, cloning, resizing, and freeing are ordinary memory
+operations and do not require IO. Filesystem, process, and CUDA actions still
+require IO and use `<-` bindings. Source state flows through function results,
+tuple values, branches, matches, and loop state.
+
+Automatic `#type(rc)` and `#struct(rc)` modifiers are removed. Immutable sharing
+uses explicit `Rc T` operations. PTX uses `DeviceView T` with `device_get` and
+`device_set`; the view moves through the kernel's control-flow state. Internal
+IR may still use pointers, load/store instructions, local regions, and ABI slots.
+They are compiler mechanisms, not source reference values.

@@ -5,12 +5,21 @@ Hobbyist-created programming language (Felis) and compiler (neco)
 ## Repository Layout
 
 - [`docs/`](./docs/) contains project documentation and design notes.
-- [`neco-felis/`](./neco-felis/) contains the Felis implementation of neco.
-- [`Cargo.toml`](./Cargo.toml) defines the top-level Cargo workspace for the
+- [`Cargo.toml`](./Cargo.toml) defines the Cargo workspace for the current
   Rust bootstrap implementation of neco.
-- [`neco-rs/`](./neco-rs/) contains the Rust bootstrap crates.
+- [`neco-rs/`](./neco-rs/) contains the Rust bootstrap crates; a self-hosted
+  Felis compiler remains a future direction.
 - [`std/`](./std/) is the top-level location for the Felis standard library.
 - [`tests/`](./tests/) contains compiler-facing test cases.
+
+## Build and Test
+
+From this directory, build and test the Rust bootstrap workspace with:
+
+```sh
+cargo build --offline --workspace
+cargo test --offline --workspace
+```
 
 ## License
 

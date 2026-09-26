@@ -14,6 +14,6 @@ pub use pattern::Pattern;
 pub use source_file::SourceFile;
 pub use term::{
     ArrowParameter, ArrowTerm, BindingPattern, Block, ElseBranch, ForallTerm, IfStatement,
-    LetOperator, LetRefStatement, LetStatement, LoopStatement, MatchArm, MatchExpression,
-    Statement, StructLiteralField, Term, TermParseOption, TypedBinder,
+    LetOperator, LetStatement, LoopParameter, LoopStatement, MatchArm, MatchExpression, Statement,
+    StructLiteralField, Term, TermParseOption, TypedBinder,
 };

@@ -1,3 +1,0 @@
-#struct PackageManifest : Type[0] {
-    exit_code : i32,
-}

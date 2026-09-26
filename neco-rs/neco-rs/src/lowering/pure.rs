@@ -61,8 +61,60 @@ pub(super) fn lower_pure_value(
     state: &LoweringState,
     program: &mut LoweredProgram,
 ) -> Result<Value> {
+    let value = lower_pure_value_inner(term, state, program)?;
+    if state.owned_values
+        && let Value::Constructor(c) = &value
+        && let Some(ty) = &c.value_type
+        && super::ownership::linear_type(ty, state)?
+    {
+        return super::aggregate_storage::snapshot(
+            value.clone(),
+            ty,
+            &mut state.child_scope(),
+            program,
+        );
+    }
+    if state.owned_values
+        && let Value::Constructor(c) = &value
+        && let Some(ty) = &c.value_type
+        && super::copy_adt::supported(ty, state)
+    {
+        return super::copy_adt::constructor(c.clone(), ty, state, program);
+    }
+    Ok(value)
+}
+
+fn lower_pure_value_inner(
+    term: &Term,
+    state: &LoweringState,
+    program: &mut LoweredProgram,
+) -> Result<Value> {
+    if let Some(value) = super::owned_rc::lower(term, state, program)? {
+        return Ok(value);
+    }
+    if let Some(value) = super::owned::lower(term, state, program)? {
+        return Ok(value);
+    }
     match term {
+        Term::Unit => Ok(Value::Unit),
+        Term::Tuple(elements) => {
+            let mut scoped = state.child_scope();
+            let mut values = Vec::new();
+            for element in elements {
+                let value = lower_pure_value(element, &scoped, program)?;
+                let storage = super::loops::new_storage(&value, &mut scoped, program)?;
+                super::loops::store(&storage, value, program)?;
+                values.push(storage);
+            }
+            Ok(Value::Tuple(values))
+        }
         Term::Group(inner) => lower_pure_value(inner, state, program),
+        Term::If(branch) => {
+            super::if_values::lower_if_value(branch, &mut state.child_scope(), program)
+        }
+        Term::Loop(loop_expr) => {
+            super::loops::lower_loop_value(loop_expr, &mut state.child_scope(), program)
+        }
         Term::Block(block) => lower_pure_block_value(block, state, program),
         Term::Match(match_expr) => lower_match_value(match_expr, state, program),
         Term::StructLiteral { path, fields } => {
@@ -73,7 +125,24 @@ pub(super) fn lower_pure_value(
             let len = i32::try_from(literal.len()).map_err(|_| {
                 Error::Unsupported("string literal is too long for `ArrayVL u8` length".to_string())
             })?;
-            Ok(Value::StaticSlice { data_index, len })
+            if state.owned_values {
+                let mut scoped = state.child_scope();
+                super::loops::sync_slots(&mut scoped, program);
+                let slot = scoped.allocate_array(
+                    crate::ir::ArrayElementType::U8,
+                    crate::ir::ArrayKind::Dynamic,
+                    0,
+                    program,
+                );
+                program.operations.push(Operation::StaticBytesInit {
+                    array_slot: slot,
+                    data_index,
+                    len,
+                });
+                Ok(Value::StaticBytes { slot })
+            } else {
+                Ok(Value::StaticSlice { data_index, len })
+            }
         }
         Term::CharLiteral(_) => {
             if let Ok(expr) = super::lower_u8_expr(term, state) {
@@ -85,9 +154,6 @@ pub(super) fn lower_pure_value(
         }
         Term::IntegerLiteral(_) | Term::Application { .. } | Term::MethodCall { .. } => {
             reject_io_expression_builtin_without_effect(term, state)?;
-            if let Some(value) = lower_reference_get_value(term, state)? {
-                return Ok(value);
-            }
             if let Term::Application { callee, arguments } = term
                 && let Some(value) =
                     lower_constructor_application(callee.as_ref(), arguments, state, program)?
@@ -137,6 +203,9 @@ pub(super) fn lower_pure_value(
 }
 
 fn reject_io_expression_builtin_without_effect(term: &Term, state: &LoweringState) -> Result<()> {
+    if state.owned_values {
+        return Ok(());
+    }
     let Term::Application { callee, .. } = term else {
         return Ok(());
     };
@@ -147,7 +216,6 @@ fn reject_io_expression_builtin_without_effect(term: &Term, state: &LoweringStat
         return Ok(());
     }
     match path.segments[0].lexeme.as_str() {
-        "ref_get" => ensure_io_effect_allowed(state, "ref_get"),
         "array_get" => ensure_io_effect_allowed(state, "array_get"),
         "array_len" => ensure_io_effect_allowed(state, "array_len"),
         _ => Ok(()),
@@ -419,48 +487,6 @@ fn lower_pure_f32_argument(
     }
 }
 
-fn lower_reference_get_value(term: &Term, state: &LoweringState) -> Result<Option<Value>> {
-    match term {
-        Term::Application { callee, arguments } => {
-            if let Term::Path(path) = callee.as_ref()
-                && path.token_keyword_package.is_none()
-                && path.segments.len() == 1
-                && path.segments[0].lexeme == "ref_get"
-            {
-                let normalized = normalize_numeric_literal_arguments(arguments);
-                let [_ty, receiver] = normalized.as_slice() else {
-                    return Err(Error::Unsupported(
-                        "`ref_get` must receive exactly a type and a reference".to_string(),
-                    ));
-                };
-                return lower_reference_get_receiver_value(receiver, state).map(Some);
-            }
-            Ok(None)
-        }
-        _ => Ok(None),
-    }
-}
-
-fn lower_reference_get_receiver_value(receiver: &Term, state: &LoweringState) -> Result<Value> {
-    ensure_io_effect_allowed(state, "ref_get")?;
-    let value = resolve_value(receiver, &state.environment)?;
-    Ok(match value {
-        Value::I32Reference { slot, .. } => Value::I32(I32Expr::Local(slot)),
-        Value::I64Reference { slot, .. } => Value::I64(I64Expr::Local(slot)),
-        Value::F32Reference { slot, .. } => Value::F32(F32Expr::Local(slot)),
-        Value::U8Reference { slot, .. } => Value::U8(U8Expr::Local(slot)),
-        Value::BoolReference { slot, .. } => Value::Bool(ConditionExpr::Local(slot)),
-        Value::Reference { value, .. } => match *value {
-            Value::Constructor(mut constructor) if constructor.heap_slot.is_some() => {
-                constructor.runtime_tag = true;
-                Value::Constructor(constructor)
-            }
-            value => value,
-        },
-        other => other,
-    })
-}
-
 fn lower_path_value(
     path: &PathExpression,
     state: &LoweringState,
@@ -507,6 +533,10 @@ fn lower_path_value(
             value: I32Expr::Literal(1),
         });
         return Ok(Value::Constructor(ConstructorValue {
+            value_type: Some(Term::Path(PathExpression {
+                token_keyword_package: None,
+                segments: vec![path.segments[0].clone()],
+            })),
             type_name: signature.type_name,
             constructor_name: signature.constructor_name,
             heap_slot: Some(heap_slot),
@@ -516,6 +546,10 @@ fn lower_path_value(
     }
 
     Ok(Value::Constructor(ConstructorValue {
+        value_type: Some(Term::Path(PathExpression {
+            token_keyword_package: None,
+            segments: vec![path.segments[0].clone()],
+        })),
         type_name: signature.type_name,
         constructor_name: signature.constructor_name,
         heap_slot: None,
@@ -725,6 +759,12 @@ fn lower_match_value(
     program: &mut LoweredProgram,
 ) -> Result<Value> {
     let scrutinee = lower_pure_value(match_expr.scrutinee.as_ref(), state, program)?;
+    if let Value::CopyAdt { ty, value } = &scrutinee {
+        return super::copy_adt::lower_match(match_expr, ty, value, state, program);
+    }
+    if let Value::StoredAdt { ty, heap_slot } = &scrutinee {
+        return super::aggregate_storage::lower_match(match_expr, ty, *heap_slot, state, program);
+    }
     if let Value::Constructor(constructor) = &scrutinee
         && constructor.runtime_tag
         && let Some(heap_slot) = constructor.heap_slot
@@ -819,7 +859,7 @@ fn lower_dynamic_rc_match_value(
     first_result.result_value(result_heap_slot)
 }
 
-fn take_internal_functions(operations: &mut Vec<Operation>) -> Vec<Operation> {
+pub(super) fn take_internal_functions(operations: &mut Vec<Operation>) -> Vec<Operation> {
     let mut internal_functions = Vec::new();
     let mut retained = Vec::with_capacity(operations.len());
     for operation in operations.drain(..) {
@@ -835,7 +875,11 @@ fn take_internal_functions(operations: &mut Vec<Operation>) -> Vec<Operation> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum DynamicRcMatchArmResult {
     I32(I32Expr),
-    Constructor { type_name: String, heap_slot: usize },
+    Constructor {
+        type_name: String,
+        heap_slot: usize,
+        value_type: Option<Term>,
+    },
 }
 
 impl DynamicRcMatchArmResult {
@@ -844,11 +888,13 @@ impl DynamicRcMatchArmResult {
             Value::I32(expr) => Ok(Self::I32(expr)),
             Value::Constructor(ConstructorValue {
                 type_name,
+                value_type,
                 heap_slot: Some(heap_slot),
                 ..
             }) => Ok(Self::Constructor {
                 type_name,
                 heap_slot,
+                value_type,
             }),
             _ => Err(Error::Unsupported(
                 "runtime `type(rc)` matches currently support only `i32` and `type(rc)` result expressions"
@@ -875,12 +921,25 @@ impl DynamicRcMatchArmResult {
         match (self, other) {
             (Self::I32(_), Self::I32(_)) => Ok(()),
             (
-                Self::Constructor { type_name, .. },
                 Self::Constructor {
-                    type_name: other_type,
+                    type_name,
+                    value_type,
                     ..
                 },
-            ) if type_name == other_type => Ok(()),
+                Self::Constructor {
+                    type_name: other_type,
+                    value_type: other_value_type,
+                    ..
+                },
+            ) if type_name == other_type
+                && match (value_type, other_value_type) {
+                    (Some(a), Some(b)) => super::typecheck::same_type(a, b),
+                    (None, None) => true,
+                    _ => false,
+                } =>
+            {
+                Ok(())
+            }
             _ => Err(Error::Unsupported(
                 "runtime `type(rc)` match arms must return the same result kind".to_string(),
             )),
@@ -907,7 +966,12 @@ impl DynamicRcMatchArmResult {
                 heap_slot: result_heap_slot,
                 byte_offset: 0,
             })),
-            Self::Constructor { type_name, .. } => Ok(Value::Constructor(ConstructorValue {
+            Self::Constructor {
+                type_name,
+                value_type,
+                ..
+            } => Ok(Value::Constructor(ConstructorValue {
+                value_type: value_type.clone(),
                 type_name: type_name.clone(),
                 constructor_name: String::new(),
                 heap_slot: Some(result_heap_slot),
@@ -940,6 +1004,17 @@ pub(super) fn dynamic_rc_constructor_pattern_bindings(
 
     let mut bindings = HashMap::new();
     let mut byte_offset = 8;
+    let resolved = if let Some(ty) = &constructor.value_type {
+        super::aggregate_storage::fields(&expected, ty)?
+    } else {
+        expected
+            .parameters
+            .iter()
+            .filter(|p| !is_type_universe_annotation(&p.ty))
+            .map(|p| p.ty.clone())
+            .collect()
+    };
+    let mut resolved = resolved.iter();
     let mut subpattern_iter = subpatterns.iter();
     for parameter in &expected.parameters {
         let Some(subpattern) = subpattern_iter.next() else {
@@ -957,8 +1032,11 @@ pub(super) fn dynamic_rc_constructor_pattern_bindings(
             }
             continue;
         }
-        let value = dynamic_rc_field_value(&parameter.ty, heap_slot, byte_offset, state, program)?;
-        byte_offset += dynamic_rc_field_size(&parameter.ty, state)?;
+        let ty = resolved
+            .next()
+            .ok_or_else(|| Error::Unsupported("missing RC field type".into()))?;
+        let value = dynamic_rc_field_value(ty, heap_slot, byte_offset, state, program)?;
+        byte_offset += dynamic_rc_field_size(ty, state)?;
         match subpattern {
             Pattern::Wildcard => {}
             Pattern::Bind(name) => {
@@ -987,6 +1065,15 @@ fn dynamic_rc_field_value(
     state: &LoweringState,
     program: &mut LoweredProgram,
 ) -> Result<Value> {
+    if is_simple_term_path(ty, "i64") {
+        return super::aggregate_storage::load_field(
+            ty,
+            heap_slot,
+            byte_offset,
+            &mut state.child_scope(),
+            program,
+        );
+    }
     if is_simple_term_path(ty, "i32") {
         return Ok(Value::I32(I32Expr::HeapLoadI32 {
             heap_slot,
@@ -1001,6 +1088,7 @@ fn dynamic_rc_field_value(
             byte_offset,
         });
         return Ok(Value::Constructor(ConstructorValue {
+            value_type: Some(ty.clone()),
             type_name,
             constructor_name: String::new(),
             heap_slot: Some(field_heap_slot),
@@ -1009,11 +1097,15 @@ fn dynamic_rc_field_value(
         }));
     }
     Err(Error::Unsupported(
-        "runtime `type(rc)` matches currently support only `i32` payload fields".to_string(),
+        "runtime `type(rc)` matches currently support integer and nested RC payload fields"
+            .to_string(),
     ))
 }
 
 fn dynamic_rc_field_size(ty: &Term, state: &LoweringState) -> Result<i32> {
+    if is_simple_term_path(ty, "i64") {
+        return Ok(8);
+    }
     if is_simple_term_path(ty, "i32") {
         return Ok(4);
     }
@@ -1021,12 +1113,13 @@ fn dynamic_rc_field_size(ty: &Term, state: &LoweringState) -> Result<i32> {
         return Ok(8);
     }
     Err(Error::Unsupported(
-        "runtime `type(rc)` matches currently support only `i32` payload fields".to_string(),
+        "runtime `type(rc)` matches currently support integer and nested RC payload fields"
+            .to_string(),
     ))
 }
 
 fn runtime_rc_type_name(ty: &Term, state: &LoweringState) -> Option<String> {
-    let type_name = simple_nominal_type_name(ty)?;
+    let (type_name, _) = super::aggregate_storage::nominal(ty).ok()?;
     state
         .constructors
         .values()
@@ -1062,35 +1155,11 @@ pub(super) fn pattern_match_bindings(
     value: &Value,
     constructors: &HashMap<String, ConstructorSignature>,
 ) -> Result<Option<HashMap<String, Value>>> {
-    let (value, bind_as_reference, exclusive) = match value {
-        Value::Reference { value, exclusive } => (value.as_ref(), true, *exclusive),
-        _ => (value, false, false),
-    };
-    pattern_match_bindings_with_mode(pattern, value, constructors, bind_as_reference, exclusive)
-}
-
-fn pattern_match_bindings_with_mode(
-    pattern: &Pattern,
-    value: &Value,
-    constructors: &HashMap<String, ConstructorSignature>,
-    bind_as_reference: bool,
-    exclusive: bool,
-) -> Result<Option<HashMap<String, Value>>> {
     match pattern {
         Pattern::Wildcard => Ok(Some(HashMap::new())),
         Pattern::Bind(name) => {
             let mut bindings = HashMap::new();
-            bindings.insert(
-                name.clone(),
-                if bind_as_reference {
-                    Value::Reference {
-                        value: Box::new(value.clone()),
-                        exclusive,
-                    }
-                } else {
-                    value.clone()
-                },
-            );
+            bindings.insert(name.clone(), value.clone());
             Ok(Some(bindings))
         }
         Pattern::Constructor { path, subpatterns } => {
@@ -1130,13 +1199,8 @@ fn pattern_match_bindings_with_mode(
                 };
                 let _ = actual.heap_slot;
                 let field_value: Value = field.clone();
-                let Some(sub_bindings) = pattern_match_bindings_with_mode(
-                    subpattern,
-                    &field_value,
-                    constructors,
-                    bind_as_reference,
-                    exclusive,
-                )?
+                let Some(sub_bindings) =
+                    pattern_match_bindings(subpattern, &field_value, constructors)?
                 else {
                     return Ok(None);
                 };
@@ -1193,6 +1257,29 @@ fn lower_constructor_application(
         }
     }
 
+    let base_type = Term::Path(PathExpression {
+        token_keyword_package: None,
+        segments: vec![path.segments[0].clone()],
+    });
+    let arguments: Vec<_> = signature
+        .parameters
+        .iter()
+        .filter(|p| is_type_universe_annotation(&p.ty))
+        .filter_map(|p| {
+            p.name
+                .as_ref()
+                .and_then(|name| type_bindings.get(name))
+                .cloned()
+        })
+        .collect();
+    let value_type = if arguments.is_empty() {
+        base_type
+    } else {
+        Term::Application {
+            callee: Box::new(base_type),
+            arguments,
+        }
+    };
     if signature.is_rc {
         let heap_slot = allocate_heap_slot(program);
         let object_len = 8 + fields
@@ -1285,6 +1372,7 @@ fn lower_constructor_application(
         }
 
         return Ok(Some(Value::Constructor(ConstructorValue {
+            value_type: Some(value_type),
             type_name: signature.type_name,
             constructor_name: signature.constructor_name,
             heap_slot: Some(heap_slot),
@@ -1294,6 +1382,7 @@ fn lower_constructor_application(
     }
 
     Ok(Some(Value::Constructor(ConstructorValue {
+        value_type: Some(value_type),
         type_name: signature.type_name,
         constructor_name: signature.constructor_name,
         heap_slot: None,
@@ -1333,6 +1422,7 @@ fn lower_pure_function_call(
     }
 
     let mut scoped_state = state.child_scope();
+    scoped_state.loop_context = None;
     scoped_state.io_effect_allowed = false;
     scoped_state.pure_function_call_stack.push(name.to_string());
     let mut type_bindings = HashMap::new();
@@ -1347,7 +1437,6 @@ fn lower_pure_function_call(
         if let Value::Type(ty) = &value {
             type_bindings.insert(parameter.name.clone(), ty.clone());
         }
-        let value = wrap_reference_parameter(value, &parameter_ty);
         scoped_state
             .environment
             .insert(parameter.name.clone(), value);
@@ -1361,7 +1450,7 @@ fn lower_pure_function_call(
         return lower_runtime_pure_function_call(
             name,
             &function,
-            &normalized_arguments,
+            &scoped_state,
             state,
             program,
             &type_bindings,
@@ -1370,28 +1459,38 @@ fn lower_pure_function_call(
 
     let value = lower_pure_block_value(&function.body, &scoped_state, program)?;
     let result_ty = substitute_type_bindings(&function.result_ty, &type_bindings);
-    validate_value_against_type(&value, &result_ty, program)?;
+    validate_value_against_type(&value, &result_ty, program)
+        .map_err(|e| Error::Unsupported(format!("function `{name}` result: {e}")))?;
     Ok(Some(value))
 }
 
 fn lower_runtime_pure_function_call(
     name: &str,
     function: &super::declarations::PureFunction,
-    normalized_arguments: &[Term],
+    bound_state: &LoweringState,
     state: &LoweringState,
     program: &mut LoweredProgram,
     type_bindings: &HashMap<String, Term>,
 ) -> Result<Option<Value>> {
-    let arguments = runtime_internal_call_arguments(
-        &function.parameters,
-        normalized_arguments,
-        state,
-        program,
-    )?;
+    // Reuse the arguments already evaluated for this call. Re-lowering here
+    // would execute tuple element computations twice on the recursive path.
+    let arguments = function
+        .parameters
+        .iter()
+        .map(|parameter| {
+            if is_type_universe_annotation(&parameter.ty) {
+                return Err(Error::Unsupported(
+                    "runtime recursive pure functions with type parameters are not supported"
+                        .into(),
+                ));
+            }
+            internal_call_argument(&bound_state.environment[&parameter.name])
+        })
+        .collect::<Result<Vec<_>>>()?;
     ensure_internal_pure_function(name, function, state, program, type_bindings)?;
 
     let result_ty = substitute_type_bindings(&function.result_ty, type_bindings);
-    let (result, value) = internal_result_slot(&result_ty, program)?;
+    let (result, value) = internal_parameter_slot(&result_ty, state, program)?;
     program.operations.push(Operation::CallInternal {
         name: name.to_string(),
         arguments,
@@ -1423,6 +1522,7 @@ fn ensure_internal_pure_function(
     });
 
     let mut scoped_state = state.child_scope();
+    scoped_state.loop_context = None;
     scoped_state.io_effect_allowed = false;
     scoped_state.pure_function_call_stack.push(name.to_string());
     let parameters = bind_internal_parameters(&function.parameters, &mut scoped_state, program)?;
@@ -1430,9 +1530,12 @@ fn ensure_internal_pure_function(
     let operation_start = program.operations.len();
     let value = lower_pure_block_value(&function.body, &scoped_state, program)?;
     let result_ty = substitute_type_bindings(&function.result_ty, type_bindings);
-    validate_value_against_type(&value, &result_ty, program)?;
+    validate_value_against_type(&value, &result_ty, program)
+        .map_err(|e| Error::Unsupported(format!("function `{name}` result: {e}")))?;
     let return_value = internal_return_argument(&value)?;
     let mut body_operations = program.operations.split_off(operation_start);
+    let functions = take_internal_functions(&mut body_operations);
+    program.operations.extend(functions);
     body_operations.push(Operation::ReturnInternal {
         value: Some(return_value),
     });
@@ -1457,7 +1560,7 @@ fn bind_internal_parameters(
                     .to_string(),
             ));
         }
-        let (abi, value) = internal_parameter_slot(&parameter.ty, program)?;
+        let (abi, value) = internal_parameter_slot(&parameter.ty, scoped_state, program)?;
         scoped_state
             .environment
             .insert(parameter.name.clone(), value);
@@ -1466,10 +1569,116 @@ fn bind_internal_parameters(
     Ok(lowered)
 }
 
-fn internal_parameter_slot(
+pub(super) fn internal_parameter_slot(
     ty: &Term,
+    state: &LoweringState,
     program: &mut LoweredProgram,
 ) -> Result<(InternalAbiValue, Value)> {
+    let ty = super::ungroup(ty);
+    if super::copy_adt::supported(ty, state) {
+        return super::copy_adt::slots(ty, state, program);
+    }
+    if let Some(payload) = super::owned_rc::payload_type(ty) {
+        let heap_slot = allocate_heap_slot(program);
+        return Ok((
+            InternalAbiValue::HeapPtr(heap_slot),
+            Value::Rc {
+                payload: payload.clone(),
+                heap_slot,
+            },
+        ));
+    }
+    if matches!(ty, Term::Unit) {
+        return Ok((InternalAbiValue::Aggregate(vec![]), Value::Unit));
+    }
+    if let Term::Tuple(elements) = ty {
+        let mut abi = Vec::new();
+        let mut values = Vec::new();
+        for ty in elements {
+            let (a, v) = internal_parameter_slot(ty, state, program)?;
+            abi.push(a);
+            values.push(v);
+        }
+        return Ok((InternalAbiValue::Aggregate(abi), Value::Tuple(values)));
+    }
+    if let Some(name) = simple_nominal_type_name(ty) {
+        if let Some(signature) = state.structs.get(name) {
+            if !signature.is_rc {
+                if !state.owned_values {
+                    super::loops::validate_struct_layout(name, &state.structs)?;
+                }
+                let mut abi = Vec::new();
+                let mut fields = Vec::new();
+                for field in &signature.fields {
+                    let (a, value) = internal_parameter_slot(&field.ty, state, program)?;
+                    abi.push(a);
+                    fields.push(crate::ir::StructFieldValue {
+                        name: field.name.clone(),
+                        value,
+                    });
+                }
+                return Ok((
+                    InternalAbiValue::Aggregate(abi),
+                    Value::Struct(StructValue {
+                        type_name: name.into(),
+                        heap_slot: None,
+                        fields,
+                    }),
+                ));
+            }
+        }
+    }
+    if state.owned_values
+        && let Some((element_type, kind, len)) = super::owned::array_type(ty, state)?
+    {
+        let mut scoped = state.child_scope();
+        super::loops::sync_slots(&mut scoped, program);
+        let slot = scoped.allocate_array(element_type, kind, len, program);
+        return Ok((
+            InternalAbiValue::Aggregate(vec![
+                InternalAbiValue::ArrayField { slot, offset: 0 },
+                InternalAbiValue::ArrayField { slot, offset: 8 },
+            ]),
+            Value::Array {
+                slot,
+                element_type,
+                kind,
+            },
+        ));
+    }
+    if state.owned_values && is_simple_term_path(ty, "StaticBytes") {
+        let mut scoped = state.child_scope();
+        super::loops::sync_slots(&mut scoped, program);
+        let slot = scoped.allocate_array(
+            crate::ir::ArrayElementType::U8,
+            crate::ir::ArrayKind::Dynamic,
+            0,
+            program,
+        );
+        return Ok((
+            InternalAbiValue::Aggregate(vec![
+                InternalAbiValue::ArrayField { slot, offset: 0 },
+                InternalAbiValue::ArrayField { slot, offset: 8 },
+            ]),
+            Value::StaticBytes { slot },
+        ));
+    }
+    if is_simple_term_path(ty, "f32") {
+        let slot = program.f32_slots;
+        program.f32_slots += 1;
+        return Ok((
+            InternalAbiValue::F32(slot),
+            Value::F32(F32Expr::Local(slot)),
+        ));
+    }
+    if is_simple_term_path(ty, "FileDescriptor") {
+        let slot = program.i32_slots;
+        program.i32_slots += 1;
+        return Ok((
+            InternalAbiValue::I32(slot),
+            Value::FileDescriptor(I32Expr::Local(slot)),
+        ));
+    }
     if is_simple_term_path(ty, "i32") {
         let slot = program.i32_slots;
         program.i32_slots += 1;
@@ -1499,10 +1708,24 @@ fn internal_parameter_slot(
             Value::Bool(ConditionExpr::Local(slot)),
         ));
     }
+    if let Ok((name, _)) = super::aggregate_storage::nominal(ty)
+        && state.constructors.values().any(|c| c.type_name == name)
+        && !super::aggregate_storage::uses_native_rc(ty, state)
+    {
+        let heap_slot = allocate_heap_slot(program);
+        return Ok((
+            InternalAbiValue::HeapPtr(heap_slot),
+            Value::StoredAdt {
+                ty: ty.clone(),
+                heap_slot,
+            },
+        ));
+    }
     let heap_slot = allocate_heap_slot(program);
     Ok((
         InternalAbiValue::HeapPtr(heap_slot),
         Value::Constructor(ConstructorValue {
+            value_type: Some(ty.clone()),
             type_name: simple_nominal_type_name(ty).unwrap_or("").to_string(),
             constructor_name: String::new(),
             heap_slot: Some(heap_slot),
@@ -1512,32 +1735,43 @@ fn internal_parameter_slot(
     ))
 }
 
-fn runtime_internal_call_arguments(
-    parameters: &[super::declarations::PureFunctionParameter],
-    normalized_arguments: &[Term],
-    state: &LoweringState,
-    program: &mut LoweredProgram,
-) -> Result<Vec<InternalCallArgument>> {
-    parameters
-        .iter()
-        .zip(normalized_arguments.iter())
-        .map(|(parameter, argument)| {
-            if is_type_universe_annotation(&parameter.ty) {
-                return Err(Error::Unsupported(
-                    "runtime recursive pure functions with type parameters are not supported"
-                        .to_string(),
-                ));
-            }
-            let value = lower_pure_value(argument, state, program)?;
-            validate_value_against_type(&value, &parameter.ty, program)?;
-            internal_call_argument(&value)
-        })
-        .collect()
-}
-
-fn internal_call_argument(value: &Value) -> Result<InternalCallArgument> {
+pub(super) fn internal_call_argument(value: &Value) -> Result<InternalCallArgument> {
     match value {
-        Value::I32(expr) => Ok(InternalCallArgument::I32(expr.clone())),
+        Value::CopyAdt { value, .. } => internal_call_argument(value),
+        Value::StaticBytes { slot } | Value::Array { slot, .. } => {
+            Ok(InternalCallArgument::Aggregate(vec![
+                InternalCallArgument::ArrayField {
+                    slot: *slot,
+                    offset: 0,
+                },
+                InternalCallArgument::ArrayField {
+                    slot: *slot,
+                    offset: 8,
+                },
+            ]))
+        }
+        Value::Rc { heap_slot, .. } | Value::StoredAdt { heap_slot, .. } => {
+            Ok(InternalCallArgument::HeapPtr(*heap_slot))
+        }
+
+        Value::Unit => Ok(InternalCallArgument::Aggregate(vec![])),
+        Value::Tuple(values) => Ok(InternalCallArgument::Aggregate(
+            values
+                .iter()
+                .map(internal_call_argument)
+                .collect::<Result<_>>()?,
+        )),
+        Value::Struct(value) if value.heap_slot.is_none() => Ok(InternalCallArgument::Aggregate(
+            value
+                .fields
+                .iter()
+                .map(|field| internal_call_argument(&field.value))
+                .collect::<Result<_>>()?,
+        )),
+        Value::F32(expr) => Ok(InternalCallArgument::F32(expr.clone())),
+        Value::FileDescriptor(expr) | Value::I32(expr) => {
+            Ok(InternalCallArgument::I32(expr.clone()))
+        }
         Value::I64(expr) => Ok(InternalCallArgument::I64(expr.clone())),
         Value::U8(expr) => Ok(InternalCallArgument::U8(expr.clone())),
         Value::Bool(expr) => Ok(InternalCallArgument::Bool(expr.clone())),
@@ -1554,52 +1788,6 @@ fn internal_call_argument(value: &Value) -> Result<InternalCallArgument> {
                 .to_string(),
         )),
     }
-}
-
-fn internal_result_slot(
-    ty: &Term,
-    program: &mut LoweredProgram,
-) -> Result<(InternalAbiValue, Value)> {
-    if is_simple_term_path(ty, "i32") {
-        let slot = program.i32_slots;
-        program.i32_slots += 1;
-        return Ok((
-            InternalAbiValue::I32(slot),
-            Value::I32(I32Expr::Local(slot)),
-        ));
-    }
-    if is_simple_term_path(ty, "i64") {
-        let slot = program.i64_slots;
-        program.i64_slots += 1;
-        return Ok((
-            InternalAbiValue::I64(slot),
-            Value::I64(I64Expr::Local(slot)),
-        ));
-    }
-    if is_simple_term_path(ty, "u8") {
-        let slot = program.u8_slots;
-        program.u8_slots += 1;
-        return Ok((InternalAbiValue::U8(slot), Value::U8(U8Expr::Local(slot))));
-    }
-    if is_simple_term_path(ty, "bool") {
-        let slot = program.bool_slots;
-        program.bool_slots += 1;
-        return Ok((
-            InternalAbiValue::Bool(slot),
-            Value::Bool(ConditionExpr::Local(slot)),
-        ));
-    }
-    let heap_slot = allocate_heap_slot(program);
-    Ok((
-        InternalAbiValue::HeapPtr(heap_slot),
-        Value::Constructor(ConstructorValue {
-            type_name: simple_nominal_type_name(ty).unwrap_or("").to_string(),
-            constructor_name: String::new(),
-            heap_slot: Some(heap_slot),
-            runtime_tag: true,
-            fields: Vec::new(),
-        }),
-    ))
 }
 
 fn internal_return_argument(value: &Value) -> Result<InternalCallArgument> {
@@ -1630,7 +1818,6 @@ fn recursive_call_is_structurally_smaller(
 
 fn finite_static_constructor_size(value: &Value) -> Option<usize> {
     match value {
-        Value::Reference { value, .. } => finite_static_constructor_size(value),
         Value::Constructor(constructor) => {
             if constructor.runtime_tag {
                 return None;
@@ -1662,7 +1849,6 @@ fn finite_static_value_size(value: &Value) -> Option<usize> {
         | Value::Unit
         | Value::Type(_)
         | Value::StaticSlice { .. } => Some(1),
-        Value::Reference { value, .. } => finite_static_value_size(value),
         Value::Constructor(_) | Value::Struct(_) => finite_static_constructor_size(value),
         _ => None,
     }
@@ -1707,6 +1893,7 @@ fn lower_io_function_call_value(
     }
 
     let mut scoped_state = state.child_scope();
+    scoped_state.loop_context = None;
     scoped_state.io_effect_allowed = true;
     push_statement_function_call(&mut scoped_state, name)?;
     let mut type_bindings = HashMap::new();
@@ -1721,7 +1908,6 @@ fn lower_io_function_call_value(
         if let Value::Type(ty) = &value {
             type_bindings.insert(parameter.name.clone(), ty.clone());
         }
-        let value = wrap_reference_parameter(value, &parameter_ty);
         scoped_state
             .environment
             .insert(parameter.name.clone(), value);
@@ -1729,7 +1915,8 @@ fn lower_io_function_call_value(
 
     let value = lower_pure_block_value(&function.body, &scoped_state, program)?;
     let result_ty = substitute_type_bindings(&function.result_ty, &type_bindings);
-    validate_value_against_type(&value, &result_ty, program)?;
+    validate_value_against_type(&value, &result_ty, program)
+        .map_err(|e| Error::Unsupported(format!("function `{name}` result: {e}")))?;
     Ok(Some(value))
 }
 
@@ -1746,26 +1933,6 @@ fn resolve_type_argument(term: &Term, state: &LoweringState) -> Term {
     }
 }
 
-fn wrap_reference_parameter(value: Value, ty: &Term) -> Value {
-    let Term::Reference { exclusive, .. } = ty else {
-        return value;
-    };
-    match value {
-        Value::I32Reference { .. }
-        | Value::I64Reference { .. }
-        | Value::F32Reference { .. }
-        | Value::U8Reference { .. }
-        | Value::BoolReference { .. }
-        | Value::Reference { .. }
-        | Value::StaticSlice { .. }
-        | Value::RuntimeArg(_) => value,
-        value => Value::Reference {
-            value: Box::new(value),
-            exclusive: *exclusive,
-        },
-    }
-}
-
 pub(super) fn substitute_type_bindings(term: &Term, type_bindings: &HashMap<String, Term>) -> Term {
     match term {
         Term::Path(path)
@@ -1775,6 +1942,12 @@ pub(super) fn substitute_type_bindings(term: &Term, type_bindings: &HashMap<Stri
         {
             type_bindings[&path.segments[0].lexeme].clone()
         }
+        Term::Tuple(elements) => Term::Tuple(
+            elements
+                .iter()
+                .map(|element| substitute_type_bindings(element, type_bindings))
+                .collect(),
+        ),
         Term::Group(inner) => Term::Group(Box::new(substitute_type_bindings(inner, type_bindings))),
         Term::Application { callee, arguments } => Term::Application {
             callee: Box::new(substitute_type_bindings(callee, type_bindings)),
@@ -1782,13 +1955,6 @@ pub(super) fn substitute_type_bindings(term: &Term, type_bindings: &HashMap<Stri
                 .iter()
                 .map(|argument| substitute_type_bindings(argument, type_bindings))
                 .collect(),
-        },
-        Term::Reference {
-            referent,
-            exclusive,
-        } => Term::Reference {
-            referent: Box::new(substitute_type_bindings(referent, type_bindings)),
-            exclusive: *exclusive,
         },
         Term::Arrow(arrow) => Term::Arrow(ArrowTerm {
             parameter: match &arrow.parameter {
@@ -1818,81 +1984,87 @@ pub(super) fn lower_pure_block_value(
     state: &LoweringState,
     program: &mut LoweredProgram,
 ) -> Result<Value> {
+    let (value, _) = lower_value_block(block, state, program, false)?;
+    Ok(value)
+}
+
+pub(super) fn lower_value_block(
+    block: &Block,
+    state: &LoweringState,
+    program: &mut LoweredProgram,
+    if_branch: bool,
+) -> Result<(Value, bool)> {
     let mut scoped_state = state.child_scope();
 
+    let mut terminated = false;
     for statement in &block.statements {
-        match statement {
-            Statement::Let(let_stmt)
-                if let_stmt.operator == neco_rs_parser::LetOperator::Equals =>
-            {
-                let value = lower_pure_value(let_stmt.value.as_ref(), &scoped_state, program)?;
-                let ty = substitute_type_bindings(
-                    let_stmt.ty.as_ref(),
-                    &type_bindings_from_environment(&scoped_state.environment),
-                );
+        if terminated {
+            return Err(super::statements_after_termination_error(
+                &program.operations,
+            ));
+        }
+        if let Statement::Let(binding) = statement
+            && binding.operator == neco_rs_parser::LetOperator::Equals
+        {
+            // Retain pure-call lowering (including runtime recursion) rather than
+            // routing these calls through the statement-function inliner.
+            if matches!(
+                super::ungroup(&binding.value),
+                Term::If(_) | Term::Loop(_) | Term::Block(_) | Term::Tuple(_)
+            ) {
+                super::ensure_not_effectful_let_value(&binding.value, &scoped_state)?;
+            }
+            super::ensure_no_nested_io_effects(&binding.value, &scoped_state)?;
+            let start = program.operations.len();
+            let value = lower_pure_value(&binding.value, &scoped_state, program)?;
+            terminated = super::if_values::operations_terminate(&program.operations[start..]);
+            let ty = substitute_type_bindings(
+                &binding.ty,
+                &super::type_bindings_from_environment(&scoped_state.environment),
+            );
+            if !binding.inferred {
                 validate_value_against_type(&value, &ty, program)?;
-                let value = wrap_reference_parameter(value, &ty);
-                bind_pattern(&let_stmt.binder, value, &mut scoped_state.environment);
             }
-            Statement::Let(_) => {
-                return Err(Error::Unsupported(
-                    "effectful statements are not supported in pure function bodies".to_string(),
-                ));
-            }
-            Statement::LetRef(_) => {
-                return Err(Error::Unsupported(
-                    "`#letref` is not supported in pure function bodies".to_string(),
-                ));
-            }
-            Statement::Expression(_) => {
-                return Err(Error::Unsupported(
-                    "expression statements are not supported in pure function bodies".to_string(),
-                ));
-            }
-            Statement::If(_) => {
-                return Err(Error::Unsupported(
-                    "`#if` is not supported in pure function bodies".to_string(),
-                ));
-            }
-            Statement::Loop(_) => {
-                return Err(Error::Unsupported(
-                    "`#loop` is not supported in pure function bodies".to_string(),
-                ));
-            }
-            Statement::Break => {
-                return Err(Error::Unsupported(
-                    "`#break` is not supported in pure function bodies".to_string(),
-                ));
-            }
-            Statement::Continue => {
-                return Err(Error::Unsupported(
-                    "`#continue` is not supported in pure function bodies".to_string(),
-                ));
-            }
-            Statement::Item(_) => {
-                return Err(Error::Unsupported(
-                    "items inside pure function bodies are not supported".to_string(),
-                ));
+            bind_pattern(&binding.binder, value, &mut scoped_state.environment)?;
+        } else {
+            let start = program.operations.len();
+            terminated = lower_statement(statement, &mut scoped_state, program)?;
+            if if_branch {
+                terminated |= super::if_values::operations_terminate(&program.operations[start..]);
             }
         }
     }
-
+    if terminated {
+        if if_branch {
+            if block.tail.is_some() {
+                return Err(super::statements_after_termination_error(
+                    &program.operations,
+                ));
+            }
+            return Ok((Value::Unit, true));
+        }
+        return Err(Error::Unsupported(
+            "value block must return a value rather than exit its enclosing loop".to_string(),
+        ));
+    }
     let Some(tail) = block.tail.as_deref() else {
+        if if_branch {
+            return Ok((Value::Unit, false));
+        }
         return Err(Error::Unsupported(
             "pure function bodies must end with a value expression".to_string(),
         ));
     };
-    lower_pure_value(tail, &scoped_state, program)
-}
-
-fn type_bindings_from_environment(environment: &HashMap<String, Value>) -> HashMap<String, Term> {
-    environment
-        .iter()
-        .filter_map(|(name, value)| match value {
-            Value::Type(ty) => Some((name.clone(), ty.clone())),
-            _ => None,
-        })
-        .collect()
+    let start = program.operations.len();
+    let value = if if_branch && let Term::Block(block) = super::ungroup(tail) {
+        lower_value_block(block, &scoped_state, program, true)?.0
+    } else {
+        lower_pure_value(tail, &scoped_state, program)?
+    };
+    Ok((
+        value,
+        super::if_values::operations_terminate(&program.operations[start..]),
+    ))
 }
 
 pub(super) fn lower_function_call_statement(
@@ -1904,24 +2076,40 @@ pub(super) fn lower_function_call_statement(
         return Ok(None);
     };
     ensure_function_effect_allowed(&function, name, state)?;
+    if state.owned_values && function.effect.is_none() {
+        let value = lower_pure_function_call(term, state, program)?
+            .ok_or_else(|| Error::Unsupported("expected pure function".into()))?;
+        validate_value_against_type(&value, &Term::Unit, program)?;
+        return Ok(Some(false));
+    }
 
-    let (mut scoped_state, _type_bindings) =
+    let (mut scoped_state, type_bindings) =
         bind_function_arguments(&function.parameters, &normalized_arguments, state, program)?;
+    scoped_state.loop_context = None;
     scoped_state.io_effect_allowed = statement_function_has_io_effect(&function);
     push_statement_function_call(&mut scoped_state, name)?;
 
-    let terminated = lower_function_body_statements(&function.body, &mut scoped_state, program)?;
-    propagate_reference_arguments(
-        &function.parameters,
-        &normalized_arguments,
-        &scoped_state,
-        state,
-    );
-
-    state.next_array_slot = state.next_array_slot.max(scoped_state.next_array_slot);
-    state.next_i32_slot = state.next_i32_slot.max(scoped_state.next_i32_slot);
-    state.next_i64_slot = state.next_i64_slot.max(scoped_state.next_i64_slot);
-    state.next_f32_slot = state.next_f32_slot.max(scoped_state.next_f32_slot);
+    let mut terminated =
+        lower_function_body_statements(&function.body, &mut scoped_state, program)?;
+    if let Some(tail) = function.body.tail.as_deref()
+        && matches!(super::ungroup(tail), Term::If(_))
+    {
+        if terminated {
+            return Err(super::statements_after_termination_error(
+                &program.operations,
+            ));
+        }
+        super::ensure_no_nested_io_effects(tail, &scoped_state)?;
+        let start = program.operations.len();
+        let value = lower_pure_value(tail, &scoped_state, program)?;
+        validate_value_against_type(
+            &value,
+            &substitute_type_bindings(&function.result_ty, &type_bindings),
+            program,
+        )?;
+        terminated = super::if_values::operations_terminate(&program.operations[start..]);
+    }
+    state.merge_allocations_from(&scoped_state);
 
     Ok(Some(terminated))
 }
@@ -1935,9 +2123,13 @@ pub(super) fn lower_function_call_value(
         return Ok(None);
     };
     ensure_function_effect_allowed(&function, name, state)?;
+    if state.owned_values && function.effect.is_none() {
+        return lower_pure_function_call(term, state, program);
+    }
 
     let (mut scoped_state, type_bindings) =
         bind_function_arguments(&function.parameters, &normalized_arguments, state, program)?;
+    scoped_state.loop_context = None;
     scoped_state.io_effect_allowed = statement_function_has_io_effect(&function);
     push_statement_function_call(&mut scoped_state, name)?;
 
@@ -1956,18 +2148,9 @@ pub(super) fn lower_function_call_value(
     super::ensure_no_nested_io_effects(tail, &scoped_state)?;
     let value = lower_pure_value(tail, &scoped_state, program)?;
     let result_ty = substitute_type_bindings(&function.result_ty, &type_bindings);
-    validate_value_against_type(&value, &result_ty, program)?;
-    propagate_reference_arguments(
-        &function.parameters,
-        &normalized_arguments,
-        &scoped_state,
-        state,
-    );
-
-    state.next_array_slot = state.next_array_slot.max(scoped_state.next_array_slot);
-    state.next_i32_slot = state.next_i32_slot.max(scoped_state.next_i32_slot);
-    state.next_i64_slot = state.next_i64_slot.max(scoped_state.next_i64_slot);
-    state.next_f32_slot = state.next_f32_slot.max(scoped_state.next_f32_slot);
+    validate_value_against_type(&value, &result_ty, program)
+        .map_err(|e| Error::Unsupported(format!("function `{name}` result: {e}")))?;
+    state.merge_allocations_from(&scoped_state);
 
     Ok(Some(value))
 }
@@ -2046,6 +2229,7 @@ fn bind_function_arguments(
     program: &mut LoweredProgram,
 ) -> Result<(LoweringState, HashMap<String, Term>)> {
     let mut scoped_state = state.child_scope();
+    scoped_state.loop_context = None;
     let mut type_bindings = HashMap::new();
     for (parameter, argument) in parameters.iter().zip(normalized_arguments.iter()) {
         let parameter_ty = substitute_type_bindings(&parameter.ty, &type_bindings);
@@ -2058,74 +2242,11 @@ fn bind_function_arguments(
         if let Value::Type(ty) = &value {
             type_bindings.insert(parameter.name.clone(), ty.clone());
         }
-        let value = wrap_reference_parameter(value, &parameter_ty);
         scoped_state
             .environment
             .insert(parameter.name.clone(), value);
     }
     Ok((scoped_state, type_bindings))
-}
-
-fn propagate_reference_arguments(
-    parameters: &[StatementFunctionParameter],
-    normalized_arguments: &[Term],
-    scoped_state: &LoweringState,
-    caller_state: &mut LoweringState,
-) {
-    for (parameter, argument) in parameters.iter().zip(normalized_arguments.iter()) {
-        if !matches!(parameter.ty, Term::Reference { .. }) {
-            continue;
-        }
-        let Some(argument_name) = simple_local_name(argument) else {
-            continue;
-        };
-        let Some(value) = scoped_state.environment.get(&parameter.name).cloned() else {
-            continue;
-        };
-        match value {
-            Value::Constructor(_) | Value::Struct(_) if !aggregate_value_has_heap_slot(&value) => {
-                caller_state
-                    .environment
-                    .insert(argument_name.to_string(), value);
-            }
-            Value::Reference { value, exclusive }
-                if matches!(value.as_ref(), Value::Constructor(_) | Value::Struct(_))
-                    && !aggregate_value_has_heap_slot(value.as_ref()) =>
-            {
-                let propagated = if matches!(
-                    caller_state.environment.get(argument_name),
-                    Some(Value::Reference { .. })
-                ) {
-                    Value::Reference { value, exclusive }
-                } else {
-                    *value
-                };
-                caller_state
-                    .environment
-                    .insert(argument_name.to_string(), propagated);
-            }
-            _ => {}
-        }
-    }
-}
-
-fn aggregate_value_has_heap_slot(value: &Value) -> bool {
-    match value {
-        Value::Constructor(constructor) => constructor.heap_slot.is_some(),
-        Value::Struct(struct_value) => struct_value.heap_slot.is_some(),
-        _ => false,
-    }
-}
-
-fn simple_local_name(term: &Term) -> Option<&str> {
-    let Term::Path(path) = term else {
-        return None;
-    };
-    if path.token_keyword_package.is_none() && path.segments.len() == 1 {
-        Some(path.segments[0].lexeme.as_str())
-    } else {
-        None
-    }
 }
 
 fn lower_function_body_statements(

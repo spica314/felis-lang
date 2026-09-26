@@ -5,6 +5,7 @@
 #use std_core::primitive::u8::u8_mul;
 #use std_core::primitive::u8::u8_div;
 #use std_core::primitive::u8::u8_mod;
+#use std_core::primitive::i32::i32_from_u8;
 
 #entrypoint main;
 
@@ -20,6 +21,6 @@
     #let x3 : u8 = u8_mul x2 d;
     #let x4 : u8 = u8_div x3 e;
     #let x5 : u8 = u8_mod x4 f;
-    #let _ : () <- IO::sys_exit x5;
+    #let _ : () <- IO::sys_exit (i32_from_u8 x5);
     ()
 }

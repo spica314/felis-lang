@@ -1,29 +1,21 @@
-#use std_core::primitive::reference::ref_get;
-#use std_core::primitive::reference::ref_set;
 #use std_core::io::IO;
-#use std_core::primitive::i32::i32;
 #use std_core::primitive::i32::i32_add;
 
-#struct(rc) Point : Type[0] {
-    x : i32,
-    y : i32,
-}
+#struct Point : Type[0] { x : i32, y : i32, }
 
-#fn set_point_ref : (point_ref : &^ Point) -> (code_ref : &^ i32) -> () #with IO {
-    ref_set Point point_ref Point { x = 20i32, y = 22i32 };
-    ref_set i32 code_ref (i32_add point_ref.x point_ref.y);
-    ()
+#fn set_point : (point : Point) -> Point {
+    Point {
+        x = i32_add point.x 19i32,
+        y = i32_add point.y 20i32,
+    }
 }
 
 #entrypoint main;
 
 #fn main : () #with IO {
-    #let point : Point = Point { x = 1i32, y = 2i32 };
-    #letref #excl point_ref : &^ Point #borrow point;
-    #let code_ref : i32 = 0i32;
-    #letref #excl code_ref : &^ i32 #borrow code_ref;
-    set_point_ref point_ref code_ref;
-    #let code : i32 <- ref_get i32 code_ref;
+    #let point = Point { x = 1i32, y = 2i32 };
+    #let updated = set_point point;
+    #let code = i32_add updated.x updated.y;
     #let _ : () <- IO::sys_exit code;
     ()
 }

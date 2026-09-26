@@ -1,122 +1,48 @@
 # Functions and IO
 
-Felis defines functions with `#fn`. Parameter and return types are written explicitly.
+Functions receive and return values. Arrays, Vec, String, PathBuf, Rc handles,
+and aggregates containing these resources move between calls. Read operations
+return the owner with the result; update operations return the updated owner.
 
-## Functions
+A function needs `#with IO` when it performs an external operation such as a
+syscall, CUDA driver call, or process exit. Local allocation, array reads and
+writes, and explicit freeing do not require IO. See [Owned values](../../owned-values.md)
+for ownership rules and [Owned IO and CUDA/PTX](../../owned-io-ptx.md) for the
+external operation contracts.
 
-Define a function with `#fn`.
-
-```felis
-#fn f : (a : i32) -> i32 {
-    i32_add a 1i32
-}
-```
-
-Parameters are written as `(name : Type)`. Multiple parameters are chained with `->`.
-
-```felis
-#fn add : (left : i32) -> (right : i32) -> i32 {
-    i32_add left right
-}
-```
-
-Call a function by writing the function name followed by its arguments.
-
-```felis
-#let x : i32 = add 20i32 22i32;
-```
-
-## Reference-updating Functions
-
-`#fn` can perform reference updates and can return a value. Reference and array operations are IO-effectful, so functions that use them are annotated with `#with IO`.
-
-```felis
-#fn add_into_ref : (value_ref : &^ i32) -> (delta : i32) -> i32 #with IO {
-    ref_set i32 value_ref (i32_add ((ref_get i32 value_ref)) delta);
-    i32_add ((ref_get i32 value_ref)) delta
-}
-```
-
-## IO Functions
-
-Functions that use IO are annotated with `#with IO`.
+## Reading and writing bytes
 
 ```felis
 #use std_core::io::IO;
-#use std_core::io::FileDescriptor;
-#use std_core::path::PathBuf;
+#use std_core::primitive::array::arrayvl_new;
+#use std_core::primitive::array::array_free;
 
 #fn main : () #with IO {
-    #let stdout : FileDescriptor <- IO::stdout;
-    #let message : & ArrayVL u8 = "Hello\n";
-    #let _ : () <- IO::sys_write stdout message 6i32;
+    #let stdin <- IO::stdin;
+    #let stdout <- IO::stdout;
+    #let bytes = arrayvl_new u8 4096i32;
+    #let (bytes, count) <- IO::sys_read stdin bytes 4096i32;
+    #let (bytes, written) <- IO::sys_write stdout bytes count;
+    array_free bytes;
     ()
 }
 ```
 
-`IO::sys_exit` sets the process exit code.
+The buffer is returned on both read and write. The caller consumes the final
+owner by using it again or freeing it. Lengths are checked against capacity
+before the syscall. Writing a `StaticBytes` literal does not consume an owner.
 
-```felis
-#let _ : () <- IO::sys_exit 42i32;
-```
+## Paths and files
 
-`IO::panic` writes a message to standard error and terminates with exit code
-101.
+`std_core::path` provides the owned PathBuf API. `IO::sys_open` consumes a path
+and returns it together with the descriptor, so the caller can free the path on
+either outcome. `IO::sys_read` and `IO::sys_write` return the buffer owner with
+the byte count. File descriptors retain their existing copy and close rules;
+this ownership change does not make descriptors linear.
 
-```felis
-#let message : & ArrayVL u8 = "panic\n";
-#let _ : () <- IO::panic message;
-```
+`IO::arg` returns a copied owned String. `IO::panic` accepts StaticBytes or an
+owned String and does not return. Non-returning traps and process exit do not
+promise cleanup of every live owner.
 
-File descriptors are obtained from `IO::stdin`, `IO::stdout`, and `IO::sys_open`.
-`IO::sys_open` requires a `PathBuf`; string literals and byte arrays must first be
-pushed into a path buffer.
-
-```felis
-#let stdin : FileDescriptor <- IO::stdin;
-#let stdout : FileDescriptor <- IO::stdout;
-#let path : PathBuf <- IO::pathbuf_new 32i32;
-#letref #excl path_ref : &^ PathBuf #borrow path;
-#let _ : () <- IO::pathbuf_push path_ref "message.txt";
-#let fd : FileDescriptor <- IO::sys_open path_ref 0i32 0i32;
-```
-
-To read from a file or standard input, allocate an `Array u8` or `ArrayVL u8` buffer and pass it to `IO::sys_read`. The returned value is the number of bytes read.
-
-```felis
-#let bytes_ref : Array u8 1000i32 <- IO::array_new u8 1000i32;
-#let len : i32 <- IO::sys_read stdin bytes_ref 1000i32;
-#let _ : () <- IO::sys_write stdout bytes_ref len;
-```
-
-Close files with `IO::sys_close`.
-
-```felis
-#let path : PathBuf <- IO::pathbuf_new 32i32;
-#letref #excl path_ref : &^ PathBuf #borrow path;
-#let _ : () <- IO::pathbuf_push path_ref "message.txt";
-#let fd : FileDescriptor <- IO::sys_open path_ref 0i32 0i32;
-#let bytes_arrayvl : ArrayVL u8 <- IO::arrayvl_new u8 128i32;
-#letref #excl bytes_arrayvl_ref : &^ ArrayVL u8 #borrow bytes_arrayvl;
-#let len : i32 <- IO::sys_read fd bytes_arrayvl_ref 128i32;
-#let _ : () <- IO::sys_close fd;
-```
-
-File-writing code can pass open flags and a mode to `IO::sys_open`. For example, `577i32` and `420i32` are passed as the flags and mode below.
-
-```felis
-#let path : PathBuf <- IO::pathbuf_new 32i32;
-#letref #excl path_ref : &^ PathBuf #borrow path;
-#let _ : () <- IO::pathbuf_push path_ref "created.txt";
-#let fd : FileDescriptor <- IO::sys_open path_ref 577i32 420i32;
-#let message : & ArrayVL u8 = "open/write/close fixture\n";
-#let _ : () <- IO::sys_write fd message 25i32;
-#let _ : () <- IO::sys_close fd;
-```
-
-Command-line arguments are read with `IO::arg`. The index is passed as an `i32`.
-
-```felis
-#let path_ref : & ArrayVL u8 <- IO::arg 1i32;
-#let digits_ref : & ArrayVL u8 <- IO::arg 2i32;
-```
+For CUDA buffers, transfers, and launches, see
+[Owned IO and CUDA/PTX](../../owned-io-ptx.md).

@@ -1,0 +1,7 @@
+// Immutable static bytes. No ownership, address, mutation, or free operation.
+#bind_builtin "StaticBytes" #as StaticBytes;
+#bind_builtin "static_bytes_len" #as static_bytes_len;
+#bind_builtin "static_bytes_get" #as static_bytes_get;
+#pub #use StaticBytes;
+#pub #use static_bytes_len;
+#pub #use static_bytes_get;

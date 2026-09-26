@@ -25,6 +25,17 @@ pub(crate) enum OpenPath {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum CudaArg {
+    I32(I32Expr),
+    I64(I64Expr),
+    Pointer(usize),
+    OutI32(usize),
+    OutI64(usize),
+    OutPointer(usize),
+    ByteSize(usize, I32Expr),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum PathBufSource {
     StaticData(usize),
     RuntimeArg(I32Expr),
@@ -179,6 +190,9 @@ pub(crate) enum ExitCodeExpr {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum InternalAbiValue {
+    ArrayField { slot: usize, offset: i32 },
+    Aggregate(Vec<InternalAbiValue>),
+    F32(usize),
     I32(usize),
     I64(usize),
     U8(usize),
@@ -188,6 +202,9 @@ pub(crate) enum InternalAbiValue {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum InternalCallArgument {
+    ArrayField { slot: usize, offset: i32 },
+    Aggregate(Vec<InternalCallArgument>),
+    F32(F32Expr),
     I32(I32Expr),
     I64(I64Expr),
     U8(U8Expr),
@@ -216,10 +233,66 @@ pub(crate) struct ArrayAllocation {
     pub(crate) len: usize,
     pub(crate) element_type: ArrayElementType,
     pub(crate) kind: ArrayKind,
+    pub(crate) descriptor_alias: Option<usize>,
+    pub(crate) owned: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StorageSlot {
+    ArrayField { slot: usize, offset: i32 },
+    I32(usize),
+    I64(usize),
+    F32(usize),
+    U8(usize),
+    Bool(usize),
+    Heap(usize),
+    // Store the address of the shared descriptor, not a copied descriptor.
+    Array(usize),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Operation {
+    RcRetainChecked {
+        heap_slot: usize,
+    },
+    OwnedHeapFree {
+        heap_slot: usize,
+        len: i32,
+    },
+    StaticBytesInit {
+        array_slot: usize,
+        data_index: usize,
+        len: i32,
+    },
+    OwnedArrayAlloc {
+        array_slot: usize,
+        len: I32Expr,
+    },
+    OwnedArrayFree {
+        array_slot: usize,
+    },
+    OwnedArrayCheck {
+        array_slot: usize,
+        index: I64Expr,
+    },
+    OwnedArrayCopy {
+        dest: usize,
+        source: usize,
+    },
+    ArrayAlias {
+        dest_heap_slot: usize,
+        source_array: usize,
+    },
+    HeapStoreSlot {
+        heap_slot: usize,
+        byte_offset: i32,
+        source: StorageSlot,
+    },
+    HeapLoadSlot {
+        heap_slot: usize,
+        byte_offset: i32,
+        dest: StorageSlot,
+    },
     InternalFunction {
         name: String,
         parameters: Vec<InternalAbiValue>,
@@ -315,6 +388,41 @@ pub(crate) enum Operation {
         array_slot: usize,
         len: I32Expr,
         result_slot: usize,
+    },
+    OwnedCudaCall {
+        symbol: &'static str,
+        args: Vec<CudaArg>,
+        result_slot: usize,
+    },
+    OwnedCudaRequire {
+        result_slot: usize,
+    },
+    OwnedDeviceInit {
+        array_slot: usize,
+        len: I32Expr,
+    },
+    OwnedDeviceCheck {
+        array_slot: usize,
+    },
+    OwnedOpen {
+        array_slot: usize,
+        flags: I32Expr,
+        mode: I32Expr,
+        result_slot: usize,
+    },
+    OwnedArg {
+        array_slot: usize,
+        index: I32Expr,
+    },
+    OwnedWrite {
+        fd: I32Expr,
+        array_slot: usize,
+        len: I32Expr,
+        result_slot: usize,
+    },
+    OwnedIoLength {
+        array_slot: usize,
+        len: I32Expr,
     },
     WriteStatic {
         fd: I32Expr,
@@ -417,6 +525,7 @@ pub(crate) enum Operation {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ConstructorValue {
+    pub(crate) value_type: Option<neco_rs_parser::Term>,
     pub(crate) type_name: String,
     pub(crate) constructor_name: String,
     pub(crate) heap_slot: Option<usize>,

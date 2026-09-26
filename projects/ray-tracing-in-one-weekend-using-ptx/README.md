@@ -17,7 +17,24 @@ final-scene spheres. The camera uses `lookfrom = (13, 2, 3)`,
 `defocus_angle = 0.6`, and `focus_dist = 10`. The PTX kernel renders a 6016x3384
 `P3` image with 100 samples per pixel and gamma-corrected output.
 
+The host carries framebuffer and output-buffer owners through loops. Pixel
+formatting returns `(buffer, length)` without IO; writing remains IO. PTX kernels
+and helpers return DeviceView, with no source references or local alloca.
+Launch and transfer synchronize before returning owners, so the host cannot
+reuse or free a buffer while the kernel is running. This context-wide wait may
+reduce overlap compared with asynchronous launch; no race-free guarantee is
+added for threads accessing a shared view.
+
 ## Build and Render
+
+Run these commands from `felis-lang/`. Building requires a system C toolchain
+and a linkable CUDA driver library (`libcuda.so`); rendering also requires a
+working CUDA device and driver. The compiler applies ownership checking by
+default.
+
+The regular Rust tests lower the complete project (including PTX generation)
+and execute the host pixel formatter without CUDA. These checks do not render
+the full image.
 
 ```sh
 cargo run -p neco-rs -- build projects/ray-tracing-in-one-weekend-using-ptx
