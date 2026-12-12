@@ -1,0 +1,6 @@
+{
+  "name": "book-owned-state",
+  "felis-bin-entrypoints": [
+    "src/main.fe"
+  ]
+}

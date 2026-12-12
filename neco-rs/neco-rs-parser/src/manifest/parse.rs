@@ -1,5 +1,5 @@
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, HashSet},
     path::{Component, Path, PathBuf},
 };
 
@@ -27,6 +27,7 @@ pub(crate) fn parse_manifest(path: &Path, raw: &str) -> Result<Manifest> {
             "felis-test-entrypoints",
             "native-link-mode",
             "native-libraries",
+            "native-library-sonames",
         ],
         "manifest",
     )?;
@@ -40,6 +41,8 @@ pub(crate) fn parse_manifest(path: &Path, raw: &str) -> Result<Manifest> {
     let native_link_mode = optional_string_field(object, "native-link-mode")?;
     let native_libraries = optional_string_array_field(object, "native-libraries")?;
 
+    let native_library_sonames = optional_field(object, "native-library-sonames")?;
+
     match (workspace, name) {
         (Some(workspace), None) => {
             if felis_lib_entrypoint.is_some()
@@ -48,6 +51,7 @@ pub(crate) fn parse_manifest(path: &Path, raw: &str) -> Result<Manifest> {
                 || dependencies.is_some()
                 || native_link_mode.is_some()
                 || !native_libraries.is_empty()
+                || native_library_sonames.is_some()
             {
                 return Err(
                     Error::new("workspace manifest cannot contain package-only fields")
@@ -56,7 +60,12 @@ pub(crate) fn parse_manifest(path: &Path, raw: &str) -> Result<Manifest> {
             }
 
             let workspace = expect_object(path, workspace, "`workspace`")?;
-            reject_unknown_fields(path, workspace, &["members"], "`workspace`")?;
+            reject_unknown_fields(
+                path,
+                workspace,
+                &["members", "default-member"],
+                "`workspace`",
+            )?;
             let member_paths = required_string_array_field(path, workspace, "members")?;
             if member_paths.is_empty() {
                 return Err(
@@ -68,8 +77,22 @@ pub(crate) fn parse_manifest(path: &Path, raw: &str) -> Result<Manifest> {
                 .into_iter()
                 .map(|member| parse_manifest_path(path, &member, "workspace member"))
                 .collect::<Result<Vec<_>>>()?;
+            let default_member = optional_string_field(workspace, "default-member")?
+                .map(|member| parse_manifest_path(path, &member, "workspace default member"))
+                .transpose()?;
+            if let Some(member) = &default_member
+                && !members.contains(member)
+            {
+                return Err(Error::new(
+                    "`workspace.default-member` must be listed in `workspace.members`",
+                )
+                .with_path(path.to_path_buf()));
+            }
 
-            Ok(Manifest::Workspace(WorkspaceManifest { members }))
+            Ok(Manifest::Workspace(WorkspaceManifest {
+                members,
+                default_member,
+            }))
         }
         (None, Some(name)) => {
             let native_link_mode = parse_native_link_mode(path, native_link_mode)?;
@@ -80,6 +103,9 @@ pub(crate) fn parse_manifest(path: &Path, raw: &str) -> Result<Manifest> {
                 )
                 .with_path(path.to_path_buf()));
             }
+
+            let native_library_sonames =
+                parse_native_library_sonames(path, native_library_sonames, &native_libraries)?;
 
             Ok(Manifest::Package(PackageManifest {
                 name,
@@ -99,6 +125,7 @@ pub(crate) fn parse_manifest(path: &Path, raw: &str) -> Result<Manifest> {
                 )?,
                 native_link_mode,
                 native_libraries,
+                native_library_sonames,
             }))
         }
         (Some(_), Some(_)) => Err(
@@ -127,6 +154,7 @@ fn parse_native_libraries(path: &Path, libraries: Vec<String>) -> Result<Vec<Str
     for library in &libraries {
         if library.is_empty()
             || library.starts_with('-')
+            || library.contains('\0')
             || library.contains('/')
             || library.contains('\\')
             || library.contains(char::is_whitespace)
@@ -138,6 +166,46 @@ fn parse_native_libraries(path: &Path, libraries: Vec<String>) -> Result<Vec<Str
         }
     }
     Ok(libraries)
+}
+
+fn parse_native_library_sonames(
+    path: &Path,
+    value: Option<&JsonValue>,
+    libraries: &[String],
+) -> Result<BTreeMap<String, String>> {
+    let mut sonames = BTreeMap::new();
+    if let Some(value) = value {
+        for entry in expect_object(path, value, "`native-library-sonames`")? {
+            if !libraries.contains(&entry.key) {
+                return Err(Error::new(format!(
+                    "`native-library-sonames` key `{}` is not listed in `native-libraries`",
+                    entry.key
+                ))
+                .with_path(path.to_path_buf()));
+            }
+            let soname = expect_string(&entry.value, "native library SONAME")
+                .map_err(|error| error.with_path(path.to_path_buf()))?;
+            if soname.is_empty() || soname.contains(['\0', '/', '\\']) {
+                return Err(Error::new(format!(
+                    "SONAME for native library `{}` must be nonempty and contain no NUL or path separators", entry.key
+                )).with_path(path.to_path_buf()));
+            }
+            if sonames.insert(entry.key.clone(), soname).is_some() {
+                return Err(
+                    Error::new(format!("duplicate native library SONAME `{}`", entry.key))
+                        .with_path(path.to_path_buf()),
+                );
+            }
+        }
+    }
+    for name in libraries {
+        if !sonames.contains_key(name) && super::model::default_native_soname(name).is_none() {
+            return Err(Error::new(format!(
+                "native library `{name}` has no known SONAME; specify `native-library-sonames.{name}`"
+            )).with_path(path.to_path_buf()));
+        }
+    }
+    Ok(sonames)
 }
 
 fn parse_dependencies(path: &Path, value: Option<&JsonValue>) -> Result<Vec<Dependency>> {

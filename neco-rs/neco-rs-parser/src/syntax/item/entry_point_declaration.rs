@@ -1,8 +1,6 @@
 use crate::lexer::{TokenIdentifier, TokenKeyword, TokenKeywordKind, TokenSemicolon};
 use crate::{Parse, Result, Token};
 
-use super::expected;
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EntryPointDeclaration {
     pub token_keyword_entrypoint: TokenKeyword,
@@ -26,10 +24,14 @@ impl Parse for EntryPointDeclaration {
             return Ok(None);
         };
         let Some(token_ident) = TokenIdentifier::parse(tokens, &mut k)? else {
-            return Err(expected("entrypoint name"));
+            return Err(crate::Error::expected_at(tokens, k, "entrypoint name"));
         };
         let Some(token_semi) = TokenSemicolon::parse(tokens, &mut k)? else {
-            return Err(expected("`;` after entrypoint declaration"));
+            return Err(crate::Error::expected_at(
+                tokens,
+                k,
+                "`;` after entrypoint declaration",
+            ));
         };
 
         *i = k;

@@ -1,0 +1,7 @@
+{
+  "name": "sonames-unknown",
+  "native-link-mode": "libc-start",
+  "native-libraries": [
+    "custom"
+  ]
+}

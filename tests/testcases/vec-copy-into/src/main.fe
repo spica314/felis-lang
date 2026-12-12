@@ -1,0 +1,21 @@
+#use std_core::io::IO;
+#use std_core::primitive::array::arrayvl_new;
+#use std_core::primitive::array::array_get;
+#use std_core::primitive::array::array_free;
+#use std_core::primitive::vec::vec_new;
+#use std_core::primitive::vec::vec_push;
+#use std_core::primitive::vec::vec_copy_into;
+#use std_core::primitive::vec::vec_free;
+#use std_core::primitive::i32::i32_from_u8;
+
+#entrypoint main;
+#fn main : () #with IO {
+    #let source = vec_push u8 (vec_new u8 0i32) 42u8;
+    #let destination = arrayvl_new u8 1i32;
+    #let (source, destination) = vec_copy_into u8 source destination;
+    #let (destination, value) = array_get destination 0i32;
+    vec_free u8 source;
+    array_free destination;
+    #let _ : () <- IO::sys_exit (i32_from_u8 value);
+    ()
+}

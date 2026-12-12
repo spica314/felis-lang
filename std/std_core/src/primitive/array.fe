@@ -23,3 +23,9 @@
 #pub #use array_clone;
 #pub #use array_free;
 #pub #use arrayvl_resize;
+
+#bind_builtin "array_share_get" #as array_share_get;
+#pub #use array_share_get;
+
+#bind_builtin "array_share_clone" #as array_share_clone;
+#pub #use array_share_clone;

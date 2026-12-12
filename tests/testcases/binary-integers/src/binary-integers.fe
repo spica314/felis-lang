@@ -1,0 +1,855 @@
+#use std_core::binary::BinaryError;
+#use std_core::binary::read_u32_le;
+#use std_core::binary::read_u32_be;
+#use std_core::binary::write_u32_le;
+#use std_core::binary::write_u32_be;
+#use std_core::result::Result;
+#use std_core::string::String;
+#use std_core::string::string_from_arrayvl;
+#use std_core::string::string_free;
+#use std_core::string::string_get_u8;
+#use std_core::primitive::array::ArrayVL;
+#use std_core::primitive::array::arrayvl_new;
+#use std_core::primitive::array::array_set;
+#use std_core::primitive::array::array_get;
+#use std_core::primitive::array::array_free;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_sub;
+#use std_core::primitive::i32::i32_gte;
+#use std_core::primitive::i32::i32_lt;
+#use std_core::primitive::i64::i64_eq;
+#use std_core::primitive::u8::u8_eq;
+#use std_core::primitive::bool::bool_and;
+#use std_core::io::IO;
+#entrypoint main;
+#fn error_code : (error : BinaryError) -> i32 {
+    #match error {
+        BinaryError::invalid_offset => 1i32,
+        BinaryError::insufficient_bytes => 2i32,
+        BinaryError::value_out_of_range => 3i32,
+    }
+}
+#fn read_code : (result : Result i64 BinaryError) -> (expected : i64) -> i32 {
+    #match result {
+        Result::ok _ _ value => #if i64_eq value expected { 0i32 } #else { 9i32 },
+        Result::err _ _ error => error_code error,
+    }
+}
+#fn new_bytes : (capacity : i32) ->
+    (offset : i32) ->
+    (b0 : u8) ->
+    (b1 : u8) ->
+    (b2 : u8) ->
+    (b3 : u8) ->
+    ArrayVL u8 {
+    #loop (dest : ArrayVL u8 = arrayvl_new u8 capacity) (i : i32 = 0i32) {
+        #if i32_eq i capacity {
+            #break dest;
+        };
+        #let relative = i32_sub i offset;
+        #let byte = #if i32_eq relative 0i32 { b0 } #else #if i32_eq relative 1i32 { b1 } #else #if
+            i32_eq relative 2i32 { b2 } #else #if i32_eq relative 3i32 { b3 } #else { 165u8 };
+        #continue (array_set dest i byte) (i32_add i 1i32);
+    }
+}
+#fn check_read_le : (capacity : i32) ->
+    (len : i32) ->
+    (offset : i32) ->
+    (b0 : u8) ->
+    (b1 : u8) ->
+    (b2 : u8) ->
+    (b3 : u8) ->
+    (expected : i64) ->
+    (code : i32) ->
+    bool {
+    #let source = string_from_arrayvl (new_bytes capacity offset b0 b1 b2 b3) len;
+    #let (source, result) = read_u32_le source offset;
+    #let (source, valid) = #loop
+        (source : String = source)
+        (i : i32 = 0i32)
+        (valid : bool = i32_eq (read_code result expected) code)
+    {
+        #if i32_eq i len {
+            #break (source, valid);
+        };
+        #let relative = i32_sub i offset;
+        #let expected = #if i32_eq relative 0i32 { b0 } #else #if i32_eq relative 1i32 { b1 } #else
+            #if i32_eq relative 2i32 { b2 } #else #if i32_eq relative 3i32 { b3 } #else { 165u8 };
+        #let (source, byte) = string_get_u8 source i;
+        #continue source (i32_add i 1i32) (bool_and valid (u8_eq byte expected));
+    };
+    string_free source;
+    valid
+}
+#fn check_write_le : (capacity : i32) ->
+    (offset : i32) ->
+    (value : i64) ->
+    (b0 : u8) ->
+    (b1 : u8) ->
+    (b2 : u8) ->
+    (b3 : u8) ->
+    (code : i32) ->
+    bool {
+    #let dest = new_bytes capacity -10i32 165u8 165u8 165u8 165u8;
+    #let (dest, result) = write_u32_le dest offset value;
+    #let actual = #match result {
+        Result::ok _ _ _ => 0i32,
+        Result::err _ _ error => error_code error,
+    };
+    #let (dest, valid) = #loop
+        (dest : ArrayVL u8 = dest)
+        (i : i32 = 0i32)
+        (valid : bool = i32_eq actual code)
+    {
+        #if i32_eq i capacity {
+            #break (dest, valid);
+        };
+        #let relative = i32_sub i offset;
+        #let expected = #if i32_eq code 0i32 {
+            #if i32_eq relative 0i32 { b0 } #else #if i32_eq relative 1i32 { b1 } #else #if i32_eq
+                relative
+                2i32 { b2 } #else #if i32_eq relative 3i32 { b3 } #else { 165u8 }
+        } #else { 165u8 };
+        #let (dest, byte) = array_get dest i;
+        #continue dest (i32_add i 1i32) (bool_and valid (u8_eq byte expected));
+    };
+    #if i32_eq code 0i32 {
+        #let (source, result) = read_u32_le (string_from_arrayvl dest capacity) offset;
+        string_free source;
+        bool_and valid (i32_eq (read_code result value) 0i32)
+    } #else {
+        array_free dest;
+        valid
+    }
+}
+#fn check_read_be : (capacity : i32) ->
+    (len : i32) ->
+    (offset : i32) ->
+    (b0 : u8) ->
+    (b1 : u8) ->
+    (b2 : u8) ->
+    (b3 : u8) ->
+    (expected : i64) ->
+    (code : i32) ->
+    bool {
+    #let source = string_from_arrayvl (new_bytes capacity offset b0 b1 b2 b3) len;
+    #let (source, result) = read_u32_be source offset;
+    #let (source, valid) = #loop
+        (source : String = source)
+        (i : i32 = 0i32)
+        (valid : bool = i32_eq (read_code result expected) code)
+    {
+        #if i32_eq i len {
+            #break (source, valid);
+        };
+        #let relative = i32_sub i offset;
+        #let expected = #if i32_eq relative 0i32 { b0 } #else #if i32_eq relative 1i32 { b1 } #else
+            #if i32_eq relative 2i32 { b2 } #else #if i32_eq relative 3i32 { b3 } #else { 165u8 };
+        #let (source, byte) = string_get_u8 source i;
+        #continue source (i32_add i 1i32) (bool_and valid (u8_eq byte expected));
+    };
+    string_free source;
+    valid
+}
+#fn check_write_be : (capacity : i32) ->
+    (offset : i32) ->
+    (value : i64) ->
+    (b0 : u8) ->
+    (b1 : u8) ->
+    (b2 : u8) ->
+    (b3 : u8) ->
+    (code : i32) ->
+    bool {
+    #let dest = new_bytes capacity -10i32 165u8 165u8 165u8 165u8;
+    #let (dest, result) = write_u32_be dest offset value;
+    #let actual = #match result {
+        Result::ok _ _ _ => 0i32,
+        Result::err _ _ error => error_code error,
+    };
+    #let (dest, valid) = #loop
+        (dest : ArrayVL u8 = dest)
+        (i : i32 = 0i32)
+        (valid : bool = i32_eq actual code)
+    {
+        #if i32_eq i capacity {
+            #break (dest, valid);
+        };
+        #let relative = i32_sub i offset;
+        #let expected = #if i32_eq code 0i32 {
+            #if i32_eq relative 0i32 { b0 } #else #if i32_eq relative 1i32 { b1 } #else #if i32_eq
+                relative
+                2i32 { b2 } #else #if i32_eq relative 3i32 { b3 } #else { 165u8 }
+        } #else { 165u8 };
+        #let (dest, byte) = array_get dest i;
+        #continue dest (i32_add i 1i32) (bool_and valid (u8_eq byte expected));
+    };
+    #if i32_eq code 0i32 {
+        #let (source, result) = read_u32_be (string_from_arrayvl dest capacity) offset;
+        string_free source;
+        bool_and valid (i32_eq (read_code result value) 0i32)
+    } #else {
+        array_free dest;
+        valid
+    }
+}
+#fn main : () #with IO {
+    #if check_read_le 4i32 4i32 0i32 0u8 0u8 0u8 0u8 0i64 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 1i32;
+        ()
+    };
+    #if check_write_le 4i32 0i32 0i64 0u8 0u8 0u8 0u8 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 2i32;
+        ()
+    };
+    #if check_read_le 7i32 7i32 1i32 0u8 0u8 0u8 0u8 0i64 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 3i32;
+        ()
+    };
+    #if check_write_le 7i32 1i32 0i64 0u8 0u8 0u8 0u8 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 4i32;
+        ()
+    };
+    #if check_read_le 9i32 9i32 3i32 0u8 0u8 0u8 0u8 0i64 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 5i32;
+        ()
+    };
+    #if check_write_le 9i32 3i32 0i64 0u8 0u8 0u8 0u8 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 6i32;
+        ()
+    };
+    #if check_read_le 4i32 4i32 0i32 1u8 0u8 0u8 0u8 1i64 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 7i32;
+        ()
+    };
+    #if check_write_le 4i32 0i32 1i64 1u8 0u8 0u8 0u8 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 8i32;
+        ()
+    };
+    #if check_read_le 7i32 7i32 1i32 1u8 0u8 0u8 0u8 1i64 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 9i32;
+        ()
+    };
+    #if check_write_le 7i32 1i32 1i64 1u8 0u8 0u8 0u8 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 10i32;
+        ()
+    };
+    #if check_read_le 9i32 9i32 3i32 1u8 0u8 0u8 0u8 1i64 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 11i32;
+        ()
+    };
+    #if check_write_le 9i32 3i32 1i64 1u8 0u8 0u8 0u8 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 12i32;
+        ()
+    };
+    #if check_read_le 4i32 4i32 0i32 255u8 0u8 0u8 0u8 255i64 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 13i32;
+        ()
+    };
+    #if check_write_le 4i32 0i32 255i64 255u8 0u8 0u8 0u8 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 14i32;
+        ()
+    };
+    #if check_read_le 7i32 7i32 1i32 255u8 0u8 0u8 0u8 255i64 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 15i32;
+        ()
+    };
+    #if check_write_le 7i32 1i32 255i64 255u8 0u8 0u8 0u8 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 16i32;
+        ()
+    };
+    #if check_read_le 9i32 9i32 3i32 255u8 0u8 0u8 0u8 255i64 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 17i32;
+        ()
+    };
+    #if check_write_le 9i32 3i32 255i64 255u8 0u8 0u8 0u8 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 18i32;
+        ()
+    };
+    #if check_read_le 4i32 4i32 0i32 0u8 1u8 0u8 0u8 256i64 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 19i32;
+        ()
+    };
+    #if check_write_le 4i32 0i32 256i64 0u8 1u8 0u8 0u8 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 20i32;
+        ()
+    };
+    #if check_read_le 7i32 7i32 1i32 0u8 1u8 0u8 0u8 256i64 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 21i32;
+        ()
+    };
+    #if check_write_le 7i32 1i32 256i64 0u8 1u8 0u8 0u8 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 22i32;
+        ()
+    };
+    #if check_read_le 9i32 9i32 3i32 0u8 1u8 0u8 0u8 256i64 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 23i32;
+        ()
+    };
+    #if check_write_le 9i32 3i32 256i64 0u8 1u8 0u8 0u8 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 24i32;
+        ()
+    };
+    #if check_read_le 4i32 4i32 0i32 0u8 0u8 0u8 128u8 2147483648i64 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 25i32;
+        ()
+    };
+    #if check_write_le 4i32 0i32 2147483648i64 0u8 0u8 0u8 128u8 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 26i32;
+        ()
+    };
+    #if check_read_le 7i32 7i32 1i32 0u8 0u8 0u8 128u8 2147483648i64 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 27i32;
+        ()
+    };
+    #if check_write_le 7i32 1i32 2147483648i64 0u8 0u8 0u8 128u8 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 28i32;
+        ()
+    };
+    #if check_read_le 9i32 9i32 3i32 0u8 0u8 0u8 128u8 2147483648i64 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 29i32;
+        ()
+    };
+    #if check_write_le 9i32 3i32 2147483648i64 0u8 0u8 0u8 128u8 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 30i32;
+        ()
+    };
+    #if check_read_le 4i32 4i32 0i32 255u8 255u8 255u8 255u8 4294967295i64 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 31i32;
+        ()
+    };
+    #if check_write_le 4i32 0i32 4294967295i64 255u8 255u8 255u8 255u8 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 32i32;
+        ()
+    };
+    #if check_read_le 7i32 7i32 1i32 255u8 255u8 255u8 255u8 4294967295i64 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 33i32;
+        ()
+    };
+    #if check_write_le 7i32 1i32 4294967295i64 255u8 255u8 255u8 255u8 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 34i32;
+        ()
+    };
+    #if check_read_le 9i32 9i32 3i32 255u8 255u8 255u8 255u8 4294967295i64 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 35i32;
+        ()
+    };
+    #if check_write_le 9i32 3i32 4294967295i64 255u8 255u8 255u8 255u8 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 36i32;
+        ()
+    };
+    #if check_read_le 4i32 4i32 0i32 120u8 86u8 52u8 18u8 305419896i64 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 37i32;
+        ()
+    };
+    #if check_write_le 4i32 0i32 305419896i64 120u8 86u8 52u8 18u8 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 38i32;
+        ()
+    };
+    #if check_read_le 7i32 7i32 1i32 120u8 86u8 52u8 18u8 305419896i64 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 39i32;
+        ()
+    };
+    #if check_write_le 7i32 1i32 305419896i64 120u8 86u8 52u8 18u8 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 40i32;
+        ()
+    };
+    #if check_read_le 9i32 9i32 3i32 120u8 86u8 52u8 18u8 305419896i64 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 41i32;
+        ()
+    };
+    #if check_write_le 9i32 3i32 305419896i64 120u8 86u8 52u8 18u8 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 42i32;
+        ()
+    };
+    #if check_read_le 8i32 4i32 -1i32 0u8 1u8 128u8 255u8 0i64 1i32 { () } #else {
+        #let _ : () <- IO::sys_exit 43i32;
+        ()
+    };
+    #if check_read_le 8i32 4i32 5i32 0u8 1u8 128u8 255u8 0i64 1i32 { () } #else {
+        #let _ : () <- IO::sys_exit 44i32;
+        ()
+    };
+    #if check_read_le 8i32 4i32 2147483647i32 0u8 1u8 128u8 255u8 0i64 1i32 { () } #else {
+        #let _ : () <- IO::sys_exit 45i32;
+        ()
+    };
+    #if check_read_le 8i32 4i32 -2147483648i32 0u8 1u8 128u8 255u8 0i64 1i32 { () } #else {
+        #let _ : () <- IO::sys_exit 46i32;
+        ()
+    };
+    #if check_read_le 8i32 4i32 4i32 0u8 1u8 128u8 255u8 0i64 2i32 { () } #else {
+        #let _ : () <- IO::sys_exit 47i32;
+        ()
+    };
+    #if check_read_le 8i32 4i32 3i32 0u8 1u8 128u8 255u8 0i64 2i32 { () } #else {
+        #let _ : () <- IO::sys_exit 48i32;
+        ()
+    };
+    #if check_read_le 8i32 4i32 2i32 0u8 1u8 128u8 255u8 0i64 2i32 { () } #else {
+        #let _ : () <- IO::sys_exit 49i32;
+        ()
+    };
+    #if check_read_le 8i32 4i32 1i32 0u8 1u8 128u8 255u8 0i64 2i32 { () } #else {
+        #let _ : () <- IO::sys_exit 50i32;
+        ()
+    };
+    #if check_read_le 8i32 0i32 0i32 0u8 1u8 128u8 255u8 0i64 2i32 { () } #else {
+        #let _ : () <- IO::sys_exit 51i32;
+        ()
+    };
+    #if check_write_le 4i32 -1i32 0i64 0u8 0u8 0u8 0u8 1i32 { () } #else {
+        #let _ : () <- IO::sys_exit 52i32;
+        ()
+    };
+    #if check_write_le 4i32 -1i32 -1i64 0u8 0u8 0u8 0u8 1i32 { () } #else {
+        #let _ : () <- IO::sys_exit 53i32;
+        ()
+    };
+    #if check_write_le 4i32 -1i32 4294967296i64 0u8 0u8 0u8 0u8 1i32 { () } #else {
+        #let _ : () <- IO::sys_exit 54i32;
+        ()
+    };
+    #if check_write_le 4i32 5i32 0i64 0u8 0u8 0u8 0u8 1i32 { () } #else {
+        #let _ : () <- IO::sys_exit 55i32;
+        ()
+    };
+    #if check_write_le 4i32 5i32 -1i64 0u8 0u8 0u8 0u8 1i32 { () } #else {
+        #let _ : () <- IO::sys_exit 56i32;
+        ()
+    };
+    #if check_write_le 4i32 5i32 4294967296i64 0u8 0u8 0u8 0u8 1i32 { () } #else {
+        #let _ : () <- IO::sys_exit 57i32;
+        ()
+    };
+    #if check_write_le 4i32 2147483647i32 0i64 0u8 0u8 0u8 0u8 1i32 { () } #else {
+        #let _ : () <- IO::sys_exit 58i32;
+        ()
+    };
+    #if check_write_le 4i32 2147483647i32 -1i64 0u8 0u8 0u8 0u8 1i32 { () } #else {
+        #let _ : () <- IO::sys_exit 59i32;
+        ()
+    };
+    #if check_write_le 4i32 2147483647i32 4294967296i64 0u8 0u8 0u8 0u8 1i32 { () } #else {
+        #let _ : () <- IO::sys_exit 60i32;
+        ()
+    };
+    #if check_write_le 4i32 -2147483648i32 0i64 0u8 0u8 0u8 0u8 1i32 { () } #else {
+        #let _ : () <- IO::sys_exit 61i32;
+        ()
+    };
+    #if check_write_le 4i32 -2147483648i32 -1i64 0u8 0u8 0u8 0u8 1i32 { () } #else {
+        #let _ : () <- IO::sys_exit 62i32;
+        ()
+    };
+    #if check_write_le 4i32 -2147483648i32 4294967296i64 0u8 0u8 0u8 0u8 1i32 { () } #else {
+        #let _ : () <- IO::sys_exit 63i32;
+        ()
+    };
+    #if check_write_le 4i32 4i32 0i64 0u8 0u8 0u8 0u8 2i32 { () } #else {
+        #let _ : () <- IO::sys_exit 64i32;
+        ()
+    };
+    #if check_write_le 4i32 4i32 -1i64 0u8 0u8 0u8 0u8 2i32 { () } #else {
+        #let _ : () <- IO::sys_exit 65i32;
+        ()
+    };
+    #if check_write_le 4i32 4i32 4294967296i64 0u8 0u8 0u8 0u8 2i32 { () } #else {
+        #let _ : () <- IO::sys_exit 66i32;
+        ()
+    };
+    #if check_write_le 4i32 3i32 0i64 0u8 0u8 0u8 0u8 2i32 { () } #else {
+        #let _ : () <- IO::sys_exit 67i32;
+        ()
+    };
+    #if check_write_le 4i32 3i32 -1i64 0u8 0u8 0u8 0u8 2i32 { () } #else {
+        #let _ : () <- IO::sys_exit 68i32;
+        ()
+    };
+    #if check_write_le 4i32 3i32 4294967296i64 0u8 0u8 0u8 0u8 2i32 { () } #else {
+        #let _ : () <- IO::sys_exit 69i32;
+        ()
+    };
+    #if check_write_le 4i32 2i32 0i64 0u8 0u8 0u8 0u8 2i32 { () } #else {
+        #let _ : () <- IO::sys_exit 70i32;
+        ()
+    };
+    #if check_write_le 4i32 2i32 -1i64 0u8 0u8 0u8 0u8 2i32 { () } #else {
+        #let _ : () <- IO::sys_exit 71i32;
+        ()
+    };
+    #if check_write_le 4i32 2i32 4294967296i64 0u8 0u8 0u8 0u8 2i32 { () } #else {
+        #let _ : () <- IO::sys_exit 72i32;
+        ()
+    };
+    #if check_write_le 4i32 1i32 0i64 0u8 0u8 0u8 0u8 2i32 { () } #else {
+        #let _ : () <- IO::sys_exit 73i32;
+        ()
+    };
+    #if check_write_le 4i32 1i32 -1i64 0u8 0u8 0u8 0u8 2i32 { () } #else {
+        #let _ : () <- IO::sys_exit 74i32;
+        ()
+    };
+    #if check_write_le 4i32 1i32 4294967296i64 0u8 0u8 0u8 0u8 2i32 { () } #else {
+        #let _ : () <- IO::sys_exit 75i32;
+        ()
+    };
+    #if check_write_le 0i32 0i32 0i64 0u8 0u8 0u8 0u8 2i32 { () } #else {
+        #let _ : () <- IO::sys_exit 76i32;
+        ()
+    };
+    #if check_write_le 0i32 0i32 -1i64 0u8 0u8 0u8 0u8 2i32 { () } #else {
+        #let _ : () <- IO::sys_exit 77i32;
+        ()
+    };
+    #if check_write_le 0i32 0i32 4294967296i64 0u8 0u8 0u8 0u8 2i32 { () } #else {
+        #let _ : () <- IO::sys_exit 78i32;
+        ()
+    };
+    #if check_write_le 7i32 1i32 -1i64 0u8 0u8 0u8 0u8 3i32 { () } #else {
+        #let _ : () <- IO::sys_exit 79i32;
+        ()
+    };
+    #if check_write_le 7i32 1i32 4294967296i64 0u8 0u8 0u8 0u8 3i32 { () } #else {
+        #let _ : () <- IO::sys_exit 80i32;
+        ()
+    };
+    #if check_write_le 7i32 1i32 -9223372036854775808i64 0u8 0u8 0u8 0u8 3i32 { () } #else {
+        #let _ : () <- IO::sys_exit 81i32;
+        ()
+    };
+    #if check_write_le 7i32 1i32 9223372036854775807i64 0u8 0u8 0u8 0u8 3i32 { () } #else {
+        #let _ : () <- IO::sys_exit 82i32;
+        ()
+    };
+    #if check_read_be 4i32 4i32 0i32 0u8 0u8 0u8 0u8 0i64 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 83i32;
+        ()
+    };
+    #if check_write_be 4i32 0i32 0i64 0u8 0u8 0u8 0u8 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 84i32;
+        ()
+    };
+    #if check_read_be 7i32 7i32 1i32 0u8 0u8 0u8 0u8 0i64 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 85i32;
+        ()
+    };
+    #if check_write_be 7i32 1i32 0i64 0u8 0u8 0u8 0u8 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 86i32;
+        ()
+    };
+    #if check_read_be 9i32 9i32 3i32 0u8 0u8 0u8 0u8 0i64 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 87i32;
+        ()
+    };
+    #if check_write_be 9i32 3i32 0i64 0u8 0u8 0u8 0u8 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 88i32;
+        ()
+    };
+    #if check_read_be 4i32 4i32 0i32 0u8 0u8 0u8 1u8 1i64 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 89i32;
+        ()
+    };
+    #if check_write_be 4i32 0i32 1i64 0u8 0u8 0u8 1u8 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 90i32;
+        ()
+    };
+    #if check_read_be 7i32 7i32 1i32 0u8 0u8 0u8 1u8 1i64 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 91i32;
+        ()
+    };
+    #if check_write_be 7i32 1i32 1i64 0u8 0u8 0u8 1u8 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 92i32;
+        ()
+    };
+    #if check_read_be 9i32 9i32 3i32 0u8 0u8 0u8 1u8 1i64 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 93i32;
+        ()
+    };
+    #if check_write_be 9i32 3i32 1i64 0u8 0u8 0u8 1u8 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 94i32;
+        ()
+    };
+    #if check_read_be 4i32 4i32 0i32 0u8 0u8 0u8 255u8 255i64 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 95i32;
+        ()
+    };
+    #if check_write_be 4i32 0i32 255i64 0u8 0u8 0u8 255u8 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 96i32;
+        ()
+    };
+    #if check_read_be 7i32 7i32 1i32 0u8 0u8 0u8 255u8 255i64 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 97i32;
+        ()
+    };
+    #if check_write_be 7i32 1i32 255i64 0u8 0u8 0u8 255u8 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 98i32;
+        ()
+    };
+    #if check_read_be 9i32 9i32 3i32 0u8 0u8 0u8 255u8 255i64 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 99i32;
+        ()
+    };
+    #if check_write_be 9i32 3i32 255i64 0u8 0u8 0u8 255u8 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 100i32;
+        ()
+    };
+    #if check_read_be 4i32 4i32 0i32 0u8 0u8 1u8 0u8 256i64 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 101i32;
+        ()
+    };
+    #if check_write_be 4i32 0i32 256i64 0u8 0u8 1u8 0u8 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 102i32;
+        ()
+    };
+    #if check_read_be 7i32 7i32 1i32 0u8 0u8 1u8 0u8 256i64 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 103i32;
+        ()
+    };
+    #if check_write_be 7i32 1i32 256i64 0u8 0u8 1u8 0u8 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 104i32;
+        ()
+    };
+    #if check_read_be 9i32 9i32 3i32 0u8 0u8 1u8 0u8 256i64 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 105i32;
+        ()
+    };
+    #if check_write_be 9i32 3i32 256i64 0u8 0u8 1u8 0u8 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 106i32;
+        ()
+    };
+    #if check_read_be 4i32 4i32 0i32 128u8 0u8 0u8 0u8 2147483648i64 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 107i32;
+        ()
+    };
+    #if check_write_be 4i32 0i32 2147483648i64 128u8 0u8 0u8 0u8 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 108i32;
+        ()
+    };
+    #if check_read_be 7i32 7i32 1i32 128u8 0u8 0u8 0u8 2147483648i64 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 109i32;
+        ()
+    };
+    #if check_write_be 7i32 1i32 2147483648i64 128u8 0u8 0u8 0u8 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 110i32;
+        ()
+    };
+    #if check_read_be 9i32 9i32 3i32 128u8 0u8 0u8 0u8 2147483648i64 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 111i32;
+        ()
+    };
+    #if check_write_be 9i32 3i32 2147483648i64 128u8 0u8 0u8 0u8 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 112i32;
+        ()
+    };
+    #if check_read_be 4i32 4i32 0i32 255u8 255u8 255u8 255u8 4294967295i64 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 113i32;
+        ()
+    };
+    #if check_write_be 4i32 0i32 4294967295i64 255u8 255u8 255u8 255u8 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 114i32;
+        ()
+    };
+    #if check_read_be 7i32 7i32 1i32 255u8 255u8 255u8 255u8 4294967295i64 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 115i32;
+        ()
+    };
+    #if check_write_be 7i32 1i32 4294967295i64 255u8 255u8 255u8 255u8 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 116i32;
+        ()
+    };
+    #if check_read_be 9i32 9i32 3i32 255u8 255u8 255u8 255u8 4294967295i64 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 117i32;
+        ()
+    };
+    #if check_write_be 9i32 3i32 4294967295i64 255u8 255u8 255u8 255u8 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 118i32;
+        ()
+    };
+    #if check_read_be 4i32 4i32 0i32 18u8 52u8 86u8 120u8 305419896i64 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 119i32;
+        ()
+    };
+    #if check_write_be 4i32 0i32 305419896i64 18u8 52u8 86u8 120u8 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 120i32;
+        ()
+    };
+    #if check_read_be 7i32 7i32 1i32 18u8 52u8 86u8 120u8 305419896i64 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 121i32;
+        ()
+    };
+    #if check_write_be 7i32 1i32 305419896i64 18u8 52u8 86u8 120u8 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 122i32;
+        ()
+    };
+    #if check_read_be 9i32 9i32 3i32 18u8 52u8 86u8 120u8 305419896i64 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 123i32;
+        ()
+    };
+    #if check_write_be 9i32 3i32 305419896i64 18u8 52u8 86u8 120u8 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 124i32;
+        ()
+    };
+    #if check_read_be 8i32 4i32 -1i32 0u8 1u8 128u8 255u8 0i64 1i32 { () } #else {
+        #let _ : () <- IO::sys_exit 125i32;
+        ()
+    };
+    #if check_read_be 8i32 4i32 5i32 0u8 1u8 128u8 255u8 0i64 1i32 { () } #else {
+        #let _ : () <- IO::sys_exit 126i32;
+        ()
+    };
+    #if check_read_be 8i32 4i32 2147483647i32 0u8 1u8 128u8 255u8 0i64 1i32 { () } #else {
+        #let _ : () <- IO::sys_exit 127i32;
+        ()
+    };
+    #if check_read_be 8i32 4i32 -2147483648i32 0u8 1u8 128u8 255u8 0i64 1i32 { () } #else {
+        #let _ : () <- IO::sys_exit 128i32;
+        ()
+    };
+    #if check_read_be 8i32 4i32 4i32 0u8 1u8 128u8 255u8 0i64 2i32 { () } #else {
+        #let _ : () <- IO::sys_exit 129i32;
+        ()
+    };
+    #if check_read_be 8i32 4i32 3i32 0u8 1u8 128u8 255u8 0i64 2i32 { () } #else {
+        #let _ : () <- IO::sys_exit 130i32;
+        ()
+    };
+    #if check_read_be 8i32 4i32 2i32 0u8 1u8 128u8 255u8 0i64 2i32 { () } #else {
+        #let _ : () <- IO::sys_exit 131i32;
+        ()
+    };
+    #if check_read_be 8i32 4i32 1i32 0u8 1u8 128u8 255u8 0i64 2i32 { () } #else {
+        #let _ : () <- IO::sys_exit 132i32;
+        ()
+    };
+    #if check_read_be 8i32 0i32 0i32 0u8 1u8 128u8 255u8 0i64 2i32 { () } #else {
+        #let _ : () <- IO::sys_exit 133i32;
+        ()
+    };
+    #if check_write_be 4i32 -1i32 0i64 0u8 0u8 0u8 0u8 1i32 { () } #else {
+        #let _ : () <- IO::sys_exit 134i32;
+        ()
+    };
+    #if check_write_be 4i32 -1i32 -1i64 0u8 0u8 0u8 0u8 1i32 { () } #else {
+        #let _ : () <- IO::sys_exit 135i32;
+        ()
+    };
+    #if check_write_be 4i32 -1i32 4294967296i64 0u8 0u8 0u8 0u8 1i32 { () } #else {
+        #let _ : () <- IO::sys_exit 136i32;
+        ()
+    };
+    #if check_write_be 4i32 5i32 0i64 0u8 0u8 0u8 0u8 1i32 { () } #else {
+        #let _ : () <- IO::sys_exit 137i32;
+        ()
+    };
+    #if check_write_be 4i32 5i32 -1i64 0u8 0u8 0u8 0u8 1i32 { () } #else {
+        #let _ : () <- IO::sys_exit 138i32;
+        ()
+    };
+    #if check_write_be 4i32 5i32 4294967296i64 0u8 0u8 0u8 0u8 1i32 { () } #else {
+        #let _ : () <- IO::sys_exit 139i32;
+        ()
+    };
+    #if check_write_be 4i32 2147483647i32 0i64 0u8 0u8 0u8 0u8 1i32 { () } #else {
+        #let _ : () <- IO::sys_exit 140i32;
+        ()
+    };
+    #if check_write_be 4i32 2147483647i32 -1i64 0u8 0u8 0u8 0u8 1i32 { () } #else {
+        #let _ : () <- IO::sys_exit 141i32;
+        ()
+    };
+    #if check_write_be 4i32 2147483647i32 4294967296i64 0u8 0u8 0u8 0u8 1i32 { () } #else {
+        #let _ : () <- IO::sys_exit 142i32;
+        ()
+    };
+    #if check_write_be 4i32 -2147483648i32 0i64 0u8 0u8 0u8 0u8 1i32 { () } #else {
+        #let _ : () <- IO::sys_exit 143i32;
+        ()
+    };
+    #if check_write_be 4i32 -2147483648i32 -1i64 0u8 0u8 0u8 0u8 1i32 { () } #else {
+        #let _ : () <- IO::sys_exit 144i32;
+        ()
+    };
+    #if check_write_be 4i32 -2147483648i32 4294967296i64 0u8 0u8 0u8 0u8 1i32 { () } #else {
+        #let _ : () <- IO::sys_exit 145i32;
+        ()
+    };
+    #if check_write_be 4i32 4i32 0i64 0u8 0u8 0u8 0u8 2i32 { () } #else {
+        #let _ : () <- IO::sys_exit 146i32;
+        ()
+    };
+    #if check_write_be 4i32 4i32 -1i64 0u8 0u8 0u8 0u8 2i32 { () } #else {
+        #let _ : () <- IO::sys_exit 147i32;
+        ()
+    };
+    #if check_write_be 4i32 4i32 4294967296i64 0u8 0u8 0u8 0u8 2i32 { () } #else {
+        #let _ : () <- IO::sys_exit 148i32;
+        ()
+    };
+    #if check_write_be 4i32 3i32 0i64 0u8 0u8 0u8 0u8 2i32 { () } #else {
+        #let _ : () <- IO::sys_exit 149i32;
+        ()
+    };
+    #if check_write_be 4i32 3i32 -1i64 0u8 0u8 0u8 0u8 2i32 { () } #else {
+        #let _ : () <- IO::sys_exit 150i32;
+        ()
+    };
+    #if check_write_be 4i32 3i32 4294967296i64 0u8 0u8 0u8 0u8 2i32 { () } #else {
+        #let _ : () <- IO::sys_exit 151i32;
+        ()
+    };
+    #if check_write_be 4i32 2i32 0i64 0u8 0u8 0u8 0u8 2i32 { () } #else {
+        #let _ : () <- IO::sys_exit 152i32;
+        ()
+    };
+    #if check_write_be 4i32 2i32 -1i64 0u8 0u8 0u8 0u8 2i32 { () } #else {
+        #let _ : () <- IO::sys_exit 153i32;
+        ()
+    };
+    #if check_write_be 4i32 2i32 4294967296i64 0u8 0u8 0u8 0u8 2i32 { () } #else {
+        #let _ : () <- IO::sys_exit 154i32;
+        ()
+    };
+    #if check_write_be 4i32 1i32 0i64 0u8 0u8 0u8 0u8 2i32 { () } #else {
+        #let _ : () <- IO::sys_exit 155i32;
+        ()
+    };
+    #if check_write_be 4i32 1i32 -1i64 0u8 0u8 0u8 0u8 2i32 { () } #else {
+        #let _ : () <- IO::sys_exit 156i32;
+        ()
+    };
+    #if check_write_be 4i32 1i32 4294967296i64 0u8 0u8 0u8 0u8 2i32 { () } #else {
+        #let _ : () <- IO::sys_exit 157i32;
+        ()
+    };
+    #if check_write_be 0i32 0i32 0i64 0u8 0u8 0u8 0u8 2i32 { () } #else {
+        #let _ : () <- IO::sys_exit 158i32;
+        ()
+    };
+    #if check_write_be 0i32 0i32 -1i64 0u8 0u8 0u8 0u8 2i32 { () } #else {
+        #let _ : () <- IO::sys_exit 159i32;
+        ()
+    };
+    #if check_write_be 0i32 0i32 4294967296i64 0u8 0u8 0u8 0u8 2i32 { () } #else {
+        #let _ : () <- IO::sys_exit 160i32;
+        ()
+    };
+    #if check_write_be 7i32 1i32 -1i64 0u8 0u8 0u8 0u8 3i32 { () } #else {
+        #let _ : () <- IO::sys_exit 161i32;
+        ()
+    };
+    #if check_write_be 7i32 1i32 4294967296i64 0u8 0u8 0u8 0u8 3i32 { () } #else {
+        #let _ : () <- IO::sys_exit 162i32;
+        ()
+    };
+    #if check_write_be 7i32 1i32 -9223372036854775808i64 0u8 0u8 0u8 0u8 3i32 { () } #else {
+        #let _ : () <- IO::sys_exit 163i32;
+        ()
+    };
+    #if check_write_be 7i32 1i32 9223372036854775807i64 0u8 0u8 0u8 0u8 3i32 { () } #else {
+        #let _ : () <- IO::sys_exit 164i32;
+        ()
+    };
+    #let _ : () <- IO::sys_exit 0i32;
+    ()
+}

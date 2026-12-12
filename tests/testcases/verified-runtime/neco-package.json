@@ -1,0 +1,4 @@
+{
+  "name": "verified-runtime",
+  "felis-bin-entrypoints": ["src/main.fe"]
+}

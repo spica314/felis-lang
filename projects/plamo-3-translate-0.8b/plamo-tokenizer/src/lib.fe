@@ -1,0 +1,753 @@
+#use std_unicode::category::is_white_space;
+#use std_core::utf8::utf8_replace;
+// Reused from the GPT-2 tokenizer: model-independent byte/UTF-8 helper.
+#use std_core::io::IO;
+#use std_core::io::FileDescriptor;
+#use std_core::result::Result;
+#use std_core::primitive::array::ArrayVL;
+#use std_core::primitive::array::arrayvl_new;
+#use std_core::primitive::array::array_len;
+#use std_core::primitive::array::array_get;
+#use std_core::primitive::array::array_set;
+#use std_core::primitive::array::array_free;
+#use std_core::primitive::i32::i32;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_sub;
+#use std_core::primitive::i32::i32_mul;
+#use std_core::primitive::i32::i32_div;
+#use std_core::primitive::i32::i32_mod;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_lt;
+#use std_core::primitive::i32::i32_lte;
+#use std_core::primitive::i32::i32_gt;
+#use std_core::primitive::i32::i32_gte;
+#use std_core::primitive::i32::i32_from_u8;
+#use std_core::primitive::u8::u8;
+#use std_core::primitive::u8::u8_from_i32;
+#use std_core::primitive::bool::bool_not;
+#use std_core::primitive::bool::bool_and;
+#use std_core::primitive::bool::bool_or;
+#use std_core::string::String;
+#use std_core::string::string_len;
+#use std_core::string::string_get_u8;
+#use std_core::string::string_free;
+#use std_core::string::string_from_static;
+#use std_core::path::pathbuf_new;
+#use std_core::path::pathbuf_push;
+#use std_core::path::pathbuf_free;
+
+#use std_core::primitive::i64::i64;
+#use std_core::primitive::i64::i64_add;
+#use std_core::primitive::i64::i64_sub;
+#use std_core::primitive::i64::i64_lt;
+#use std_core::primitive::i64::i64_lte;
+#use std_core::primitive::i64::i64_from_i32;
+#pub #mod io;
+#use std_core::utf8::utf8_next;
+// An owned immutable compiled vocabulary. Arrays are consumed and returned by APIs.
+#pub #type Tokenizer : Type[0] {
+    #pub tokenizer : ArrayVL i32 ->
+        ArrayVL i32 ->
+        ArrayVL i32 ->
+        ArrayVL i32 ->
+        ArrayVL u8 ->
+        Tokenizer,
+}
+#pub #fn tokenizer_free : (t : Tokenizer) -> () {
+    #match t {
+        Tokenizer::tokenizer nodes edges offsets bytes raw =>
+            {
+                array_free nodes;
+                array_free edges;
+                array_free offsets;
+                array_free bytes;
+                array_free raw;
+                ()
+            },
+    }
+}
+#fn ensure : (ok : bool) -> () #with IO {
+    #if bool_not ok {
+        #let _ <- IO::panic "invalid compiled Plamo tokenizer\n";
+    };
+    ()
+}
+#fn read_i32 : (data : ArrayVL u8) -> (p : i32) -> (ArrayVL u8, i32) {
+    #let (data, a) = array_get data p;
+    #let (data, b) = array_get data (i32_add p 1i32);
+    #let (data, c) = array_get data (i32_add p 2i32);
+    #let (data, d) = array_get data (i32_add p 3i32);
+    #let d = i32_from_u8 d;
+    #let d = #if i32_gte d 128i32 { i32_sub d 256i32 } #else { d };
+    (
+        data,
+        i32_add
+            (i32_add (i32_from_u8 a) (i32_mul (i32_from_u8 b) 256i32))
+            (i32_add (i32_mul (i32_from_u8 c) 65536i32) (i32_mul d 16777216i32))
+    )
+}
+#fn ints : (data : ArrayVL u8) -> (p : i32) -> (n : i32) -> (ArrayVL u8, ArrayVL i32) {
+    #loop (data : ArrayVL u8 = data) (out : ArrayVL i32 = arrayvl_new i32 n) (i : i32 = 0i32) {
+        #if i32_eq i n {
+            #break (data, out);
+        };
+        #let (data, v) = read_i32 data (i32_add p (i32_mul i 4i32));
+        #continue data (array_set out i v) (i32_add i 1i32);
+    }
+}
+// PLT2, version 1; bounded CSR Unicode trie, explicit little-endian integers.
+#pub #fn tokenizer_load : (path : String) -> Tokenizer #with IO {
+    #let (data, size) <- plamo-tokenizer::io::read_bytes path 33554432i32;
+    #let _ <- ensure (i32_gte size 24i32);
+    #let (data, magic) = read_i32 data 0i32;
+    #let (data, version) = read_i32 data 4i32;
+    #let (data, v) = read_i32 data 8i32;
+    #let (data, n) = read_i32 data 12i32;
+    #let (data, e) = read_i32 data 16i32;
+    #let (data, r) = read_i32 data 20i32;
+    #let _ <- ensure (bool_and (i32_eq magic 844385360i32) (i32_eq version 1i32));
+    #let _ <- ensure
+        (
+            bool_and
+                (bool_and (i32_gte v 256i32) (i32_lte v 107520i32))
+                (bool_and (i32_gt n 0i32) (i32_lte n 1000000i32))
+        );
+    #let _ <- ensure
+        (bool_and (i32_eq e (i32_sub n 1i32)) (bool_and (i32_gte r 0i32) (i32_lte r 8388608i32)));
+    #let nc = i32_mul n 4i32;
+    #let ec = i32_mul e 2i32;
+    #let total = i32_add (i32_add nc ec) (i32_add v 257i32);
+    #let _ <- ensure (i32_eq size (i32_add 24i32 (i32_add (i32_mul total 4i32) r)));
+    #let (data, nodes) = ints data 24i32 nc;
+    #let p = i32_add 24i32 (i32_mul nc 4i32);
+    #let (data, edges) = ints data p ec;
+    #let p = i32_add p (i32_mul ec 4i32);
+    #let (data, offsets) = ints data p (i32_add v 1i32);
+    #let p = i32_add p (i32_mul (i32_add v 1i32) 4i32);
+    #let (data, bytes) = ints data p 256i32;
+    #let p = i32_add p 1024i32;
+    #let (data, raw) = #loop
+        (data : ArrayVL u8 = data)
+        (raw : ArrayVL u8 = arrayvl_new u8 r)
+        (i : i32 = 0i32)
+    {
+        #if i32_eq i r {
+            #break (data, raw);
+        };
+        #let (data, b) = array_get data (i32_add p i);
+        #continue data (array_set raw i b) (i32_add i 1i32);
+    };
+    array_free data;
+    #let nodes <- #loop (nodes : ArrayVL i32 = nodes) (i : i32 = 0i32) (cursor : i32 = 0i32) {
+        #if i32_eq i n {
+            #let _ <- ensure (i32_eq cursor e);
+            #break nodes;
+        };
+        #let p = i32_mul i 4i32;
+        #let (nodes, start) = array_get nodes p;
+        #let (nodes, count) = array_get nodes (i32_add p 1i32);
+        #let (nodes, id) = array_get nodes (i32_add p 2i32);
+        #let (nodes, score) = array_get nodes (i32_add p 3i32);
+        #let _ <- ensure
+            (
+                bool_and
+                    (i32_eq start cursor)
+                    (bool_and (i32_gte count 0i32) (i32_lte count (i32_sub e cursor)))
+            );
+        #let _ <- ensure
+            (
+                bool_and
+                    (bool_and (i32_gte id -1i32) (i32_lt id v))
+                    (bool_and (i32_gte score -20000000i32) (i32_lte score 20000000i32))
+            );
+        #let _ <- ensure (bool_or (i32_gt i 0i32) (i32_eq id -1i32));
+        #continue nodes (i32_add i 1i32) (i32_add cursor count);
+    };
+    #let (nodes, edges) <- #loop
+        (nodes : ArrayVL i32 = nodes)
+        (edges : ArrayVL i32 = edges)
+        (i : i32 = 0i32)
+    {
+        #if i32_eq i n {
+            #break (nodes, edges);
+        };
+        #let (nodes, start) = array_get nodes (i32_mul i 4i32);
+        #let (nodes, count) = array_get nodes (i32_add (i32_mul i 4i32) 1i32);
+        #let edges <- #loop (edges : ArrayVL i32 = edges) (j : i32 = 0i32) (last : i32 = -1i32) {
+            #if i32_eq j count {
+                #break edges;
+            };
+            #let p = i32_mul (i32_add start j) 2i32;
+            #let (edges, cp) = array_get edges p;
+            #let (edges, child) = array_get edges (i32_add p 1i32);
+            #let _ <- ensure
+                (
+                    bool_and
+                        (i32_gt cp last)
+                        (
+                            bool_and
+                                (i32_lte cp 1114111i32)
+                                (bool_not (bool_and (i32_gte cp 55296i32) (i32_lte cp 57343i32)))
+                        )
+                );
+            #let _ <- ensure (bool_and (i32_gt child i) (i32_lt child n));
+            #continue edges (i32_add j 1i32) cp;
+        };
+        #continue nodes edges (i32_add i 1i32);
+    };
+    #let offsets <- #loop (offsets : ArrayVL i32 = offsets) (i : i32 = 0i32) (last : i32 = 0i32) {
+        #if i32_gt i v {
+            #let _ <- ensure (i32_eq last r);
+            #break offsets;
+        };
+        #let (offsets, x) = array_get offsets i;
+        #let _ <- ensure
+            (bool_and (i32_lte x r) (#if i32_eq i 0i32 { i32_eq x 0i32 } #else { i32_gt x last }));
+        #continue offsets (i32_add i 1i32) x;
+    };
+    #let (bytes, offsets, raw) <- #loop
+        (bytes : ArrayVL i32 = bytes)
+        (offsets : ArrayVL i32 = offsets)
+        (raw : ArrayVL u8 = raw)
+        (i : i32 = 0i32)
+    {
+        #if i32_eq i 256i32 {
+            #break (bytes, offsets, raw);
+        };
+        #let (bytes, id) = array_get bytes i;
+        #let _ <- ensure (bool_and (i32_gte id 0i32) (i32_lt id v));
+        #let (offsets, a) = array_get offsets id;
+        #let (offsets, b) = array_get offsets (i32_add id 1i32);
+        #let _ <- ensure (i32_eq b (i32_add a 1i32));
+        #let (raw, x) = array_get raw a;
+        #let _ <- ensure (i32_eq (i32_from_u8 x) i);
+        #continue bytes offsets raw (i32_add i 1i32);
+    };
+    Tokenizer::tokenizer nodes edges offsets bytes raw
+}
+#fn child : (nodes : ArrayVL i32) ->
+    (edges : ArrayVL i32) ->
+    (node : i32) ->
+    (cp : i32) ->
+    (ArrayVL i32, ArrayVL i32, i32) {
+    #let (nodes, start) = array_get nodes (i32_mul node 4i32);
+    #let (nodes, count) = array_get nodes (i32_add (i32_mul node 4i32) 1i32);
+    #loop
+        (nodes : ArrayVL i32 = nodes)
+        (edges : ArrayVL i32 = edges)
+        (lo : i32 = start)
+        (hi : i32 = i32_add start count)
+    {
+        #if i32_gte lo hi {
+            #break (nodes, edges, -1i32);
+        };
+        #let mid = i32_div (i32_add lo hi) 2i32;
+        #let (edges, label) = array_get edges (i32_mul mid 2i32);
+        #if i32_lt cp label {
+            #continue nodes edges lo mid;
+        };
+        #if i32_gt cp label {
+            #continue nodes edges (i32_add mid 1i32) hi;
+        };
+        #let (edges, target) = array_get edges (i32_add (i32_mul mid 2i32) 1i32);
+        #break (nodes, edges, target);
+    }
+}
+#fn space : (cp : i32) -> bool {
+    bool_or
+        (std_unicode::category::is_white_space cp)
+        (bool_and (i32_gte cp 28i32) (i32_lte cp 31i32))
+}
+// The exact Python regex subset: <|plamo:[^|\s]{0,64}|>, greedy.
+#fn special_end : (cps : ArrayVL i32) -> (n : i32) -> (p : i32) -> (ArrayVL i32, i32) {
+    #let prefix = "<|plamo:";
+    #let (cps, ok) = #loop (cps : ArrayVL i32 = cps) (i : i32 = 0i32) {
+        #if i32_eq i 8i32 {
+            #break (cps, true);
+        };
+        #if i32_gte (i32_add p i) n {
+            #break (cps, false);
+        };
+        #let (cps, c) = array_get cps (i32_add p i);
+        #let b = i32_from_u8 (std_core::primitive::static_bytes::static_bytes_get prefix i);
+        #if bool_not (i32_eq c b) {
+            #break (cps, false);
+        };
+        #continue cps (i32_add i 1i32);
+    };
+    #if bool_not ok { (cps, p) } #else {
+        #loop (cps : ArrayVL i32 = cps) (q : i32 = i32_add p 8i32) {
+            #if i32_gte q n {
+                #break (cps, p);
+            };
+            #let (cps, c) = array_get cps q;
+            #if i32_eq c 124i32 {
+                #if i32_gte (i32_add q 1i32) n {
+                    #break (cps, p);
+                };
+                #let (cps, d) = array_get cps (i32_add q 1i32);
+                #break (cps, #if i32_eq d 62i32 { i32_add q 2i32 } #else { p });
+            };
+            #if bool_or (i32_gte (i32_sub q (i32_add p 8i32)) 64i32) (space c) {
+                #break (cps, p);
+            };
+            #continue cps (i32_add q 1i32);
+        }
+    }
+}
+// Boundaries are edges between scalars, so they cannot split a UTF-8 scalar.
+#fn boundaries : (cps : ArrayVL i32) -> (n : i32) -> (ArrayVL i32, ArrayVL i32) {
+    #let (cps, bounds) = #loop
+        (cps : ArrayVL i32 = cps)
+        (bounds : ArrayVL i32 = arrayvl_new i32 (i32_add n 1i32))
+        (p : i32 = 0i32)
+    {
+        #if i32_gte p n {
+            #break (cps, bounds);
+        };
+        #let (cps, end) = special_end cps n p;
+        #if i32_gt end p {
+            #continue cps (array_set (array_set bounds p 1i32) end 1i32) end;
+        };
+        #continue cps bounds (i32_add p 1i32);
+    };
+    #loop (cps : ArrayVL i32 = cps) (bounds : ArrayVL i32 = bounds) (p : i32 = 0i32) {
+        #if i32_gte p n {
+            #break (cps, bounds);
+        };
+        #let (cps, c) = array_get cps p;
+        #let (cps, bounds, end) = #loop
+            (cps : ArrayVL i32 = cps)
+            (bounds : ArrayVL i32 = bounds)
+            (q : i32 = i32_add p 1i32)
+        {
+            #if i32_gte q n {
+                #break (cps, bounds, q);
+            };
+            #let (bounds, b) = array_get bounds q;
+            #if i32_eq b 1i32 {
+                #break (cps, bounds, q);
+            };
+            #let (cps, d) = array_get cps q;
+            #if bool_not (i32_eq c d) {
+                #break (cps, bounds, q);
+            };
+            #continue cps bounds (i32_add q 1i32);
+        };
+        #let run = i32_sub end p;
+        #let yes = bool_or
+            (bool_and (bool_not (i32_eq c 10i32)) (i32_gte run 4i32))
+            (bool_and (i32_eq c 32i32) (i32_gte run 2i32));
+        #let bounds = #if yes { array_set (array_set bounds p 1i32) end 1i32 } #else { bounds };
+        #continue cps bounds end;
+    }
+}
+// Checked limits are byte/token capacities, not model context claims.
+// Counts -1 capacity, -2 invalid UTF-8/length. On failure output has count <0.
+#pub #fn encode_checked : (t : Tokenizer) ->
+    (text : ArrayVL u8) ->
+    (n : i32) ->
+    (limit : i32) ->
+    (bos : bool) ->
+    (Tokenizer, ArrayVL u8, ArrayVL i32, i32) {
+    encode_with_limits t text n limit bos 4096i32 4097i32
+}
+#pub #fn encode_long_checked : (t : Tokenizer) ->
+    (text : ArrayVL u8) ->
+    (n : i32) ->
+    (limit : i32) ->
+    (bos : bool) ->
+    (Tokenizer, ArrayVL u8, ArrayVL i32, i32) {
+    encode_with_limits t text n limit bos 2097152i32 32768i32
+}
+#fn encode_with_limits : (t : Tokenizer) ->
+    (text : ArrayVL u8) ->
+    (n : i32) ->
+    (limit : i32) ->
+    (bos : bool) ->
+    (max_bytes : i32) ->
+    (max_tokens : i32) ->
+    (Tokenizer, ArrayVL u8, ArrayVL i32, i32) {
+    #let (text, len) = array_len text;
+    #let valid = bool_and
+        (bool_and (i32_gte n 0i32) (i32_lte n len))
+        (bool_and (i32_lte n max_bytes) (bool_and (i32_gte limit 0i32) (i32_lte limit max_tokens)));
+    #if bool_not valid { (t, text, arrayvl_new i32 0i32, -2i32) } #else {
+        #let (text, cps, positions, count, valid) = #loop
+            (text : ArrayVL u8 = text)
+            (cps : ArrayVL i32 = arrayvl_new i32 n)
+            (positions : ArrayVL i32 = arrayvl_new i32 (i32_add n 1i32))
+            (p : i32 = 0i32)
+            (count : i32 = 0i32)
+        {
+            #if i32_eq p n {
+                #break (text, cps, array_set positions count p, count, true);
+            };
+            #let (text, c, next) = utf8_next text n p;
+            #if i32_lt c 0i32 {
+                #break (text, cps, positions, count, false);
+            };
+            #continue
+                text
+                (array_set cps count c)
+                (array_set positions count p)
+                next
+                (i32_add count 1i32);
+        };
+        #if bool_not valid {
+            array_free cps;
+            array_free positions;
+            (t, text, arrayvl_new i32 0i32, -2i32)
+        } #else {
+            #let (cps, bounds) = boundaries cps count;
+            #match t {
+                Tokenizer::tokenizer nodes edges offsets bytes raw =>
+                    {
+                        #let costs = array_set (arrayvl_new i64 (i32_add count 1i32)) count 0i64;
+                        #let (nodes, edges, cps, bounds, costs, choices, ends) = #loop
+                            (nodes : ArrayVL i32 = nodes)
+                            (edges : ArrayVL i32 = edges)
+                            (cps : ArrayVL i32 = cps)
+                            (bounds : ArrayVL i32 = bounds)
+                            (costs : ArrayVL i64 = costs)
+                            (choices : ArrayVL i32 = arrayvl_new i32 count)
+                            (ends : ArrayVL i32 = arrayvl_new i32 count)
+                            (p : i32 = i32_sub count 1i32)
+                        {
+                            #if i32_lt p 0i32 {
+                                #break (nodes, edges, cps, bounds, costs, choices, ends);
+                            };
+                            #let (cps, cp) = array_get cps p;
+                            #let (costs, tail) = array_get costs (i32_add p 1i32);
+                            #if i32_eq cp 60928i32 {
+                                #continue
+                                    nodes
+                                    edges
+                                    cps
+                                    bounds
+                                    (array_set costs p tail)
+                                    (array_set choices p -2i32)
+                                    (array_set ends p (i32_add p 1i32))
+                                    (i32_sub p 1i32);
+                            };
+                            // Forward enumeration with <= makes the longest equal-cost prefix win.
+                            #let (nodes, edges, cps, bounds, costs, best, id, end) = #loop
+                                (nodes : ArrayVL i32 = nodes)
+                                (edges : ArrayVL i32 = edges)
+                                (cps : ArrayVL i32 = cps)
+                                (bounds : ArrayVL i32 = bounds)
+                                (costs : ArrayVL i64 = costs)
+                                (q : i32 = p)
+                                (node : i32 = 0i32)
+                                (best : i64 = 1000000000000i64)
+                                (id : i32 = -1i32)
+                                (end : i32 = i32_add p 1i32)
+                            {
+                                #if i32_gte q count {
+                                    #break (nodes, edges, cps, bounds, costs, best, id, end);
+                                };
+                                #let (bounds, b) = array_get bounds q;
+                                #if bool_and (i32_gt q p) (i32_eq b 1i32) {
+                                    #break (nodes, edges, cps, bounds, costs, best, id, end);
+                                };
+                                #let (cps, c) = array_get cps q;
+                                #if i32_eq c 60928i32 {
+                                    #break (nodes, edges, cps, bounds, costs, best, id, end);
+                                };
+                                #let (nodes, edges, next) = child nodes edges node c;
+                                #if i32_lt next 0i32 {
+                                    #break (nodes, edges, cps, bounds, costs, best, id, end);
+                                };
+                                #let (nodes, token) = array_get
+                                    nodes
+                                    (i32_add (i32_mul next 4i32) 2i32);
+                                #let (nodes, score) = array_get
+                                    nodes
+                                    (i32_add (i32_mul next 4i32) 3i32);
+                                #let (costs, tail) = array_get costs (i32_add q 1i32);
+                                #let cost = i64_sub tail (i64_from_i32 score);
+                                #let yes = bool_and
+                                    (bool_and (i32_gte token 0i32) (i32_gt score -20000000i32))
+                                    (i64_lte cost best);
+                                #continue
+                                    nodes
+                                    edges
+                                    cps
+                                    bounds
+                                    costs
+                                    (i32_add q 1i32)
+                                    next
+                                    (#if yes { cost } #else { best })
+                                    (#if yes { token } #else { id })
+                                    (#if yes { i32_add q 1i32 } #else { end });
+                            };
+                            #let fallback = i64_add tail 10000000i64;
+                            #let use = i64_lt fallback best;
+                            #continue
+                                nodes
+                                edges
+                                cps
+                                bounds
+                                (array_set costs p (#if use { fallback } #else { best }))
+                                (array_set choices p (#if use { -1i32 } #else { id }))
+                                (array_set ends p (#if use { i32_add p 1i32 } #else { end }))
+                                (i32_sub p 1i32);
+                        };
+                        array_free cps;
+                        array_free bounds;
+                        array_free costs;
+                        #let initial = #if bos { 1i32 } #else { 0i32 };
+                        #let out = arrayvl_new i32 limit;
+                        #let out = #if bool_and bos (i32_gt limit 0i32) { array_set out 0i32 1i32 }
+                            #else { out };
+                        #let (bytes, text, positions, choices, ends, out, size) = #loop
+                            (bytes : ArrayVL i32 = bytes)
+                            (text : ArrayVL u8 = text)
+                            (positions : ArrayVL i32 = positions)
+                            (choices : ArrayVL i32 = choices)
+                            (ends : ArrayVL i32 = ends)
+                            (out : ArrayVL i32 = out)
+                            (size : i32 = initial)
+                            (p : i32 = 0i32)
+                        {
+                            #if i32_gt size limit {
+                                #break (bytes, text, positions, choices, ends, out, -1i32);
+                            };
+                            #if i32_eq p count {
+                                #break (bytes, text, positions, choices, ends, out, size);
+                            };
+                            #let (choices, id) = array_get choices p;
+                            #let (ends, end) = array_get ends p;
+                            #if i32_eq id -2i32 {
+                                #continue bytes text positions choices ends out size end;
+                            };
+                            #if i32_gte id 0i32 {
+                                #if i32_eq size limit {
+                                    #break (bytes, text, positions, choices, ends, out, -1i32);
+                                };
+                                #continue
+                                    bytes
+                                    text
+                                    positions
+                                    choices
+                                    ends
+                                    (array_set out size id)
+                                    (i32_add size 1i32)
+                                    end;
+                            };
+                            #let (positions, a) = array_get positions p;
+                            #let (positions, b) = array_get positions end;
+                            #if i32_gt (i32_sub b a) (i32_sub limit size) {
+                                #break (bytes, text, positions, choices, ends, out, -1i32);
+                            };
+                            #let (bytes, text, out) = #loop
+                                (bytes : ArrayVL i32 = bytes)
+                                (text : ArrayVL u8 = text)
+                                (out : ArrayVL i32 = out)
+                                (j : i32 = a)
+                            {
+                                #if i32_eq j b {
+                                    #break (bytes, text, out);
+                                };
+                                #let (text, x) = array_get text j;
+                                #let (bytes, id) = array_get bytes (i32_from_u8 x);
+                                #continue
+                                    bytes
+                                    text
+                                    (array_set out (i32_add size (i32_sub j a)) id)
+                                    (i32_add j 1i32);
+                            };
+                            #continue
+                                bytes
+                                text
+                                positions
+                                choices
+                                ends
+                                out
+                                (i32_add size (i32_sub b a))
+                                end;
+                        };
+                        array_free positions;
+                        array_free choices;
+                        array_free ends;
+                        (Tokenizer::tokenizer nodes edges offsets bytes raw, text, out, size)
+                    },
+            }
+        }
+    }
+}
+
+// Append one token's raw bytes to an owned buffer. UTF-8 sequences can span tokens.
+#pub #fn append_token : (t : Tokenizer) ->
+    (out : ArrayVL u8) ->
+    (size : i32) ->
+    (id : i32) ->
+    (skip : bool) ->
+    (Tokenizer, ArrayVL u8, i32) {
+    #let (out, capacity) = array_len out;
+    #if bool_or (i32_lt size 0i32) (i32_gt size capacity) { (t, out, -2i32) } #else {
+        #match t {
+            Tokenizer::tokenizer nodes edges offsets bytes raw =>
+                {
+                    #let (offsets, raw, out, size) = append_piece
+                        offsets
+                        raw
+                        out
+                        size
+                        capacity
+                        id
+                        skip;
+                    (Tokenizer::tokenizer nodes edges offsets bytes raw, out, size)
+                },
+        }
+    }
+}
+#fn append_piece : (offsets : ArrayVL i32) ->
+    (raw : ArrayVL u8) ->
+    (out : ArrayVL u8) ->
+    (size : i32) ->
+    (capacity : i32) ->
+    (id : i32) ->
+    (skip : bool) ->
+    (ArrayVL i32, ArrayVL u8, ArrayVL u8, i32) {
+    #let (offsets, v) = array_len offsets;
+    #if bool_or (i32_lt id 0i32) (i32_gte id (i32_sub v 1i32)) { (offsets, raw, out, -2i32) } #else
+        #if bool_and
+            skip
+            (
+                bool_or
+                    (bool_or (i32_eq id 0i32) (i32_eq id 1i32))
+                    (bool_or (i32_eq id 3i32) (i32_eq id 16i32))
+            ) { (offsets, raw, out, size) } #else {
+        #let (offsets, a) = array_get offsets id;
+        #let (offsets, b) = array_get offsets (i32_add id 1i32);
+        #if i32_gt (i32_sub b a) (i32_sub capacity size) { (offsets, raw, out, -1i32) } #else {
+            #let (raw, out) = #loop
+                (raw : ArrayVL u8 = raw)
+                (out : ArrayVL u8 = out)
+                (p : i32 = a)
+            {
+                #if i32_eq p b {
+                    #break (raw, out);
+                };
+                #let (raw, x) = array_get raw p;
+                #continue raw (array_set out (i32_add size (i32_sub p a)) x) (i32_add p 1i32);
+            };
+            (offsets, raw, out, i32_add size (i32_sub b a))
+        }
+    }
+}
+
+// skip_special_tokens uses HF's observed {0,1,3,16}; ID 2 is retained.
+// -1 byte capacity; -2 invalid ID/length. All owners survive checked failure.
+#pub #fn decode_checked : (t : Tokenizer) ->
+    (ids : ArrayVL i32) ->
+    (n : i32) ->
+    (limit : i32) ->
+    (skip : bool) ->
+    (Tokenizer, ArrayVL i32, ArrayVL u8, i32) {
+    decode_with_limits t ids n limit skip 65536i32 4097i32 65536i32
+}
+// The UTF-8 replacement may expand each raw byte into three bytes.
+#pub #fn decode_long_checked : (t : Tokenizer) ->
+    (ids : ArrayVL i32) ->
+    (n : i32) ->
+    (raw_limit : i32) ->
+    (skip : bool) ->
+    (Tokenizer, ArrayVL i32, ArrayVL u8, i32) {
+    #if bool_or (i32_lt raw_limit 0i32) (i32_gt raw_limit 2097152i32) {
+        (t, ids, arrayvl_new u8 0i32, -2i32)
+    } #else {
+        decode_with_limits t ids n (i32_mul raw_limit 3i32) skip raw_limit 32768i32 6291456i32
+    }
+}
+#fn decode_with_limits : (t : Tokenizer) ->
+    (ids : ArrayVL i32) ->
+    (n : i32) ->
+    (limit : i32) ->
+    (skip : bool) ->
+    (raw_limit : i32) ->
+    (max_tokens : i32) ->
+    (max_bytes : i32) ->
+    (Tokenizer, ArrayVL i32, ArrayVL u8, i32) {
+    #let (ids, len) = array_len ids;
+    #if bool_not
+        (
+            bool_and
+                (bool_and (i32_gte n 0i32) (i32_lte n len))
+                (
+                    bool_and
+                        (i32_lte n max_tokens)
+                        (bool_and (i32_gte limit 0i32) (i32_lte limit max_bytes))
+                )
+        ) { (t, ids, arrayvl_new u8 0i32, -2i32) } #else {
+        #match t {
+            Tokenizer::tokenizer nodes edges offsets bytes raw =>
+                {
+                    #let (ids, offsets, raw, out, size) = #loop
+                        (ids : ArrayVL i32 = ids)
+                        (offsets : ArrayVL i32 = offsets)
+                        (raw : ArrayVL u8 = raw)
+                        (out : ArrayVL u8 = arrayvl_new u8 raw_limit)
+                        (size : i32 = 0i32)
+                        (i : i32 = 0i32)
+                    {
+                        #if bool_or (i32_eq i n) (i32_lt size 0i32) {
+                            #break (ids, offsets, raw, out, size);
+                        };
+                        #let (ids, id) = array_get ids i;
+                        #let (offsets, raw, out, size) = append_piece
+                            offsets
+                            raw
+                            out
+                            size
+                            raw_limit
+                            id
+                            skip;
+                        #continue ids offsets raw out size (i32_add i 1i32);
+                    };
+                    #if i32_lt size 0i32 {
+                        array_free out;
+                        (
+                            Tokenizer::tokenizer nodes edges offsets bytes raw,
+                            ids,
+                            arrayvl_new u8 0i32,
+                            size
+                        )
+                    } #else {
+                        #let (out, result) = std_core::utf8::utf8_replace out size;
+                        array_free out;
+                        #match result {
+                            Result::err _ _ error =>
+                                (
+                                    Tokenizer::tokenizer nodes edges offsets bytes raw,
+                                    ids,
+                                    arrayvl_new u8 0i32,
+                                    -2i32
+                                ),
+                            Result::ok _ _ pair =>
+                                {
+                                    #let (out, size) = pair;
+                                    #if i32_gt size limit {
+                                        array_free out;
+                                        (
+                                            Tokenizer::tokenizer nodes edges offsets bytes raw,
+                                            ids,
+                                            arrayvl_new u8 0i32,
+                                            -1i32
+                                        )
+                                    } #else {
+                                        (
+                                            Tokenizer::tokenizer nodes edges offsets bytes raw,
+                                            ids,
+                                            out,
+                                            size
+                                        )
+                                    }
+                                },
+                        }
+                    }
+                },
+        }
+    }
+}

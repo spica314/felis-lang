@@ -1,0 +1,6 @@
+{
+    "name": "rc-array-reject-vec-copy",
+    "felis-bin-entrypoints": [
+        "src/rc-array-reject-vec-copy.fe"
+    ]
+}

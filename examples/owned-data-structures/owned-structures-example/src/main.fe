@@ -1,0 +1,68 @@
+#use std_core::primitive::i32::i32;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::bool::bool;
+#use std_core::primitive::bool::true;
+#use std_core::primitive::bool::false;
+#use std_core::primitive::bool::bool_and;
+#use std_core::result::Result;
+#use std_core::option::Option;
+#use owned_structures::CapacityError;
+#use owned_structures::StackI32;
+#use owned_structures::stack_new;
+#use owned_structures::stack_push;
+#use owned_structures::stack_pop;
+#use owned_structures::stack_len;
+#use owned_structures::stack_free;
+#use owned_structures::QueueI32;
+#use owned_structures::queue_new;
+#use owned_structures::queue_push;
+#use owned_structures::queue_pop;
+#use owned_structures::queue_len;
+#use owned_structures::queue_free;
+
+#fn pushed : (result : Result () CapacityError) -> bool {
+    #match result {
+        Result::ok _ _ unit => true,
+        Result::err _ _ error => false,
+    }
+}
+#fn popped : (result : Option i32) -> (expected : i32) -> bool {
+    #match result {
+        Option::some _ value => i32_eq value expected,
+        Option::none _ => false,
+    }
+}
+#use std_core::io::IO;
+#entrypoint main;
+#fn main : () #with IO {
+    #let stack <- #match stack_new 2i32 {
+        Result::ok _ _ value => value,
+        Result::err _ _ error =>
+            {
+                #let _ <- IO::panic "invalid capacity";
+            },
+    };
+    #let queue <- #match queue_new 2i32 {
+        Result::ok _ _ value => value,
+        Result::err _ _ error =>
+            {
+                #let _ <- IO::panic "invalid capacity";
+            },
+    };
+    #let (stack, result) = stack_push stack 17i32;
+    #let ok = pushed result;
+    #let (stack, result) = stack_push stack 29i32;
+    #let ok = bool_and ok (pushed result);
+    #let (queue, result) = queue_push queue 17i32;
+    #let ok = bool_and ok (pushed result);
+    #let (queue, result) = queue_push queue 29i32;
+    #let ok = bool_and ok (pushed result);
+    #let (stack, result) = stack_pop stack;
+    #let ok = bool_and ok (popped result 29i32);
+    #let (queue, result) = queue_pop queue;
+    #let ok = bool_and ok (popped result 17i32);
+    stack_free stack;
+    queue_free queue;
+    #let _ <- IO::sys_exit (#if ok { 0i32 } #else { 1i32 });
+    ()
+}

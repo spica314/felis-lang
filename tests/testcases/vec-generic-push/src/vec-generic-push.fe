@@ -25,7 +25,9 @@
     #let (longs, long0) = vec_get i64 longs 0i32;
     #let (longs, long1) = vec_get i64 longs 1i32;
 
-    #let byte_sum = i32_add (i32_add (i32_from_u8 byte0) (i32_from_u8 byte1)) (i32_from_u8 empty_byte);
+    #let byte_sum = i32_add
+        (i32_add (i32_from_u8 byte0) (i32_from_u8 byte1))
+        (i32_from_u8 empty_byte);
     #let number_sum = i32_add number0 number1;
     #let long_sum = i32_add (i32_from_i64 long0) (i32_from_i64 long1);
     #let (bytes, bytes_len) = vec_len u8 bytes;
@@ -39,7 +41,9 @@
 
     #let values = i32_add byte_sum (i32_add number_sum long_sum);
     #let lengths = i32_add (i32_add bytes_len empty_bytes_len) (i32_add numbers_len longs_len);
-    #let capacities = i32_add (i32_add bytes_capacity empty_bytes_capacity) (i32_add numbers_capacity longs_capacity);
+    #let capacities = i32_add
+        (i32_add bytes_capacity empty_bytes_capacity)
+        (i32_add numbers_capacity longs_capacity);
     #let result = i32_add values (i32_add lengths capacities);
     vec_free u8 bytes;
     vec_free u8 empty_bytes;

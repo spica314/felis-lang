@@ -1,0 +1,5 @@
+#trait Unused : (t : Type[0]) -> Type[0] {
+    method : Missing -> t,
+}
+#entrypoint main;
+#fn main : () #with IO { () }

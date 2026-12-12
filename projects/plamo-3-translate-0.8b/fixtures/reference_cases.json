@@ -1,0 +1,17 @@
+{
+  "tokenizer_texts": [
+    "", "Hello world!", "日本語から英語への翻訳。", "English to Japanese.",
+    "café é 中文 한국어 العربية Ελληνικά", "😀👩‍💻🚀", "\r\n\n a\t b\n",
+    " a  b   c    ", "aaa aaaa aaaaa bbbbbb", "\u0000\u0001\u0004\u0007\u001b",
+    "<|plamo:bos|>", "x<|plamo:tag|>y", "<|plamo:eos|>", "<|plamo:unknown|>",
+    "\uee00", "A\uee00B", "𠀀\udbff\udfff", "1234567890 ²³Ⅳ¼१२३", "à֮̕"
+  ],
+  "translations": [
+    {"source":"今日は良い天気です。","target_lang":"en"},
+    {"source":"The quick brown fox jumps over the lazy dog.","target_lang":"ja","source_lang":"en"},
+    {"source":"  猫です。\n次の行。  ","target_lang":"en","source_lang":"ja"},
+    {"source":"Hello, world!","target_lang":"ja(easy)"},
+    {"source":"你好。","target_lang":"zh-hant","source_lang":"zh-hans"},
+    {"source":"simple","target_lang":"abc-defg","source_lang":"ja-easy"}
+  ]
+}

@@ -1,0 +1,86 @@
+#use std_core::io::IO;
+#use std_core::ptx::PTX;
+#use std_core::primitive::array::arrayvl_new;
+#use std_core::primitive::array::array_get;
+#use std_core::primitive::array::array_set;
+#use std_core::primitive::array::array_free;
+#use std_core::primitive::f32::f32_add;
+#use std_core::primitive::f32::f32_div;
+#use std_core::primitive::f32::f32_from_i32;
+#use std_core::primitive::f32::f32_sqrt;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_from_f32;
+
+#use std_core::primitive::f32::f32;
+#use std_core::primitive::i32::i32;
+#trait GpuStep : (t : Type[0]) -> Type[0] {
+    step : t -> t #with PTX,
+}
+#impl GpuStep f32 {
+    #fn step : (x : f32) -> f32 #with PTX { f32_add x 1.0f32 }
+}
+#impl GpuStep i32 {
+    #fn step : (x : i32) -> i32 #with PTX { i32_add x 1i32 }
+}
+#fn f32_launch_kernel : (view : DeviceView i32) -> DeviceView i32 #with PTX {
+    #let one = 1.0f32;
+    #let two = f32_from_i32 2i32;
+    #let three = f32_add one two;
+    #let four = GpuStep::step f32 three;
+    #let root = f32_sqrt four;
+    #let quotient = f32_div four two;
+    #let view <- device_set view 0i32 (GpuStep::step i32 0i32);
+    #let view <- device_set view 1i32 (i32_from_f32 three);
+    #let view <- device_set view 2i32 (i32_from_f32 quotient);
+    #let view <- device_set view 3i32 (i32_from_f32 root);
+    view
+}
+
+#compile_ptx f32_launch_kernel #to f32_launch_kernel_ptx;
+
+#entrypoint main;
+
+#fn main : () #with IO {
+    #let _ <- IO::cu_init 0i32;
+    #let (device_status, device) <- IO::cu_device_get 0i32;
+    #let (ctx_status, ctx) <- IO::cu_ctx_create_v2 0i32 device;
+    #let (module_status, module) <- IO::cu_module_load_data f32_launch_kernel_ptx;
+    #let (function_status, function) <- IO::cu_module_get_function module "f32_launch_kernel";
+    #let host = arrayvl_new i32 4i32;
+    #let host = array_set host 0i32 0i32;
+    #let host = array_set host 1i32 0i32;
+    #let host = array_set host 2i32 0i32;
+    #let host = array_set host 3i32 0i32;
+    #let (array_status, device_view) <- IO::arrayvlptx_new i32 4i32;
+    #let (host, device_view, copy_to_status) <- IO::arrayvl_to_ptx host device_view 4i32;
+    #let (device_view, launch_status) <- IO::cu_launch_kernel
+        function
+        device_view
+        1i32
+        1i32
+        1i32
+        1i32
+        1i32
+        1i32;
+    #if i32_eq launch_status 0i32 {} #else {
+        #let _ : () <- IO::sys_exit 2i32;
+    };
+    #let (device_view, host, copy_from_status) <- IO::arrayvl_from_ptx device_view host 4i32;
+    #if i32_eq copy_from_status 0i32 {} #else {
+        #let _ : () <- IO::sys_exit 3i32;
+    };
+    #let (host, one) = array_get host 0i32;
+    #let (host, three) = array_get host 1i32;
+    #let (host, two) = array_get host 2i32;
+    #let (host, root) = array_get host 3i32;
+    #let result = i32_add (i32_add (i32_add one three) two) root;
+    array_free host;
+    #let _ <- IO::device_free device_view;
+    #if i32_eq result 8i32 {
+        #let _ : () <- IO::sys_exit 0i32;
+    } #else {
+        #let _ : () <- IO::sys_exit 1i32;
+    };
+    ()
+}

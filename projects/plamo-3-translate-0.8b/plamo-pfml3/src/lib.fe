@@ -1,0 +1,239 @@
+#use std_core::primitive::array::ArrayVL;
+#use std_core::primitive::array::arrayvl_new;
+#use std_core::primitive::array::array_len;
+#use std_core::primitive::array::array_get;
+#use std_core::primitive::array::array_set;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_sub;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_lt;
+#use std_core::primitive::i32::i32_gt;
+#use std_core::primitive::i32::i32_gte;
+#use std_core::primitive::i32::i32_lte;
+#use std_core::primitive::i32::i32_from_u8;
+#use std_core::primitive::u8::u8_eq;
+#use std_core::primitive::bool::bool_and;
+#use std_core::primitive::bool::bool_or;
+#use std_core::primitive::bool::bool_not;
+#use std_core::primitive::static_bytes::StaticBytes;
+#use std_core::primitive::static_bytes::static_bytes_get;
+#use std_core::primitive::static_bytes::static_bytes_len;
+#use std_core::utf8::utf8_next;
+
+// Python str.isspace, used by the independently verified source contract.
+#fn space : (c : i32) -> bool {
+    bool_or
+        (bool_and (i32_gte c 9i32) (i32_lte c 13i32))
+        (
+            bool_or
+                (bool_and (i32_gte c 28i32) (i32_lte c 32i32))
+                (
+                    bool_or
+                        (i32_eq c 133i32)
+                        (
+                            bool_or
+                                (i32_eq c 160i32)
+                                (
+                                    bool_or
+                                        (i32_eq c 5760i32)
+                                        (
+                                            bool_or
+                                                (bool_and (i32_gte c 8192i32) (i32_lte c 8202i32))
+                                                (
+                                                    bool_or
+                                                        (i32_eq c 8232i32)
+                                                        (
+                                                            bool_or
+                                                                (i32_eq c 8233i32)
+                                                                (
+                                                                    bool_or
+                                                                        (i32_eq c 8239i32)
+                                                                        (
+                                                                            bool_or
+                                                                                (i32_eq c 8287i32)
+                                                                                (i32_eq c 12288i32)
+                                                                        )
+                                                                )
+                                                        )
+                                                )
+                                        )
+                                )
+                        )
+                )
+        )
+}
+#fn text_valid : (text : ArrayVL u8) -> (n : i32) -> (max_bytes : i32) -> (ArrayVL u8, bool) {
+    #let (text, size) = array_len text;
+    #if bool_or (i32_lt n 1i32) (bool_or (i32_gt n size) (i32_gt n max_bytes)) { (text, false) }
+        #else {
+        #let (text, valid) = #loop
+            (text : ArrayVL u8 = text)
+            (p : i32 = 0i32)
+            (nonspace : bool = false)
+        {
+            #if i32_gte p n {
+                #break (text, nonspace);
+            };
+            #let (text, c, next) = utf8_next text n p;
+            #if i32_lt c 0i32 {
+                #break (text, false);
+            };
+            #let (text, reserved) = #if i32_lte 8i32 (i32_sub n p) {
+                #loop (text : ArrayVL u8 = text) (j : i32 = 0i32) {
+                    #if i32_gte j 8i32 {
+                        #break (text, true);
+                    };
+                    #let (text, b) = array_get text (i32_add p j);
+                    #if bool_not (u8_eq b (static_bytes_get "<|plamo:" j)) {
+                        #break (text, false);
+                    };
+                    #continue text (i32_add j 1i32);
+                }
+            } #else { (text, false) };
+            #if reserved {
+                #break (text, false);
+            };
+            #continue text next (bool_or nonspace (bool_not (space c)));
+        };
+        (text, valid)
+    }
+}
+// Return normalized language byte count; -1 invalid. ja(easy) -> ja-easy.
+#fn language : (text : ArrayVL u8) -> (n : i32) -> (ArrayVL u8, i32, bool) {
+    #let (text, size) = array_len text;
+    #if bool_or (i32_lt n 2i32) (bool_or (i32_gt n size) (i32_gt n 8i32)) { (text, -1i32, false) }
+        #else {
+        #let (text, easy) = #if i32_eq n 8i32 {
+            #loop (text : ArrayVL u8 = text) (i : i32 = 0i32) {
+                #if i32_gte i 8i32 {
+                    #break (text, true);
+                };
+                #let (text, b) = array_get text i;
+                #if bool_not (u8_eq b (static_bytes_get "ja(easy)" i)) {
+                    #break (text, false);
+                };
+                #continue text (i32_add i 1i32);
+            }
+        } #else { (text, false) };
+        #if easy { (text, 7i32, true) } #else {
+            #let base = #if bool_or (i32_eq n 2i32) (i32_eq n 7i32) { 2i32 } #else { 3i32 };
+            #let valid = bool_or (i32_eq n base) (i32_eq n (i32_add base 5i32));
+            #let (text, valid) = #loop
+                (text : ArrayVL u8 = text)
+                (i : i32 = 0i32)
+                (valid : bool = valid)
+            {
+                #if bool_or (bool_not valid) (i32_gte i n) {
+                    #break (text, valid);
+                };
+                #let (text, b) = array_get text i;
+                #let b = i32_from_u8 b;
+                #let good = #if i32_eq i base { i32_eq b 45i32 } #else {
+                    bool_and (i32_gte b 97i32) (i32_lte b 122i32)
+                };
+                #continue text (i32_add i 1i32) good;
+            };
+            (text, #if valid { n } #else { -1i32 }, false)
+        }
+    }
+}
+#fn literal : (out : ArrayVL u8) -> (p : i32) -> (s : StaticBytes) -> ArrayVL u8 {
+    #let n = static_bytes_len s;
+    #loop (out : ArrayVL u8 = out) (i : i32 = 0i32) {
+        #if i32_gte i n {
+            #break out;
+        };
+        #continue (array_set out (i32_add p i) (static_bytes_get s i)) (i32_add i 1i32);
+    }
+}
+#fn copy : (out : ArrayVL u8) ->
+    (p : i32) ->
+    (text : ArrayVL u8) ->
+    (n : i32) ->
+    (easy : bool) ->
+    (ArrayVL u8, ArrayVL u8) {
+    #if easy { (literal out p "ja-easy", text) } #else {
+        #loop (out : ArrayVL u8 = out) (text : ArrayVL u8 = text) (i : i32 = 0i32) {
+            #if i32_gte i n {
+                #break (out, text);
+            };
+            #let (text, b) = array_get text i;
+            #continue (array_set out (i32_add p i) b) text (i32_add i 1i32);
+        }
+    }
+}
+// Checked single-source/no-history builder. Preserves every input owner on all paths.
+// -2 invalid input/length/limit, -1 capacity. Successful bytes include BOS;
+// Feed the tokenizer with add_bos=false. The byte limit is independent of context.
+#pub #fn prompt_checked : (source : ArrayVL u8) ->
+    (n : i32) ->
+    (target : ArrayVL u8) ->
+    (tn : i32) ->
+    (from : ArrayVL u8) ->
+    (fn : i32) ->
+    (has_from : bool) ->
+    (limit : i32) ->
+    (ArrayVL u8, ArrayVL u8, ArrayVL u8, ArrayVL u8, i32) {
+    prompt_with_limit source n target tn from fn has_from limit 4096i32
+}
+#pub #fn prompt_long_checked : (source : ArrayVL u8) ->
+    (n : i32) ->
+    (target : ArrayVL u8) ->
+    (tn : i32) ->
+    (from : ArrayVL u8) ->
+    (fn : i32) ->
+    (has_from : bool) ->
+    (limit : i32) ->
+    (ArrayVL u8, ArrayVL u8, ArrayVL u8, ArrayVL u8, i32) {
+    prompt_with_limit source n target tn from fn has_from limit 2097152i32
+}
+#fn prompt_with_limit : (source : ArrayVL u8) ->
+    (n : i32) ->
+    (target : ArrayVL u8) ->
+    (tn : i32) ->
+    (from : ArrayVL u8) ->
+    (fn : i32) ->
+    (has_from : bool) ->
+    (limit : i32) ->
+    (max_bytes : i32) ->
+    (ArrayVL u8, ArrayVL u8, ArrayVL u8, ArrayVL u8, i32) {
+    #let (source, valid) = text_valid source n max_bytes;
+    #let (target, tl, te) = language target tn;
+    #let (from, fl, fe) = #if has_from { language from fn } #else {
+        (from, #if i32_eq fn 0i32 { 0i32 } #else { -1i32 }, false)
+    };
+    #let invalid = bool_or
+        (bool_not valid)
+        (
+            bool_or
+                (i32_lt tl 0i32)
+                (bool_or (i32_lt fl 0i32) (bool_or (i32_lt limit 0i32) (i32_gt limit max_bytes)))
+        );
+    #if invalid { (source, target, from, arrayvl_new u8 0i32, -2i32) } #else {
+        #let prefix : StaticBytes =
+            "<|plamo:bos|><|plamo:tag|>dataset<|plamo:msg|>translation<|plamo:tag|>input";
+        #let lang : StaticBytes = "<|plamo:key|>lang<|plamo:val|>";
+        #let suffix : StaticBytes = "<|plamo:tag|>output<|plamo:key|>lang<|plamo:val|>";
+        #let message : StaticBytes = "<|plamo:msg|>";
+        #let pn = static_bytes_len prefix;
+        #let ln = static_bytes_len lang;
+        #let sn = static_bytes_len suffix;
+        #let mn = static_bytes_len message;
+        #let extra = #if has_from { i32_add ln fl } #else { 0i32 };
+        #let size = i32_add
+            (i32_add (i32_add pn extra) (i32_add mn n))
+            (i32_add sn (i32_add tl mn));
+        #if i32_gt size limit { (source, target, from, arrayvl_new u8 0i32, -1i32) } #else {
+            #let out = literal (arrayvl_new u8 size) 0i32 prefix;
+            #let (out, from) = #if has_from {
+                copy (literal out pn lang) (i32_add pn ln) from fl fe
+            } #else { (out, from) };
+            #let p = i32_add pn extra;
+            #let (out, source) = copy (literal out p message) (i32_add p mn) source n false;
+            #let p = i32_add (i32_add p mn) n;
+            #let (out, target) = copy (literal out p suffix) (i32_add p sn) target tl te;
+            #let out = literal out (i32_add (i32_add p sn) tl) message;
+            (source, target, from, out, size)
+        }
+    }
+}

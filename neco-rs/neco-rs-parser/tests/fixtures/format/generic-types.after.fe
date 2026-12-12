@@ -1,0 +1,133 @@
+// Declared-name suffixes are terms, not declaration binder lists or calls.
+#fn function[
+    TypeFamily
+        first_type_parameter_with_descriptive_name
+        second_type_parameter_with_descriptive_name
+        third_type_parameter_with_descriptive_name
+] : () { () }
+#theorem witness[
+    TypeFamily
+        first_type_parameter_with_descriptive_name
+        second_type_parameter_with_descriptive_name
+        third_type_parameter_with_descriptive_name
+] : Prop { proof }
+#struct Record[
+    TypeFamily
+        first_type_parameter_with_descriptive_name
+        second_type_parameter_with_descriptive_name
+        third_type_parameter_with_descriptive_name
+] : Type[0] {
+    field : Value,
+}
+#trait Trait[
+    TypeFamily
+        first_type_parameter_with_descriptive_name
+        second_type_parameter_with_descriptive_name
+        third_type_parameter_with_descriptive_name
+] : Type[0] {
+    method : Value,
+}
+#type Choice[
+    TypeFamily
+        first_type_parameter_with_descriptive_name
+        second_type_parameter_with_descriptive_name
+        third_type_parameter_with_descriptive_name
+] : Type[0] {
+    constructor[
+        TypeFamily
+            first_type_parameter_with_descriptive_name
+            second_type_parameter_with_descriptive_name
+            third_type_parameter_with_descriptive_name
+    ] : Value,
+}
+#prop Evidence[
+    TypeFamily
+        first_type_parameter_with_descriptive_name
+        second_type_parameter_with_descriptive_name
+        third_type_parameter_with_descriptive_name
+] : Prop {
+    constructor[
+        TypeFamily
+            first_type_parameter_with_descriptive_name
+            second_type_parameter_with_descriptive_name
+            third_type_parameter_with_descriptive_name
+    ] : Prop,
+}
+#type_alias Quantified = #forall first_parameter_with_descriptive_name : Type[0],
+    #forall second_parameter_with_descriptive_name : Type[0],
+    Relation first_parameter_with_descriptive_name second_parameter_with_descriptive_name;
+#type_alias QuantifiedArrow = #forall parameter_with_descriptive_name : Type[0],
+    (value : Container parameter_with_descriptive_name) ->
+    Result parameter_with_descriptive_name;
+#type_alias CompoundDomain =
+    (
+        #if condition {
+            Domain
+                first_type_parameter_with_descriptive_name
+                second_type_parameter_with_descriptive_name
+        } #else { Other }
+    ) ->
+    Result;
+#type_alias CompoundResult = Domain ->
+    (
+        #forall parameter_with_descriptive_name : Type[0],
+            Family
+                first_type_parameter_with_descriptive_name
+                second_type_parameter_with_descriptive_name
+    );
+#fn short_suffix[Type[0]][(i32 -> i32)] : () { () }
+// Compound single domains/results keep their own internal syntax layout.
+#type_alias BlockDomain = (
+    {
+        #let selected_type = TypeFamily
+            first_type_parameter_with_descriptive_name
+            second_type_parameter_with_descriptive_name;
+        selected_type
+    }
+) ->
+    Result;
+#type_alias RecordResult = Domain ->
+    (
+        TypeRecord {
+            first = first_type_parameter_with_descriptive_name,
+            second = second_type_parameter_with_descriptive_name,
+        }
+    );
+#type_alias MatchDomain = (
+    #match type_with_descriptive_name {
+        First =>
+            FirstFamily
+                first_type_parameter_with_descriptive_name
+                second_type_parameter_with_descriptive_name,
+        _ => Other,
+    }
+) ->
+    Result;
+#type_alias LoopResult = Domain ->
+    (
+        #loop
+            (
+                state : Type[0] = TypeFamily
+                    first_type_parameter_with_descriptive_name
+                    second_type_parameter_with_descriptive_name
+            )
+        {
+            #break state;
+        }
+    );
+#type_alias TupleDomain =
+    (
+        FirstFamily
+            first_type_parameter_with_descriptive_name
+            second_type_parameter_with_descriptive_name,
+        SecondFamily
+            third_type_parameter_with_descriptive_name
+            fourth_type_parameter_with_descriptive_name
+    ) ->
+    Result;
+#type_alias BinderResult = Domain ->
+    (
+        parameter : TypeFamily
+            first_type_parameter_with_descriptive_name
+            second_type_parameter_with_descriptive_name
+    );

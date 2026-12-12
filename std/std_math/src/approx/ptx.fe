@@ -1,0 +1,50 @@
+#use std_core::primitive::f32::f32;
+#use std_core::primitive::f32::f32_add;
+#use std_core::primitive::f32::f32_sub;
+#use std_core::primitive::f32::f32_mul;
+#use std_core::primitive::f32::f32_div;
+#use std_core::primitive::f32::f32_sqrt;
+#use std_core::primitive::f32::f32_lt;
+#use std_core::primitive::f32::f32_gt;
+#use std_core::primitive::f32::f32_from_i32;
+#use std_core::primitive::i32::i32;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_sub;
+#use std_core::primitive::i32::i32_mul;
+#use std_core::primitive::i32::i32_div;
+#use std_core::primitive::i32::i32_lt;
+#use std_core::ptx::PTX;
+#use std_core::ptx::DeviceView;
+#use std_core::ptx::device_get;
+#use std_core::ptx::device_set;
+#use std_core::ptx::tid_x;
+#use std_core::ptx::ctaid_x;
+#use std_core::ptx::ntid_x;
+
+#pub #fn exp_negative : (x : f32) -> f32 #with PTX {
+    #if f32_lt x -104.0f32 { 0.0f32 } #else {
+        #let (r, n) = #loop (r : f32 = x) (n : i32 = 0i32) {
+            #if f32_lt r -0.5f32 {
+                #continue (f32_mul r 0.5f32) (i32_add n 1i32);
+            } #else {
+                #break (r, n);
+            };
+        };
+        #let p = #loop (k : i32 = 8i32) (p : f32 = 1.0f32) {
+            #if i32_lt 0i32 k {
+                #continue
+                    (i32_sub k 1i32)
+                    (f32_add 1.0f32 (f32_div (f32_mul r p) (f32_from_i32 k)));
+            } #else {
+                #break p;
+            };
+        };
+        #loop (k : i32 = 0i32) (p : f32 = p) {
+            #if i32_lt k n {
+                #continue (i32_add k 1i32) (f32_mul p p);
+            } #else {
+                #break p;
+            };
+        }
+    }
+}

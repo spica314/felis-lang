@@ -9,3 +9,8 @@
 #pub #use rc_share;
 #pub #use rc_read;
 #pub #use rc_release;
+
+// This structural marker is compiler-owned; user implementations are rejected.
+#pub #trait RcPayload : (t : Type[0]) -> Type[0] {}
+#bind_builtin "rc_read_shared" #as rc_read_shared;
+#pub #use rc_read_shared;

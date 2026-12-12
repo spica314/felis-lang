@@ -1,0 +1,122 @@
+#use std_core::primitive::i32::i32;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::bool::bool;
+#use std_core::primitive::bool::true;
+#use std_core::primitive::bool::false;
+#use std_core::primitive::bool::bool_and;
+#use std_core::result::Result;
+#use std_core::option::Option;
+#use owned_structures::CapacityError;
+#use owned_structures::StackI32;
+#use owned_structures::stack_new;
+#use owned_structures::stack_push;
+#use owned_structures::stack_pop;
+#use owned_structures::stack_len;
+#use owned_structures::stack_free;
+#use owned_structures::QueueI32;
+#use owned_structures::queue_new;
+#use owned_structures::queue_push;
+#use owned_structures::queue_pop;
+#use owned_structures::queue_len;
+#use owned_structures::queue_free;
+
+#fn new_stack : (capacity : i32) -> StackI32 {
+    #match stack_new capacity {
+        Result::ok _ _ value => value,
+        Result::err _ _ error => new_stack 0i32,
+    }
+}
+#fn new_queue : (capacity : i32) -> QueueI32 {
+    #match queue_new capacity {
+        Result::ok _ _ value => value,
+        Result::err _ _ error => new_queue 0i32,
+    }
+}
+#fn pushed : (result : Result () CapacityError) -> bool {
+    #match result { Result::ok _ _ unit => true, Result::err _ _ error => false, }
+}
+#fn popped : (result : Option i32) -> (expected : i32) -> bool {
+    #match result { Option::some _ value => i32_eq value expected, Option::none _ => false, }
+}
+#use std_core::io::IO;
+#use std_core::string::String;
+#use std_core::string::string_len;
+#use std_core::string::string_free;
+#use std_core::integer_text::parse_i32_decimal;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::bool::bool_not;
+#fn arg : (index : i32) -> i32 #with IO {
+    #let text <- IO::arg index;
+    #let (text, len) = string_len text;
+    #let (text, result) = parse_i32_decimal text 0i32 len;
+    string_free text;
+    #match result {
+        Result::ok _ _ value => value,
+        Result::err _ _ error => { #let _ <- IO::sys_exit 2i32; 0i32 },
+    }
+}
+#fn tag : (result : Result () CapacityError) -> i32 {
+    #match result {
+        Result::ok _ _ unit => 1i32,
+        Result::err _ _ error => #match error {
+            CapacityError::full => 0i32,
+            CapacityError::invalid_capacity => 2i32,
+        },
+    }
+}
+#fn pop_ok : (result : Option i32) -> (present : i32) -> (expected : i32) -> bool {
+    #match result {
+        Option::none _ => i32_eq present 0i32,
+        Option::some _ value => bool_and (i32_eq present 1i32) (i32_eq value expected),
+    }
+}
+#entrypoint main;
+#fn main : () #with IO {
+    #let kind <- arg 1i32;
+    #let capacity <- arg 2i32;
+    #let count <- arg 3i32;
+    #if i32_eq kind 0i32 {
+        #let value = new_stack capacity;
+        #let ok <- #loop (value : StackI32 = value) (step : i32 = 0i32) (index : i32 = 4i32) (ok : bool = true) {
+            #if i32_eq step count { stack_free value; #break ok; };
+            #let operation <- arg index;
+            #let item <- arg (i32_add index 1i32);
+            #let expected_tag <- arg (i32_add index 2i32);
+            #let expected_item <- arg (i32_add index 3i32);
+            #let expected_len <- arg (i32_add index 4i32);
+            #let (value, result_ok) = #if i32_eq operation 0i32 {
+                #let (value, result) = stack_push value item;
+                (value, i32_eq (tag result) expected_tag)
+            } #else {
+                #let (value, result) = stack_pop value;
+                (value, pop_ok result expected_tag expected_item)
+            };
+            #let (value, len) = stack_len value;
+            #let ok = bool_and ok (bool_and result_ok (i32_eq len expected_len));
+            #continue value (i32_add step 1i32) (i32_add index 5i32) ok;
+        };
+        #if bool_not ok { #let _ <- IO::sys_exit 1i32; };
+    } #else {
+        #let value = new_queue capacity;
+        #let ok <- #loop (value : QueueI32 = value) (step : i32 = 0i32) (index : i32 = 4i32) (ok : bool = true) {
+            #if i32_eq step count { queue_free value; #break ok; };
+            #let operation <- arg index;
+            #let item <- arg (i32_add index 1i32);
+            #let expected_tag <- arg (i32_add index 2i32);
+            #let expected_item <- arg (i32_add index 3i32);
+            #let expected_len <- arg (i32_add index 4i32);
+            #let (value, result_ok) = #if i32_eq operation 0i32 {
+                #let (value, result) = queue_push value item;
+                (value, i32_eq (tag result) expected_tag)
+            } #else {
+                #let (value, result) = queue_pop value;
+                (value, pop_ok result expected_tag expected_item)
+            };
+            #let (value, len) = queue_len value;
+            #let ok = bool_and ok (bool_and result_ok (i32_eq len expected_len));
+            #continue value (i32_add step 1i32) (i32_add index 5i32) ok;
+        };
+        #if bool_not ok { #let _ <- IO::sys_exit 1i32; };
+    };
+    ()
+}

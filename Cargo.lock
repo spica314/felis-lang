@@ -6,8 +6,21 @@ version = 4
 name = "neco-rs"
 version = "0.1.0"
 dependencies = [
+ "neco-rs-codegen",
  "neco-rs-elf",
+ "neco-rs-frontend",
+ "neco-rs-ir",
+ "neco-rs-json",
+ "neco-rs-linker",
  "neco-rs-parser",
+]
+
+[[package]]
+name = "neco-rs-codegen"
+version = "0.1.0"
+dependencies = [
+ "neco-rs-ir",
+ "neco-rs-linker",
 ]
 
 [[package]]
@@ -15,12 +28,39 @@ name = "neco-rs-elf"
 version = "0.1.0"
 
 [[package]]
+name = "neco-rs-frontend"
+version = "0.1.0"
+dependencies = [
+ "neco-rs-ir",
+ "neco-rs-parser",
+]
+
+[[package]]
+name = "neco-rs-ir"
+version = "0.1.0"
+dependencies = [
+ "neco-rs-source",
+]
+
+[[package]]
 name = "neco-rs-json"
 version = "0.1.0"
+
+[[package]]
+name = "neco-rs-linker"
+version = "0.1.0"
+dependencies = [
+ "neco-rs-elf",
+]
 
 [[package]]
 name = "neco-rs-parser"
 version = "0.1.0"
 dependencies = [
  "neco-rs-json",
+ "neco-rs-source",
 ]
+
+[[package]]
+name = "neco-rs-source"
+version = "0.1.0"

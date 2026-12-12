@@ -1,0 +1,3835 @@
+#use std_core::option::Option;
+#use std_core::primitive::i32::i32_mod;
+#use plamo-math::block::JoinedTailEntries;
+#use plamo-math::block::QkvPairEntries;
+#use plamo-math::block::JoinedAttentionEntries;
+#use plamo-math::packed::TailModules;
+#use plamo-math::block::LayerAttention;
+#use plamo-math::greedy::SelectionEntries;
+#use plamo-math::block::MlpEntries;
+#use std_core::primitive::array::ArrayVL;
+#use std_core::primitive::array::arrayvl_new;
+#use std_core::primitive::array::array_get;
+#use std_core::primitive::array::array_set;
+#use std_core::primitive::array::array_free;
+#use std_core::io::IO;
+#use std_core::result::Result;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_sub;
+#use std_core::primitive::i32::i32_mul;
+#use std_core::primitive::i32::i32_div;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_lt;
+#use std_core::primitive::i32::i32_gt;
+#use std_core::primitive::bool::bool_not;
+#use plamo-math::Buffer;
+#use plamo-math::free;
+#use plamo-math::NormKernel;
+#use plamo-math::ops::length;
+#use plamo-math::ops::require;
+#use plamo-math::block::Block;
+#use plamo-math::block::Cache;
+#use plamo-math::block::block_free;
+#use plamo-math::block::cache_free;
+#use plamo-math::block::cache_reset;
+#use plamo-math::block::cache_new;
+#use plamo-math::block::block_step_with_scratch;
+#use plamo-math::block::LayerScratch;
+#use plamo-math::block::CacheEntries;
+#use plamo-math::ops::ProjectKernel;
+#use plamo-math::ops::KernelEntry;
+#use plamo-math::ops::AttentionEntries;
+
+// Fixed 16-block product. The checked constructor validates tags0..15.
+// A fixed product also avoids recursive owner conversion at API boundaries.
+#pub #type Blocks : Type[0] {
+    #pub blocks : Block ->
+        Block ->
+        Block ->
+        Block ->
+        Block ->
+        Block ->
+        Block ->
+        Block ->
+        Block ->
+        Block ->
+        Block ->
+        Block ->
+        Block ->
+        Block ->
+        Block ->
+        Block ->
+        Blocks,
+}
+#type Layers : Type[0] {
+    layers : Block ->
+        Cache ->
+        Block ->
+        Cache ->
+        Block ->
+        Cache ->
+        Block ->
+        Cache ->
+        Block ->
+        Cache ->
+        Block ->
+        Cache ->
+        Block ->
+        Cache ->
+        Block ->
+        Cache ->
+        Block ->
+        Cache ->
+        Block ->
+        Cache ->
+        Block ->
+        Cache ->
+        Block ->
+        Cache ->
+        Block ->
+        Cache ->
+        Block ->
+        Cache ->
+        Block ->
+        Cache ->
+        Block ->
+        Cache ->
+        Layers,
+}
+#pub #type Session : Type[0] {
+    session : i32 ->
+        i32 ->
+        i32 ->
+        i32 ->
+        Buffer ->
+        Buffer ->
+        Head ->
+        Layers ->
+        SessionKernels ->
+        LayerScratch ->
+        PrefixModuleCache ->
+        PrefixScratchCache ->
+        Session,
+}
+#type PrefixModuleCache : Type[0] {
+    disabled : () -> PrefixModuleCache,
+    empty : () -> PrefixModuleCache,
+    ready : i32 -> plamo-math::prefix::Modules -> PrefixModuleCache,
+}
+#type PrefixScratchCache : Type[0] {
+    disabled : () -> PrefixScratchCache,
+    empty : () -> PrefixScratchCache,
+    ready : i32 -> plamo-math::prefix::Chunk -> PrefixScratchCache,
+}
+#use plamo-math::packed::PackedHead;
+#type Head : Type[0] {
+    f32_head : Buffer -> Head,
+    bf16 : PackedHead -> Head,
+}
+#type AttentionModules : Type[0] {
+    modules : i64 ->
+        i64 ->
+        i64 ->
+        i64 ->
+        i64 ->
+        i64 ->
+        i64 ->
+        i64 ->
+        i64 ->
+        i64 ->
+        i64 ->
+        i64 ->
+        AttentionModules,
+}
+#type CacheModules : Type[0] {
+    modules : i64 ->
+        i64 ->
+        i64 ->
+        i64 ->
+        i64 ->
+        i64 ->
+        i64 ->
+        i64 ->
+        AttentionModules ->
+        CacheModules,
+}
+// Modules stay owned by the session while layers borrow the individual entries.
+#type MlpModules : Type[0] {
+    modules : i64 -> i64 -> i64 -> i64 -> i64 -> i64 -> MlpEntries -> MlpModules,
+}
+#type SelectionModules : Type[0] {
+    modules : i64 -> i64 -> SelectionEntries -> i64 -> i64 -> i64 -> i64 -> SelectionModules,
+}
+#type QkvPairModules : Type[0] {
+    modules : i64 ->
+        i64 ->
+        i64 ->
+        i64 ->
+        i64 ->
+        i64 ->
+        i64 ->
+        i64 ->
+        i64 ->
+        i64 ->
+        i64 ->
+        QkvPairEntries ->
+        QkvPairModules,
+}
+#type JoinedLayerModules : Type[0] {
+    modules : i64 ->
+        i64 ->
+        i64 ->
+        i64 ->
+        i64 ->
+        i64 ->
+        i64 ->
+        i64 ->
+        i64 ->
+        i64 ->
+        i64 ->
+        i64 ->
+        i64 ->
+        i64 ->
+        i64 ->
+        i64 ->
+        i64 ->
+        i64 ->
+        i64 ->
+        i64 ->
+        JoinedAttentionEntries ->
+        JoinedTailEntries ->
+        i64 ->
+        i64 ->
+        i64 ->
+        JoinedLayerModules,
+}
+#type LayerModules : Type[0] {
+    modules : i64 ->
+        i64 ->
+        i64 ->
+        i64 ->
+        i64 ->
+        i64 ->
+        i64 ->
+        i64 ->
+        i64 ->
+        i64 ->
+        i64 ->
+        QkvPairModules ->
+        JoinedLayerModules ->
+        LayerAttention ->
+        LayerModules,
+}
+#type SessionKernels : Type[0] {
+    kernels : i64 ->
+        NormKernel ->
+        i64 ->
+        i64 ->
+        i64 ->
+        i64 ->
+        i64 ->
+        i64 ->
+        CacheModules ->
+        MlpModules ->
+        SelectionModules ->
+        LayerModules ->
+        TailModules ->
+        SessionKernels,
+}
+#pub #fn blocks_free : (bs : Blocks) -> () #with IO {
+    #match bs {
+        Blocks::blocks b0 b1 b2 b3 b4 b5 b6 b7 b8 b9 b10 b11 b12 b13 b14 b15 =>
+            {
+                #let _ <- block_free b0;
+                #let _ <- block_free b1;
+                #let _ <- block_free b2;
+                #let _ <- block_free b3;
+                #let _ <- block_free b4;
+                #let _ <- block_free b5;
+                #let _ <- block_free b6;
+                #let _ <- block_free b7;
+                #let _ <- block_free b8;
+                #let _ <- block_free b9;
+                #let _ <- block_free b10;
+                #let _ <- block_free b11;
+                #let _ <- block_free b12;
+                #let _ <- block_free b13;
+                #let _ <- block_free b14;
+                #let _ <- block_free b15;
+                ()
+            },
+    }
+}
+#fn validate_blocks : (bs : Blocks) -> (hidden : i32) -> (unused : i32) -> (Blocks, bool) {
+    #match bs {
+        Blocks::blocks b0 b1 b2 b3 b4 b5 b6 b7 b8 b9 b10 b11 b12 b13 b14 b15 =>
+            {
+                #let valid = true;
+                #let (b0, h, l) = plamo-math::block::block_geometry b0;
+                #let valid = #if valid { #if i32_eq h hidden { i32_eq l 0i32 } #else { false } }
+                    #else { false };
+                #let (b1, h, l) = plamo-math::block::block_geometry b1;
+                #let valid = #if valid { #if i32_eq h hidden { i32_eq l 1i32 } #else { false } }
+                    #else { false };
+                #let (b2, h, l) = plamo-math::block::block_geometry b2;
+                #let valid = #if valid { #if i32_eq h hidden { i32_eq l 2i32 } #else { false } }
+                    #else { false };
+                #let (b3, h, l) = plamo-math::block::block_geometry b3;
+                #let valid = #if valid { #if i32_eq h hidden { i32_eq l 3i32 } #else { false } }
+                    #else { false };
+                #let (b4, h, l) = plamo-math::block::block_geometry b4;
+                #let valid = #if valid { #if i32_eq h hidden { i32_eq l 4i32 } #else { false } }
+                    #else { false };
+                #let (b5, h, l) = plamo-math::block::block_geometry b5;
+                #let valid = #if valid { #if i32_eq h hidden { i32_eq l 5i32 } #else { false } }
+                    #else { false };
+                #let (b6, h, l) = plamo-math::block::block_geometry b6;
+                #let valid = #if valid { #if i32_eq h hidden { i32_eq l 6i32 } #else { false } }
+                    #else { false };
+                #let (b7, h, l) = plamo-math::block::block_geometry b7;
+                #let valid = #if valid { #if i32_eq h hidden { i32_eq l 7i32 } #else { false } }
+                    #else { false };
+                #let (b8, h, l) = plamo-math::block::block_geometry b8;
+                #let valid = #if valid { #if i32_eq h hidden { i32_eq l 8i32 } #else { false } }
+                    #else { false };
+                #let (b9, h, l) = plamo-math::block::block_geometry b9;
+                #let valid = #if valid { #if i32_eq h hidden { i32_eq l 9i32 } #else { false } }
+                    #else { false };
+                #let (b10, h, l) = plamo-math::block::block_geometry b10;
+                #let valid = #if valid { #if i32_eq h hidden { i32_eq l 10i32 } #else { false } }
+                    #else { false };
+                #let (b11, h, l) = plamo-math::block::block_geometry b11;
+                #let valid = #if valid { #if i32_eq h hidden { i32_eq l 11i32 } #else { false } }
+                    #else { false };
+                #let (b12, h, l) = plamo-math::block::block_geometry b12;
+                #let valid = #if valid { #if i32_eq h hidden { i32_eq l 12i32 } #else { false } }
+                    #else { false };
+                #let (b13, h, l) = plamo-math::block::block_geometry b13;
+                #let valid = #if valid { #if i32_eq h hidden { i32_eq l 13i32 } #else { false } }
+                    #else { false };
+                #let (b14, h, l) = plamo-math::block::block_geometry b14;
+                #let valid = #if valid { #if i32_eq h hidden { i32_eq l 14i32 } #else { false } }
+                    #else { false };
+                #let (b15, h, l) = plamo-math::block::block_geometry b15;
+                #let valid = #if valid { #if i32_eq h hidden { i32_eq l 15i32 } #else { false } }
+                    #else { false };
+                (Blocks::blocks b0 b1 b2 b3 b4 b5 b6 b7 b8 b9 b10 b11 b12 b13 b14 b15, valid)
+            },
+    }
+}
+#fn make_layers : (bs : Blocks) -> (capacity : i32) -> (window : i32) -> (unused : i32) -> Layers
+    #with IO
+{
+    #match bs {
+        Blocks::blocks b0 b1 b2 b3 b4 b5 b6 b7 b8 b9 b10 b11 b12 b13 b14 b15 =>
+            {
+                #let r <- cache_new capacity window 0i32;
+                #let c0 <- #match r {
+                    Result::ok _ _ c => c,
+                    Result::err _ _ _ =>
+                        {
+                            #let _ <- IO::panic "session cache invariant";
+                        },
+                };
+                #let r <- cache_new capacity window 1i32;
+                #let c1 <- #match r {
+                    Result::ok _ _ c => c,
+                    Result::err _ _ _ =>
+                        {
+                            #let _ <- IO::panic "session cache invariant";
+                        },
+                };
+                #let r <- cache_new capacity window 2i32;
+                #let c2 <- #match r {
+                    Result::ok _ _ c => c,
+                    Result::err _ _ _ =>
+                        {
+                            #let _ <- IO::panic "session cache invariant";
+                        },
+                };
+                #let r <- cache_new capacity window 3i32;
+                #let c3 <- #match r {
+                    Result::ok _ _ c => c,
+                    Result::err _ _ _ =>
+                        {
+                            #let _ <- IO::panic "session cache invariant";
+                        },
+                };
+                #let r <- cache_new capacity window 4i32;
+                #let c4 <- #match r {
+                    Result::ok _ _ c => c,
+                    Result::err _ _ _ =>
+                        {
+                            #let _ <- IO::panic "session cache invariant";
+                        },
+                };
+                #let r <- cache_new capacity window 5i32;
+                #let c5 <- #match r {
+                    Result::ok _ _ c => c,
+                    Result::err _ _ _ =>
+                        {
+                            #let _ <- IO::panic "session cache invariant";
+                        },
+                };
+                #let r <- cache_new capacity window 6i32;
+                #let c6 <- #match r {
+                    Result::ok _ _ c => c,
+                    Result::err _ _ _ =>
+                        {
+                            #let _ <- IO::panic "session cache invariant";
+                        },
+                };
+                #let r <- cache_new capacity window 7i32;
+                #let c7 <- #match r {
+                    Result::ok _ _ c => c,
+                    Result::err _ _ _ =>
+                        {
+                            #let _ <- IO::panic "session cache invariant";
+                        },
+                };
+                #let r <- cache_new capacity window 8i32;
+                #let c8 <- #match r {
+                    Result::ok _ _ c => c,
+                    Result::err _ _ _ =>
+                        {
+                            #let _ <- IO::panic "session cache invariant";
+                        },
+                };
+                #let r <- cache_new capacity window 9i32;
+                #let c9 <- #match r {
+                    Result::ok _ _ c => c,
+                    Result::err _ _ _ =>
+                        {
+                            #let _ <- IO::panic "session cache invariant";
+                        },
+                };
+                #let r <- cache_new capacity window 10i32;
+                #let c10 <- #match r {
+                    Result::ok _ _ c => c,
+                    Result::err _ _ _ =>
+                        {
+                            #let _ <- IO::panic "session cache invariant";
+                        },
+                };
+                #let r <- cache_new capacity window 11i32;
+                #let c11 <- #match r {
+                    Result::ok _ _ c => c,
+                    Result::err _ _ _ =>
+                        {
+                            #let _ <- IO::panic "session cache invariant";
+                        },
+                };
+                #let r <- cache_new capacity window 12i32;
+                #let c12 <- #match r {
+                    Result::ok _ _ c => c,
+                    Result::err _ _ _ =>
+                        {
+                            #let _ <- IO::panic "session cache invariant";
+                        },
+                };
+                #let r <- cache_new capacity window 13i32;
+                #let c13 <- #match r {
+                    Result::ok _ _ c => c,
+                    Result::err _ _ _ =>
+                        {
+                            #let _ <- IO::panic "session cache invariant";
+                        },
+                };
+                #let r <- cache_new capacity window 14i32;
+                #let c14 <- #match r {
+                    Result::ok _ _ c => c,
+                    Result::err _ _ _ =>
+                        {
+                            #let _ <- IO::panic "session cache invariant";
+                        },
+                };
+                #let r <- cache_new capacity window 15i32;
+                #let c15 <- #match r {
+                    Result::ok _ _ c => c,
+                    Result::err _ _ _ =>
+                        {
+                            #let _ <- IO::panic "session cache invariant";
+                        },
+                };
+                Layers::layers
+                    b0
+                    c0
+                    b1
+                    c1
+                    b2
+                    c2
+                    b3
+                    c3
+                    b4
+                    c4
+                    b5
+                    c5
+                    b6
+                    c6
+                    b7
+                    c7
+                    b8
+                    c8
+                    b9
+                    c9
+                    b10
+                    c10
+                    b11
+                    c11
+                    b12
+                    c12
+                    b13
+                    c13
+                    b14
+                    c14
+                    b15
+                    c15
+            },
+    }
+}
+// Rejection returns every owner before any device allocation. window<2048 is diagnostic only.
+#fn reserve_layer_caches : (layers : Layers) -> Layers #with IO {
+    #match layers {
+        Layers::layers b0 c0 b1 c1 b2 c2 b3 c3 b4 c4 b5 c5 b6 c6 b7 c7 b8 c8 b9 c9 b10 c10 b11 c11
+            b12 c12 b13 c13 b14 c14 b15 c15 =>
+            {
+                #let c0 <- plamo-math::block::cache_reserve c0;
+                #let c1 <- plamo-math::block::cache_reserve c1;
+                #let c2 <- plamo-math::block::cache_reserve c2;
+                #let c3 <- plamo-math::block::cache_reserve c3;
+                #let c4 <- plamo-math::block::cache_reserve c4;
+                #let c5 <- plamo-math::block::cache_reserve c5;
+                #let c6 <- plamo-math::block::cache_reserve c6;
+                #let c7 <- plamo-math::block::cache_reserve c7;
+                #let c8 <- plamo-math::block::cache_reserve c8;
+                #let c9 <- plamo-math::block::cache_reserve c9;
+                #let c10 <- plamo-math::block::cache_reserve c10;
+                #let c11 <- plamo-math::block::cache_reserve c11;
+                #let c12 <- plamo-math::block::cache_reserve c12;
+                #let c13 <- plamo-math::block::cache_reserve c13;
+                #let c14 <- plamo-math::block::cache_reserve c14;
+                #let c15 <- plamo-math::block::cache_reserve c15;
+                Layers::layers
+                    b0
+                    c0
+                    b1
+                    c1
+                    b2
+                    c2
+                    b3
+                    c3
+                    b4
+                    c4
+                    b5
+                    c5
+                    b6
+                    c6
+                    b7
+                    c7
+                    b8
+                    c8
+                    b9
+                    c9
+                    b10
+                    c10
+                    b11
+                    c11
+                    b12
+                    c12
+                    b13
+                    c13
+                    b14
+                    c14
+                    b15
+                    c15
+            },
+    }
+}
+#pub #fn new_checked : (embedding : Buffer) ->
+    (norm : Buffer) ->
+    (head : Buffer) ->
+    (blocks : Blocks) ->
+    (hidden : i32) ->
+    (vocab : i32) ->
+    (capacity : i32) ->
+    (window : i32) ->
+    Result Session (Buffer, Buffer, Buffer, Blocks)
+    #with IO
+{
+    #let (embedding, en) = length embedding;
+    #let (norm, nn) = length norm;
+    #let (head, hn) = length head;
+    #let geometry = #if i32_lt hidden 1i32 { false } #else #if i32_gt hidden 1536i32 { false } #else
+        #if i32_lt vocab 1i32 { false } #else #if i32_gt vocab 107520i32 { false } #else #if i32_lt
+            capacity
+            1i32 { false } #else #if i32_gt capacity (plamo-math::shape::context_capacity ()) {
+        false
+    } #else #if i32_lt window 1i32 { false } #else #if i32_gt window 2048i32 { false } #else #if
+        i32_gt window capacity { false } #else { true };
+    #let (blocks, valid) = validate_blocks blocks hidden 0i32;
+    #let valid = #if geometry {
+        #if valid {
+            #if i32_eq en (i32_mul hidden vocab) {
+                #if i32_eq hn en { i32_eq nn hidden } #else { false }
+            } #else { false }
+        } #else { false }
+    } #else { false };
+    #if bool_not valid {
+        Result::err Session (Buffer, Buffer, Buffer, Blocks) (embedding, norm, head, blocks)
+    } #else {
+        #let layers <- make_layers blocks capacity window 0i32;
+        #let (norm_module, norm_kernel) <- plamo-math::load_norm_kernel ();
+        #let (status, project_module) <- plamo-math::inference_ptx::load_project_module ();
+        #let _ <- check status;
+        #let project_entry <- lookup_entry project_module "project";
+        #let (status, slice_module) <- plamo-math::inference_ptx::load_slice_module ();
+        #let _ <- check status;
+        #let slice_entry <- lookup_entry slice_module "slice";
+        #let (status, split_module) <- plamo-math::inference_ptx::load_split_qkv_module ();
+        #let _ <- check status;
+        #let split_entry <- lookup_entry split_module "split_qkv";
+        #let cache_modules <- load_cache_modules ();
+        #let mlp_modules <- load_mlp_modules ();
+        #let selection <- load_selection_modules ();
+        #let layer_modules <- load_layer_modules ();
+        #let tail_modules <- plamo-math::packed::load_tail_modules ();
+        #let kernels = SessionKernels::kernels
+            norm_module
+            norm_kernel
+            project_module
+            project_entry
+            slice_module
+            slice_entry
+            split_module
+            split_entry
+            cache_modules
+            mlp_modules
+            selection
+            layer_modules
+            tail_modules;
+        Result::ok
+            Session
+            (Buffer, Buffer, Buffer, Blocks)
+            (
+                Session::session
+                    hidden
+                    vocab
+                    capacity
+                    0i32
+                    embedding
+                    norm
+                    (Head::f32_head head)
+                    layers
+                    kernels
+                    (LayerScratch::none ())
+                    (PrefixModuleCache::disabled ())
+                    (PrefixScratchCache::disabled ())
+            )
+    }
+}
+#fn layers_free : (ls : Layers) -> () #with IO {
+    #match ls {
+        Layers::layers b0 c0 b1 c1 b2 c2 b3 c3 b4 c4 b5 c5 b6 c6 b7 c7 b8 c8 b9 c9 b10 c10 b11 c11
+            b12 c12 b13 c13 b14 c14 b15 c15 =>
+            {
+                #let _ <- cache_free c0;
+                #let _ <- block_free b0;
+                #let _ <- cache_free c1;
+                #let _ <- block_free b1;
+                #let _ <- cache_free c2;
+                #let _ <- block_free b2;
+                #let _ <- cache_free c3;
+                #let _ <- block_free b3;
+                #let _ <- cache_free c4;
+                #let _ <- block_free b4;
+                #let _ <- cache_free c5;
+                #let _ <- block_free b5;
+                #let _ <- cache_free c6;
+                #let _ <- block_free b6;
+                #let _ <- cache_free c7;
+                #let _ <- block_free b7;
+                #let _ <- cache_free c8;
+                #let _ <- block_free b8;
+                #let _ <- cache_free c9;
+                #let _ <- block_free b9;
+                #let _ <- cache_free c10;
+                #let _ <- block_free b10;
+                #let _ <- cache_free c11;
+                #let _ <- block_free b11;
+                #let _ <- cache_free c12;
+                #let _ <- block_free b12;
+                #let _ <- cache_free c13;
+                #let _ <- block_free b13;
+                #let _ <- cache_free c14;
+                #let _ <- block_free b14;
+                #let _ <- cache_free c15;
+                #let _ <- block_free b15;
+                ()
+            },
+    }
+}
+#fn layers_reset : (ls : Layers) -> Layers #with IO {
+    #match ls {
+        Layers::layers b0 c0 b1 c1 b2 c2 b3 c3 b4 c4 b5 c5 b6 c6 b7 c7 b8 c8 b9 c9 b10 c10 b11 c11
+            b12 c12 b13 c13 b14 c14 b15 c15 =>
+            {
+                #let c0 <- cache_reset c0;
+                #let c1 <- cache_reset c1;
+                #let c2 <- cache_reset c2;
+                #let c3 <- cache_reset c3;
+                #let c4 <- cache_reset c4;
+                #let c5 <- cache_reset c5;
+                #let c6 <- cache_reset c6;
+                #let c7 <- cache_reset c7;
+                #let c8 <- cache_reset c8;
+                #let c9 <- cache_reset c9;
+                #let c10 <- cache_reset c10;
+                #let c11 <- cache_reset c11;
+                #let c12 <- cache_reset c12;
+                #let c13 <- cache_reset c13;
+                #let c14 <- cache_reset c14;
+                #let c15 <- cache_reset c15;
+                Layers::layers
+                    b0
+                    c0
+                    b1
+                    c1
+                    b2
+                    c2
+                    b3
+                    c3
+                    b4
+                    c4
+                    b5
+                    c5
+                    b6
+                    c6
+                    b7
+                    c7
+                    b8
+                    c8
+                    b9
+                    c9
+                    b10
+                    c10
+                    b11
+                    c11
+                    b12
+                    c12
+                    b13
+                    c13
+                    b14
+                    c14
+                    b15
+                    c15
+            },
+    }
+}
+#pub #fn session_free : (s : Session) -> () #with IO {
+    #match s {
+        Session::session _ _ _ _ e n h ls
+            (
+                SessionKernels::kernels norm_module _ project_module _ slice_module _ split_module _
+                    cache_modules mlp_modules selection layer_modules tail_modules
+            ) scratch prefix_modules prefix_scratch =>
+            {
+                #let _ <- free_prefix_scratch prefix_scratch;
+                #let _ <- #match prefix_modules {
+                    PrefixModuleCache::ready _ mods => plamo-math::prefix::unload mods,
+                    PrefixModuleCache::disabled _ => (),
+                    PrefixModuleCache::empty _ => (),
+                };
+                #let _ <- plamo-math::block::layer_scratch_free scratch;
+                #let _ <- layers_free ls;
+                #let _ <- free e;
+                #let _ <- free n;
+                #let _ <- #match h {
+                    Head::f32_head h => free h,
+                    Head::bf16 h => plamo-math::packed::free_head h,
+                };
+                #let _ <- unload_cache_modules cache_modules;
+                #let _ <- unload_mlp_modules mlp_modules;
+                #let _ <- unload_selection_modules selection;
+                #let _ <- unload_layer_modules layer_modules;
+                #let _ <- plamo-math::packed::unload_tail_modules tail_modules;
+                #let status <- IO::cu_module_unload split_module;
+                #let _ <- check status;
+                #let status <- IO::cu_module_unload slice_module;
+                #let _ <- check status;
+                #let status <- IO::cu_module_unload project_module;
+                #let _ <- check status;
+                plamo-math::unload_norm_module norm_module
+            },
+    }
+}
+#pub #fn prepack_prefill_gates : (s : Session) -> Session #with IO {
+    prepack_prefill_weights s true false
+}
+
+// Opt in once for a resident packed-model session. A failed cache allocation
+// keeps that block's ordinary on-demand packing path available.
+#pub #fn prepack_prefill_weights : (s : Session) -> (gate : bool) -> (down : bool) -> Session
+    #with IO
+{
+    #if bool_not (bool_or gate down) { s } #else {
+        #match s {
+            Session::session hidden vocab cap pos e n h ls kernels scratch prefix_modules
+                prefix_scratch =>
+                {
+                    #let (status, module) <- plamo-math::tensor_ptx::load_pack_prefill_weights ();
+                    #let _ <- check status;
+                    #let entry <- lookup_entry module "pack_prefill_weights";
+                    #let ls <- prepack_prefill_weight_layers ls entry gate down;
+                    #let status <- IO::cu_ctx_synchronize;
+                    #let _ <- check status;
+                    #let status <- IO::cu_module_unload module;
+                    #let _ <- check status;
+                    Session::session
+                        hidden
+                        vocab
+                        cap
+                        pos
+                        e
+                        n
+                        h
+                        ls
+                        kernels
+                        scratch
+                        prefix_modules
+                        prefix_scratch
+                },
+        }
+    }
+}
+#fn prepack_prefill_weight_layers : (ls : Layers) ->
+    (entry : i64) ->
+    (gate : bool) ->
+    (down : bool) ->
+    Layers
+    #with IO
+{
+    #match ls {
+        Layers::layers b0 c0 b1 c1 b2 c2 b3 c3 b4 c4 b5 c5 b6 c6 b7 c7 b8 c8 b9 c9 b10 c10 b11 c11
+            b12 c12 b13 c13 b14 c14 b15 c15 =>
+            {
+                #let b0 <- plamo-math::block::prepack_prefill_weights b0 entry gate down;
+                #let b1 <- plamo-math::block::prepack_prefill_weights b1 entry gate down;
+                #let b2 <- plamo-math::block::prepack_prefill_weights b2 entry gate down;
+                #let b3 <- plamo-math::block::prepack_prefill_weights b3 entry gate down;
+                #let b4 <- plamo-math::block::prepack_prefill_weights b4 entry gate down;
+                #let b5 <- plamo-math::block::prepack_prefill_weights b5 entry gate down;
+                #let b6 <- plamo-math::block::prepack_prefill_weights b6 entry gate down;
+                #let b7 <- plamo-math::block::prepack_prefill_weights b7 entry gate down;
+                #let b8 <- plamo-math::block::prepack_prefill_weights b8 entry gate down;
+                #let b9 <- plamo-math::block::prepack_prefill_weights b9 entry gate down;
+                #let b10 <- plamo-math::block::prepack_prefill_weights b10 entry gate down;
+                #let b11 <- plamo-math::block::prepack_prefill_weights b11 entry gate down;
+                #let b12 <- plamo-math::block::prepack_prefill_weights b12 entry gate down;
+                #let b13 <- plamo-math::block::prepack_prefill_weights b13 entry gate down;
+                #let b14 <- plamo-math::block::prepack_prefill_weights b14 entry gate down;
+                #let b15 <- plamo-math::block::prepack_prefill_weights b15 entry gate down;
+                Layers::layers
+                    b0
+                    c0
+                    b1
+                    c1
+                    b2
+                    c2
+                    b3
+                    c3
+                    b4
+                    c4
+                    b5
+                    c5
+                    b6
+                    c6
+                    b7
+                    c7
+                    b8
+                    c8
+                    b9
+                    c9
+                    b10
+                    c10
+                    b11
+                    c11
+                    b12
+                    c12
+                    b13
+                    c13
+                    b14
+                    c14
+                    b15
+                    c15
+            },
+    }
+}
+
+// Retain the most recently used long-prefill module set across requests.
+#pub #fn cache_prefill_modules : (s : Session) -> Session {
+    #match s {
+        Session::session hidden vocab cap pos e n h ls kernels scratch prefix_modules
+            prefix_scratch =>
+            {
+                #let prefix_modules = #match prefix_modules {
+                    PrefixModuleCache::disabled _ => PrefixModuleCache::empty (),
+                    current => current,
+                };
+                Session::session
+                    hidden
+                    vocab
+                    cap
+                    pos
+                    e
+                    n
+                    h
+                    ls
+                    kernels
+                    scratch
+                    prefix_modules
+                    prefix_scratch
+            },
+    }
+}
+
+// Keep a single batch workspace and replace it when the padded size changes.
+#pub #fn cache_prefill_scratch : (s : Session) -> Session {
+    #match s {
+        Session::session hidden vocab cap pos e n h ls kernels scratch prefix_modules
+            prefix_scratch =>
+            {
+                #let prefix_scratch = #match prefix_scratch {
+                    PrefixScratchCache::disabled _ => PrefixScratchCache::empty (),
+                    current => current,
+                };
+                Session::session
+                    hidden
+                    vocab
+                    cap
+                    pos
+                    e
+                    n
+                    h
+                    ls
+                    kernels
+                    scratch
+                    prefix_modules
+                    prefix_scratch
+            },
+    }
+}
+
+#pub #fn reset : (s : Session) -> Session #with IO {
+    #match s {
+        Session::session hidden vocab cap _ e n h ls kernels scratch prefix_modules
+            prefix_scratch =>
+            {
+                #let ls <- layers_reset ls;
+                Session::session
+                    hidden
+                    vocab
+                    cap
+                    0i32
+                    e
+                    n
+                    h
+                    ls
+                    kernels
+                    scratch
+                    prefix_modules
+                    prefix_scratch
+            },
+    }
+}
+#pub #fn position : (s : Session) -> (Session, i32) {
+    #match s {
+        Session::session hidden vocab cap pos e n h ls kernels scratch prefix_modules
+            prefix_scratch =>
+            (
+                Session::session
+                    hidden
+                    vocab
+                    cap
+                    pos
+                    e
+                    n
+                    h
+                    ls
+                    kernels
+                    scratch
+                    prefix_modules
+                    prefix_scratch,
+                pos
+            ),
+    }
+}
+// Optional host snapshots of post-residual outputs, layer-major. No retained
+// device alias and no transfers for the ordinary generation/step API.
+#fn capture_layer : (x : Buffer) ->
+    (trace : ArrayVL f32) ->
+    (enabled : bool) ->
+    (layer : i32) ->
+    (Buffer, ArrayVL f32)
+    #with IO
+{
+    #if bool_not enabled { (x, trace) } #else {
+        #let (x, n) = length x;
+        #let (x, host) <- plamo-math::download x;
+        #let (host, trace) = #loop
+            (host : ArrayVL f32 = host)
+            (trace : ArrayVL f32 = trace)
+            (i : i32 = 0i32)
+        {
+            #if i32_eq i n {
+                #break (host, trace);
+            };
+            #let (host, v) = array_get host i;
+            #continue host (array_set trace (i32_add (i32_mul layer n) i) v) (i32_add i 1i32);
+        };
+        array_free host;
+        (x, trace)
+    }
+}
+#fn run_layers : (ls : Layers) ->
+    (x : Buffer) ->
+    (pos : i32) ->
+    (capture : bool) ->
+    (wait : bool) ->
+    (trace : ArrayVL f32) ->
+    (kernel : NormKernel) ->
+    (project : ProjectKernel) ->
+    (split : KernelEntry) ->
+    (entries : CacheEntries) ->
+    (pair : KernelEntry) ->
+    (mlp : MlpEntries) ->
+    (scratch : LayerScratch) ->
+    (Layers, Buffer, ArrayVL f32, LayerScratch)
+    #with IO
+{
+    #match ls {
+        Layers::layers b0 c0 b1 c1 b2 c2 b3 c3 b4 c4 b5 c5 b6 c6 b7 c7 b8 c8 b9 c9 b10 c10 b11 c11
+            b12 c12 b13 c13 b14 c14 b15 c15 =>
+            {
+                #let (b0, c0, x, r, scratch) <- block_step_with_scratch
+                    b0
+                    c0
+                    x
+                    pos
+                    kernel
+                    project
+                    split
+                    entries
+                    pair
+                    mlp
+                    scratch
+                    capture;
+                #let y <- require r;
+                #let scratch <- plamo-math::block::reclaim_layer_input scratch x;
+                #let x = y;
+                #let (x, trace) <- capture_layer x trace capture 0i32;
+                #let (b1, c1, x, r, scratch) <- block_step_with_scratch
+                    b1
+                    c1
+                    x
+                    pos
+                    kernel
+                    project
+                    split
+                    entries
+                    pair
+                    mlp
+                    scratch
+                    capture;
+                #let y <- require r;
+                #let scratch <- plamo-math::block::reclaim_layer_input scratch x;
+                #let x = y;
+                #let (x, trace) <- capture_layer x trace capture 1i32;
+                #let (b2, c2, x, r, scratch) <- block_step_with_scratch
+                    b2
+                    c2
+                    x
+                    pos
+                    kernel
+                    project
+                    split
+                    entries
+                    pair
+                    mlp
+                    scratch
+                    capture;
+                #let y <- require r;
+                #let scratch <- plamo-math::block::reclaim_layer_input scratch x;
+                #let x = y;
+                #let (x, trace) <- capture_layer x trace capture 2i32;
+                #let (b3, c3, x, r, scratch) <- block_step_with_scratch
+                    b3
+                    c3
+                    x
+                    pos
+                    kernel
+                    project
+                    split
+                    entries
+                    pair
+                    mlp
+                    scratch
+                    capture;
+                #let y <- require r;
+                #let scratch <- plamo-math::block::reclaim_layer_input scratch x;
+                #let x = y;
+                #let (x, trace) <- capture_layer x trace capture 3i32;
+                #let (b4, c4, x, r, scratch) <- block_step_with_scratch
+                    b4
+                    c4
+                    x
+                    pos
+                    kernel
+                    project
+                    split
+                    entries
+                    pair
+                    mlp
+                    scratch
+                    capture;
+                #let y <- require r;
+                #let scratch <- plamo-math::block::reclaim_layer_input scratch x;
+                #let x = y;
+                #let (x, trace) <- capture_layer x trace capture 4i32;
+                #let (b5, c5, x, r, scratch) <- block_step_with_scratch
+                    b5
+                    c5
+                    x
+                    pos
+                    kernel
+                    project
+                    split
+                    entries
+                    pair
+                    mlp
+                    scratch
+                    capture;
+                #let y <- require r;
+                #let scratch <- plamo-math::block::reclaim_layer_input scratch x;
+                #let x = y;
+                #let (x, trace) <- capture_layer x trace capture 5i32;
+                #let (b6, c6, x, r, scratch) <- block_step_with_scratch
+                    b6
+                    c6
+                    x
+                    pos
+                    kernel
+                    project
+                    split
+                    entries
+                    pair
+                    mlp
+                    scratch
+                    capture;
+                #let y <- require r;
+                #let scratch <- plamo-math::block::reclaim_layer_input scratch x;
+                #let x = y;
+                #let (x, trace) <- capture_layer x trace capture 6i32;
+                #let (b7, c7, x, r, scratch) <- block_step_with_scratch
+                    b7
+                    c7
+                    x
+                    pos
+                    kernel
+                    project
+                    split
+                    entries
+                    pair
+                    mlp
+                    scratch
+                    capture;
+                #let y <- require r;
+                #let scratch <- plamo-math::block::reclaim_layer_input scratch x;
+                #let x = y;
+                #let (x, trace) <- capture_layer x trace capture 7i32;
+                #let (b8, c8, x, r, scratch) <- block_step_with_scratch
+                    b8
+                    c8
+                    x
+                    pos
+                    kernel
+                    project
+                    split
+                    entries
+                    pair
+                    mlp
+                    scratch
+                    capture;
+                #let y <- require r;
+                #let scratch <- plamo-math::block::reclaim_layer_input scratch x;
+                #let x = y;
+                #let (x, trace) <- capture_layer x trace capture 8i32;
+                #let (b9, c9, x, r, scratch) <- block_step_with_scratch
+                    b9
+                    c9
+                    x
+                    pos
+                    kernel
+                    project
+                    split
+                    entries
+                    pair
+                    mlp
+                    scratch
+                    capture;
+                #let y <- require r;
+                #let scratch <- plamo-math::block::reclaim_layer_input scratch x;
+                #let x = y;
+                #let (x, trace) <- capture_layer x trace capture 9i32;
+                #let (b10, c10, x, r, scratch) <- block_step_with_scratch
+                    b10
+                    c10
+                    x
+                    pos
+                    kernel
+                    project
+                    split
+                    entries
+                    pair
+                    mlp
+                    scratch
+                    capture;
+                #let y <- require r;
+                #let scratch <- plamo-math::block::reclaim_layer_input scratch x;
+                #let x = y;
+                #let (x, trace) <- capture_layer x trace capture 10i32;
+                #let (b11, c11, x, r, scratch) <- block_step_with_scratch
+                    b11
+                    c11
+                    x
+                    pos
+                    kernel
+                    project
+                    split
+                    entries
+                    pair
+                    mlp
+                    scratch
+                    capture;
+                #let y <- require r;
+                #let scratch <- plamo-math::block::reclaim_layer_input scratch x;
+                #let x = y;
+                #let (x, trace) <- capture_layer x trace capture 11i32;
+                #let (b12, c12, x, r, scratch) <- block_step_with_scratch
+                    b12
+                    c12
+                    x
+                    pos
+                    kernel
+                    project
+                    split
+                    entries
+                    pair
+                    mlp
+                    scratch
+                    capture;
+                #let y <- require r;
+                #let scratch <- plamo-math::block::reclaim_layer_input scratch x;
+                #let x = y;
+                #let (x, trace) <- capture_layer x trace capture 12i32;
+                #let (b13, c13, x, r, scratch) <- block_step_with_scratch
+                    b13
+                    c13
+                    x
+                    pos
+                    kernel
+                    project
+                    split
+                    entries
+                    pair
+                    mlp
+                    scratch
+                    capture;
+                #let y <- require r;
+                #let scratch <- plamo-math::block::reclaim_layer_input scratch x;
+                #let x = y;
+                #let (x, trace) <- capture_layer x trace capture 13i32;
+                #let (b14, c14, x, r, scratch) <- block_step_with_scratch
+                    b14
+                    c14
+                    x
+                    pos
+                    kernel
+                    project
+                    split
+                    entries
+                    pair
+                    mlp
+                    scratch
+                    capture;
+                #let y <- require r;
+                #let scratch <- plamo-math::block::reclaim_layer_input scratch x;
+                #let x = y;
+                #let (x, trace) <- capture_layer x trace capture 14i32;
+                #let (b15, c15, x, r, scratch) <- block_step_with_scratch
+                    b15
+                    c15
+                    x
+                    pos
+                    kernel
+                    project
+                    split
+                    entries
+                    pair
+                    mlp
+                    scratch
+                    wait;
+                #let y <- require r;
+                #let scratch <- plamo-math::block::reclaim_layer_input scratch x;
+                #let x = y;
+                #let (x, trace) <- capture_layer x trace capture 15i32;
+                (
+                    Layers::layers
+                        b0
+                        c0
+                        b1
+                        c1
+                        b2
+                        c2
+                        b3
+                        c3
+                        b4
+                        c4
+                        b5
+                        c5
+                        b6
+                        c6
+                        b7
+                        c7
+                        b8
+                        c8
+                        b9
+                        c9
+                        b10
+                        c10
+                        b11
+                        c11
+                        b12
+                        c12
+                        b13
+                        c13
+                        b14
+                        c14
+                        b15
+                        c15,
+                    x,
+                    trace,
+                    scratch
+                )
+            },
+    }
+}
+#fn check : (status : i32) -> () #with IO {
+    #if bool_not (i32_eq status 0i32) {
+        #let _ <- IO::panic "session CUDA status";
+    };
+    ()
+}
+#fn load_cache_modules : (unit : ()) -> CacheModules #with IO {
+    #let (status, rotate_module) <- plamo-math::inference_ptx::load_rotate_qk_module ();
+    #let _ <- check status;
+    #let rotate_entry <- lookup_entry rotate_module "rotate_qk";
+    #let (status, add_module) <- plamo-math::inference_ptx::load_add_module ();
+    #let _ <- check status;
+    #let add_entry <- lookup_entry add_module "add";
+    #let (status, append_module) <- plamo-math::inference_ptx::load_append_kv_module ();
+    #let _ <- check status;
+    #let append_entry <- lookup_entry append_module "append_kv";
+    #let (status, norm_add_module) <- plamo-math::ptx::load_norm_add_residual_module ();
+    #let _ <- check status;
+    #let norm_add_entry <- lookup_entry norm_add_module "norm_add_residual";
+    #let attention_modules <- load_attention_modules ();
+    CacheModules::modules
+        rotate_module
+        rotate_entry
+        add_module
+        add_entry
+        append_module
+        append_entry
+        norm_add_module
+        norm_add_entry
+        attention_modules
+}
+#fn unload_cache_modules : (modules : CacheModules) -> () #with IO {
+    #match modules {
+        CacheModules::modules rotate_module _ add_module _ append_module _ norm_add_module _
+            attention_modules =>
+            {
+                #let _ <- unload_attention_modules attention_modules;
+                #let status <- IO::cu_module_unload norm_add_module;
+                #let _ <- check status;
+                #let status <- IO::cu_module_unload append_module;
+                #let _ <- check status;
+                #let status <- IO::cu_module_unload add_module;
+                #let _ <- check status;
+                #let status <- IO::cu_module_unload rotate_module;
+                #let _ <- check status;
+                ()
+            },
+    }
+}
+#fn load_attention_modules : (unit : ()) -> AttentionModules #with IO {
+    #let (status, scores_module) <- plamo-math::inference_ptx::load_attention_scores_module ();
+    #let _ <- check status;
+    #let scores_entry <- lookup_entry scores_module "attention_scores";
+    #let (status, softmax_module) <- plamo-math::inference_ptx::load_attention_softmax_module ();
+    #let _ <- check status;
+    #let softmax_entry <- lookup_entry softmax_module "attention_softmax";
+    #let (status, softmax_parallel_module) <-
+        plamo-math::inference_ptx::load_attention_softmax_parallel_module ();
+    #let _ <- check status;
+    #let softmax_parallel_entry <- lookup_entry
+        softmax_parallel_module
+        "attention_softmax_parallel";
+    #let (status, context_module) <- plamo-math::inference_ptx::load_attention_context_module ();
+    #let _ <- check status;
+    #let context_entry <- lookup_entry context_module "attention_context";
+    #let (status, swiglu_module) <- plamo-math::ptx::load_swiglu_module ();
+    #let _ <- check status;
+    #let swiglu_entry <- lookup_entry swiglu_module "plamo_kernel_swiglu";
+    #let (status, pair_module) <- plamo-math::packed_ptx::load_pair_project_module ();
+    #let _ <- check status;
+    #let pair_entry <- lookup_entry pair_module "bf16_head";
+    AttentionModules::modules
+        scores_module
+        scores_entry
+        softmax_module
+        softmax_entry
+        softmax_parallel_module
+        softmax_parallel_entry
+        context_module
+        context_entry
+        swiglu_module
+        swiglu_entry
+        pair_module
+        pair_entry
+}
+#fn unload_attention_modules : (modules : AttentionModules) -> () #with IO {
+    #match modules {
+        AttentionModules::modules scores_module _ softmax_module _ softmax_parallel_module _
+            context_module _ swiglu_module _ pair_module _ =>
+            {
+                #let status <- IO::cu_module_unload pair_module;
+                #let _ <- check status;
+                #let status <- IO::cu_module_unload swiglu_module;
+                #let _ <- check status;
+                #let status <- IO::cu_module_unload context_module;
+                #let _ <- check status;
+                #let status <- IO::cu_module_unload softmax_parallel_module;
+                #let _ <- check status;
+                #let status <- IO::cu_module_unload softmax_module;
+                #let _ <- check status;
+                #let status <- IO::cu_module_unload scores_module;
+                #let _ <- check status;
+                ()
+            },
+    }
+}
+#fn attention_entries : (modules : AttentionModules) ->
+    (AttentionEntries, KernelEntry, KernelEntry) {
+    #match modules {
+        AttentionModules::modules _ scores_entry _ softmax_entry _ softmax_parallel_entry _
+            context_entry _ swiglu_entry _ pair_entry =>
+            (
+                AttentionEntries::sequence
+                    scores_entry
+                    softmax_entry
+                    softmax_parallel_entry
+                    context_entry,
+                KernelEntry::resident swiglu_entry,
+                KernelEntry::resident pair_entry
+            ),
+    }
+}
+#fn lookup_entry : (module : i64) -> (name : std_core::primitive::static_bytes::StaticBytes) -> i64
+    #with IO
+{
+    #let (status, entry) <- IO::cu_module_get_function module name;
+    #if bool_not (i32_eq status 0i32) {
+        #let _ <- IO::cu_module_unload module;
+        #let _ <- check status;
+    };
+    entry
+}
+// The sealed constructor bounds all products before these internal launches.
+#fn embedding_row : (e : Buffer) ->
+    (hidden : i32) ->
+    (token : i32) ->
+    (entry : i64) ->
+    (Buffer, Buffer)
+    #with IO
+{
+    #match e {
+        Buffer::buffer size e =>
+            {
+                #let (status, out) <- IO::arrayvlptx_new f32 hidden;
+                #let _ <- check status;
+                #let ((e, out, _, _, _, _), status) <- IO::cu_launch_loaded
+                    plamo-math::inference_ptx::slice
+                    entry
+                    (e, out, 1i32, size, (i32_mul token hidden), hidden)
+                    (i32_div (i32_add hidden 127i32) 128i32)
+                    1i32
+                    1i32
+                    128i32
+                    1i32
+                    1i32;
+                #let _ <- check status;
+                (Buffer::buffer size e, Buffer::buffer hidden out)
+            },
+    }
+}
+// The prefix loop retains this allocation until the last queued block completes.
+#fn embedding_row_queued : (e : Buffer) ->
+    (out : Buffer) ->
+    (hidden : i32) ->
+    (token : i32) ->
+    (entry : i64) ->
+    (Buffer, Buffer)
+    #with IO
+{
+    #match (e, out) {
+        (Buffer::buffer size e, Buffer::buffer _ out) =>
+            {
+                #let ((e, out, _, _, _, _), status) <- IO::cu_launch_loaded_sequence1_wait
+                    plamo-math::inference_ptx::slice
+                    entry
+                    (e, out, 1i32, size, (i32_mul token hidden), hidden)
+                    (i32_div (i32_add hidden 127i32) 128i32)
+                    128i32
+                    1i32
+                    1i32
+                    false;
+                #let _ <- check status;
+                (Buffer::buffer size e, Buffer::buffer hidden out)
+            },
+    }
+}
+#fn head_logits : (x : Buffer) ->
+    (h : Buffer) ->
+    (hidden : i32) ->
+    (vocab : i32) ->
+    (entry : i64) ->
+    (Buffer, Buffer, Buffer)
+    #with IO
+{
+    #match x {
+        Buffer::buffer xn x =>
+            {
+                #match h {
+                    Buffer::buffer hn h =>
+                        {
+                            #let (status, out) <- IO::arrayvlptx_new f32 vocab;
+                            #let _ <- check status;
+                            #let ((x, h, out, _, _, _), status) <- IO::cu_launch_loaded
+                                plamo-math::inference_ptx::project
+                                entry
+                                (x, h, out, 1i32, hidden, vocab)
+                                (i32_div (i32_add vocab 3i32) 4i32)
+                                1i32
+                                1i32
+                                128i32
+                                1i32
+                                1i32;
+                            #let _ <- check status;
+                            (Buffer::buffer xn x, Buffer::buffer hn h, Buffer::buffer vocab out)
+                        },
+                }
+            },
+    }
+}
+// Shared checked cache transaction. Final norm/head are independent of cache state.
+#fn step_residual : (s : Session) ->
+    (token : i32) ->
+    (requested_position : i32) ->
+    (capture : bool) ->
+    (Session, Result (ArrayVL f32, Buffer) ())
+    #with IO
+{ step_residual_queued s token requested_position capture true (Option::none Buffer) }
+#fn step_residual_queued : (s : Session) ->
+    (token : i32) ->
+    (requested_position : i32) ->
+    (capture : bool) ->
+    (wait : bool) ->
+    (input : Option Buffer) ->
+    (Session, Result (ArrayVL f32, Buffer) ())
+    #with IO
+{
+    #match s {
+        Session::session hidden vocab cap pos e n h ls kernels scratch prefix_modules
+            prefix_scratch =>
+            {
+                #let valid = #if i32_lt token 0i32 { false } #else #if bool_not (i32_lt token vocab) {
+                    false
+                } #else #if bool_not (i32_eq pos requested_position) { false } #else {
+                    i32_lt pos cap
+                };
+                #if bool_not valid {
+                    #let _ <- #match input {
+                        Option::none _ => (),
+                        Option::some _ row => free row,
+                    };
+                    (
+                        Session::session
+                            hidden
+                            vocab
+                            cap
+                            pos
+                            e
+                            n
+                            h
+                            ls
+                            kernels
+                            scratch
+                            prefix_modules
+                            prefix_scratch,
+                        Result::err (ArrayVL f32, Buffer) () ()
+                    )
+                } #else {
+                    #let trace = arrayvl_new
+                        f32
+                        (#if capture { i32_mul 16i32 hidden } #else { 0i32 });
+                    #match kernels {
+                        SessionKernels::kernels norm_module norm_kernel project_module project_entry
+                            slice_module slice_entry split_module split_entry cache_modules
+                            mlp_modules selection layer_modules tail_modules =>
+                            {
+                                #let (e, x) <- #match input {
+                                    Option::none _ => embedding_row e hidden token slice_entry,
+                                    Option::some _ row =>
+                                        embedding_row_queued e row hidden token slice_entry,
+                                };
+                                #match cache_modules {
+                                    CacheModules::modules rotate_module rotate_entry add_module
+                                        add_entry append_module append_entry norm_add_module
+                                        norm_add_entry attention_modules =>
+                                        {
+                                            #let (attention, swiglu, pair) = attention_entries
+                                                attention_modules;
+                                            #let batch = #match layer_modules {
+                                                LayerModules::modules _ _ _ _ _ _ _ _ _ _ _ _ _
+                                                    entries =>
+                                                    entries,
+                                            };
+                                            #let entries = CacheEntries::fused
+                                                rotate_entry
+                                                (KernelEntry::resident add_entry)
+                                                append_entry
+                                                attention
+                                                swiglu
+                                                (KernelEntry::resident norm_add_entry)
+                                                batch
+                                                (plamo-math::packed::tail_entries tail_modules);
+                                            #let mlp = #match mlp_modules {
+                                                MlpModules::modules _ _ _ _ _ _ entries => entries,
+                                            };
+                                            #let (ls, x, trace, scratch) <- run_layers
+                                                ls
+                                                x
+                                                pos
+                                                capture
+                                                wait
+                                                trace
+                                                norm_kernel
+                                                (plamo-math::ops::project_resident project_entry)
+                                                (KernelEntry::resident split_entry)
+                                                entries
+                                                pair
+                                                mlp
+                                                scratch;
+                                            #let cache_modules = CacheModules::modules
+                                                rotate_module
+                                                rotate_entry
+                                                add_module
+                                                add_entry
+                                                append_module
+                                                append_entry
+                                                norm_add_module
+                                                norm_add_entry
+                                                attention_modules;
+                                            #let kernels = SessionKernels::kernels
+                                                norm_module
+                                                norm_kernel
+                                                project_module
+                                                project_entry
+                                                slice_module
+                                                slice_entry
+                                                split_module
+                                                split_entry
+                                                cache_modules
+                                                mlp_modules
+                                                selection
+                                                layer_modules
+                                                tail_modules;
+                                            (
+                                                Session::session
+                                                    hidden
+                                                    vocab
+                                                    cap
+                                                    (i32_add pos 1i32)
+                                                    e
+                                                    n
+                                                    h
+                                                    ls
+                                                    kernels
+                                                    scratch
+                                                    prefix_modules
+                                                    prefix_scratch,
+                                                Result::ok (ArrayVL f32, Buffer) () (trace, x)
+                                            )
+                                        },
+                                }
+                            },
+                    }
+                }
+            },
+    }
+}
+#fn step_internal : (s : Session) ->
+    (token : i32) ->
+    (requested_position : i32) ->
+    (capture : bool) ->
+    (Session, Result (ArrayVL f32, Buffer, Buffer) ())
+    #with IO
+{
+    #let (s, r) <- step_residual s token requested_position capture;
+    #match r {
+        Result::err _ _ _ => (s, Result::err (ArrayVL f32, Buffer, Buffer) () ()),
+        Result::ok _ _ (trace, x) =>
+            {
+                #let (s, y, out) <- finish_logits s x;
+                (s, Result::ok (ArrayVL f32, Buffer, Buffer) () (trace, y, out))
+            },
+    }
+}
+#fn finish_logits : (s : Session) -> (x : Buffer) -> (Session, Buffer, Buffer) #with IO {
+    #match s {
+        Session::session hidden vocab cap pos e n h ls kernels scratch prefix_modules
+            prefix_scratch =>
+            {
+                #match kernels {
+                    SessionKernels::kernels norm_module norm_kernel project_module project_entry
+                        slice_module slice_entry split_module split_entry cache_modules mlp_modules
+                        selection layer_modules tail_modules =>
+                        {
+                            #let (x, n, r) <- plamo-math::norm_with_kernel
+                                x
+                                n
+                                1i32
+                                hidden
+                                0.000001f32
+                                1.0f32
+                                norm_kernel;
+                            #let y <- require r;
+                            #let _ <- free x;
+                            #let (y, h, out) <- #match h {
+                                Head::f32_head h =>
+                                    {
+                                        #let (y, h, out) <- head_logits
+                                            y
+                                            h
+                                            hidden
+                                            vocab
+                                            project_entry;
+                                        (y, Head::f32_head h, out)
+                                    },
+                                Head::bf16 h =>
+                                    {
+                                        #let pair = #match cache_modules {
+                                            CacheModules::modules _ _ _ _ _ _ _ _ attention =>
+                                                {
+                                                    #let (_, _, pair) = attention_entries attention;
+                                                    pair
+                                                },
+                                        };
+                                        #let (y, h, out) <-
+                                            plamo-math::packed::head_project_with_entry y h pair;
+                                        (y, Head::bf16 h, out)
+                                    },
+                            };
+                            #let kernels = SessionKernels::kernels
+                                norm_module
+                                norm_kernel
+                                project_module
+                                project_entry
+                                slice_module
+                                slice_entry
+                                split_module
+                                split_entry
+                                cache_modules
+                                mlp_modules
+                                selection
+                                layer_modules
+                                tail_modules;
+                            (
+                                Session::session
+                                    hidden
+                                    vocab
+                                    cap
+                                    pos
+                                    e
+                                    n
+                                    h
+                                    ls
+                                    kernels
+                                    scratch
+                                    prefix_modules
+                                    prefix_scratch,
+                                y,
+                                out
+                            )
+                        },
+                }
+            },
+    }
+}
+
+// Diagnostic step returns all16 post-block residuals as an owned host array,
+// then final normalized hidden and full logits. Same checked state transaction.
+#pub #fn step_layers_checked : (s : Session) ->
+    (token : i32) ->
+    (pos : i32) ->
+    (Session, Result (ArrayVL f32, Buffer, Buffer) ())
+    #with IO
+{ step_internal s token pos true }
+#pub #fn step_hidden_checked : (s : Session) ->
+    (token : i32) ->
+    (pos : i32) ->
+    (Session, Result (Buffer, Buffer) ())
+    #with IO
+{
+    #let (s, r) <- step_internal s token pos false;
+    #match r {
+        Result::err _ _ _ => (s, Result::err (Buffer, Buffer) () ()),
+        Result::ok _ _ (trace, y, out) =>
+            {
+                array_free trace;
+                (s, Result::ok (Buffer, Buffer) () (y, out))
+            },
+    }
+}
+// Lowest-ID tie; nonfinite logits reject and preserve the caller's host owner.
+#pub #fn greedy_checked : (a : std_core::primitive::array::ArrayVL f32) ->
+    (std_core::primitive::array::ArrayVL f32, Result i32 ()) {
+    #let (a, n) = std_core::primitive::array::array_len a;
+    #if i32_lt n 1i32 { (a, Result::err i32 () ()) } #else #if i32_gt n 107520i32 {
+        (a, Result::err i32 () ())
+    } #else {
+        #let (a, first) = std_core::primitive::array::array_get a 0i32;
+        #let (a, best, _, valid) = #loop
+            (a : std_core::primitive::array::ArrayVL f32 = a)
+            (best : i32 = 0i32)
+            (value : f32 = first)
+            (valid : bool = true)
+            (i : i32 = 0i32)
+        {
+            #if i32_lt i n {
+                #let (a, v) = std_core::primitive::array::array_get a i;
+                #let valid = #if plamo-math::finite v { valid } #else { false };
+                #let better = std_core::primitive::f32::f32_gt v value;
+                #continue
+                    a
+                    (#if better { i } #else { best })
+                    (#if better { v } #else { value })
+                    valid
+                    (i32_add i 1i32);
+            } #else {
+                #break (a, best, value, valid);
+            };
+        };
+        (a, #if valid { Result::ok i32 () best } #else { Result::err i32 () () })
+    }
+}
+#pub #fn is_stop : (id : i32) -> bool { #if i32_eq id 1i32 { true } #else { i32_eq id 16i32 } }
+
+#use plamo-math::weights::F32Weights;
+#use plamo-weights::loader::PlamoLoadError;
+
+// The GPU default retains BF16 storage for QKV, the vocabulary head, gate/up and down.
+#pub #fn load_checked : (path : std_core::path::PathBuf) ->
+    (capacity : i32) ->
+    Result Session PlamoLoadError
+    #with IO
+{ load_f32_checked path capacity false false }
+#pub #fn load_gpu_checked : (path : std_core::path::PathBuf) ->
+    (capacity : i32) ->
+    Result Session PlamoLoadError
+    #with IO
+{
+    #let result <- load_f32_checked path capacity true false;
+    #match result {
+        Result::ok _ _ session =>
+            {
+                #let session <- compress_head session;
+                Result::ok Session PlamoLoadError session
+            },
+        Result::err _ _ error => Result::err Session PlamoLoadError error,
+    }
+}
+#pub #fn load_gpu_tensor_checked : (path : std_core::path::PathBuf) ->
+    (capacity : i32) ->
+    Result Session PlamoLoadError
+    #with IO
+{ load_f32_checked path capacity true true }
+#fn load_f32_weights : (path : std_core::path::PathBuf) ->
+    (expand_on_gpu : bool) ->
+    Result F32Weights PlamoLoadError
+    #with IO
+{
+    #if expand_on_gpu {
+        #let loaded <- plamo-math::bf16_load::load path;
+        #match loaded {
+            Result::err _ _ error => Result::err F32Weights PlamoLoadError error,
+            Result::ok _ _ weights =>
+                Result::ok F32Weights PlamoLoadError (F32Weights::device weights),
+        }
+    } #else {
+        #let loaded <- plamo-weights::loader::plamo_load_weights path;
+        #match loaded {
+            Result::err _ _ error => Result::err F32Weights PlamoLoadError error,
+            Result::ok _ _ weights =>
+                Result::ok F32Weights PlamoLoadError (F32Weights::host weights),
+        }
+    }
+}
+#fn compress_head : (s : Session) -> Session #with IO {
+    #match s {
+        Session::session hidden vocab capacity pos e norm head layers kernels scratch prefix_modules
+            prefix_scratch =>
+            {
+                #let head <- #match head {
+                    Head::f32_head weights =>
+                        {
+                            #let weights <- plamo-math::packed::pack_expanded_head weights;
+                            Head::bf16 weights
+                        },
+                    Head::bf16 weights => Head::bf16 weights,
+                };
+                #let _ <- plamo-math::block::layer_scratch_free scratch;
+                #let scratch <- plamo-math::block::layer_scratch_new hidden 16i32 capacity;
+                #let (status, spare) <- IO::arrayvlptx_new f32 hidden;
+                #let _ <- check status;
+                #let scratch <- plamo-math::block::reclaim_layer_input
+                    scratch
+                    (Buffer::buffer hidden spare);
+                #let layers <- reserve_layer_caches layers;
+                Session::session
+                    hidden
+                    vocab
+                    capacity
+                    pos
+                    e
+                    norm
+                    head
+                    layers
+                    kernels
+                    scratch
+                    prefix_modules
+                    prefix_scratch
+            },
+    }
+}
+#fn load_f32_checked : (path : std_core::path::PathBuf) ->
+    (capacity : i32) ->
+    (expand_on_gpu : bool) ->
+    (tensor : bool) ->
+    Result Session PlamoLoadError
+    #with IO
+{
+    #if i32_lt capacity 2048i32 {
+        std_core::path::pathbuf_free path;
+        Result::err
+            Session
+            plamo-weights::loader::PlamoLoadError
+            plamo-weights::loader::PlamoLoadError::schema
+    } #else #if i32_gt
+        capacity
+        (
+            #if expand_on_gpu {
+                #if tensor { 2048i32 } #else { (plamo-math::shape::context_capacity ()) }
+            } #else { 2048i32 }
+        ) {
+        std_core::path::pathbuf_free path;
+        Result::err
+            Session
+            plamo-weights::loader::PlamoLoadError
+            plamo-weights::loader::PlamoLoadError::schema
+    } #else {
+        #let r <- load_f32_weights path expand_on_gpu;
+        #match r {
+            Result::err _ _ e => Result::err Session plamo-weights::loader::PlamoLoadError e,
+            Result::ok _ _ w =>
+                {
+                    #let (w, head) <- plamo-math::weights::take_f32 w 0i32;
+                    #let (w, embedding) <- plamo-math::weights::take_f32 w 1i32;
+                    #let (w, norm) <- plamo-math::weights::take_f32 w 162i32;
+                    #let (w, b0) <- take_f32_mode_block w 0i32 tensor expand_on_gpu;
+                    #let (w, b1) <- take_f32_mode_block w 1i32 tensor expand_on_gpu;
+                    #let (w, b2) <- take_f32_mode_block w 2i32 tensor expand_on_gpu;
+                    #let (w, b3) <- take_f32_mode_block w 3i32 tensor expand_on_gpu;
+                    #let (w, b4) <- take_f32_mode_block w 4i32 tensor expand_on_gpu;
+                    #let (w, b5) <- take_f32_mode_block w 5i32 tensor expand_on_gpu;
+                    #let (w, b6) <- take_f32_mode_block w 6i32 tensor expand_on_gpu;
+                    #let (w, b7) <- take_f32_mode_block w 7i32 tensor expand_on_gpu;
+                    #let (w, b8) <- take_f32_mode_block w 8i32 tensor expand_on_gpu;
+                    #let (w, b9) <- take_f32_mode_block w 9i32 tensor expand_on_gpu;
+                    #let (w, b10) <- take_f32_mode_block w 10i32 tensor expand_on_gpu;
+                    #let (w, b11) <- take_f32_mode_block w 11i32 tensor expand_on_gpu;
+                    #let (w, b12) <- take_f32_mode_block w 12i32 tensor expand_on_gpu;
+                    #let (w, b13) <- take_f32_mode_block w 13i32 tensor expand_on_gpu;
+                    #let (w, b14) <- take_f32_mode_block w 14i32 tensor expand_on_gpu;
+                    #let (w, b15) <- take_f32_mode_block w 15i32 tensor expand_on_gpu;
+                    #let blocks = Blocks::blocks
+                        b0
+                        b1
+                        b2
+                        b3
+                        b4
+                        b5
+                        b6
+                        b7
+                        b8
+                        b9
+                        b10
+                        b11
+                        b12
+                        b13
+                        b14
+                        b15;
+                    #let _ <- plamo-math::weights::free_f32 w;
+                    #let r <- new_checked
+                        embedding
+                        norm
+                        head
+                        blocks
+                        1536i32
+                        107520i32
+                        capacity
+                        2048i32;
+                    #match r {
+                        Result::ok _ _ s =>
+                            Result::ok Session plamo-weights::loader::PlamoLoadError s,
+                        Result::err _ _ (e, n, h, bs) =>
+                            {
+                                #let _ <- free e;
+                                #let _ <- free n;
+                                #let _ <- free h;
+                                #let _ <- blocks_free bs;
+                                Result::err
+                                    Session
+                                    plamo-weights::loader::PlamoLoadError
+                                    plamo-weights::loader::PlamoLoadError::schema
+                            },
+                    }
+                },
+        }
+    }
+}
+
+#fn take_f32_mode_block : (w : F32Weights) ->
+    (layer : i32) ->
+    (tensor : bool) ->
+    (paired : bool) ->
+    (F32Weights, Block)
+    #with IO
+{
+    #if tensor { plamo-math::weights::take_gpu_tensor_block w layer } #else #if paired {
+        #let (w, block) <- plamo-math::weights::take_gpu_pair_block w layer;
+        #let block <- plamo-math::block::pack_block_down block;
+        #let block <- plamo-math::block::pack_block_qkv block;
+        #let block <- plamo-math::block::pack_block_attention_output block;
+        (w, block)
+    } #else { plamo-math::weights::take_f32_block w layer }
+}
+
+// Explicit sm_80+ gate/up Tensor Core mode; default load_checked stays F32.
+#pub #fn load_tensor_checked : (path : std_core::path::PathBuf) ->
+    (capacity : i32) ->
+    Result Session plamo-weights::loader::PlamoLoadError
+    #with IO
+{ load_tensor_mode path capacity false }
+
+// Explicit comparison mode adds the fixed down projection.
+#pub #fn load_tensor_down_checked : (path : std_core::path::PathBuf) ->
+    (capacity : i32) ->
+    Result Session plamo-weights::loader::PlamoLoadError
+    #with IO
+{ load_tensor_mode path capacity true }
+#fn load_tensor_mode : (path : std_core::path::PathBuf) ->
+    (capacity : i32) ->
+    (down : bool) ->
+    Result Session plamo-weights::loader::PlamoLoadError
+    #with IO
+{
+    #if i32_lt capacity 2048i32 {
+        std_core::path::pathbuf_free path;
+        Result::err
+            Session
+            plamo-weights::loader::PlamoLoadError
+            plamo-weights::loader::PlamoLoadError::schema
+    } #else #if i32_gt capacity 2048i32 {
+        std_core::path::pathbuf_free path;
+        Result::err
+            Session
+            plamo-weights::loader::PlamoLoadError
+            plamo-weights::loader::PlamoLoadError::schema
+    } #else {
+        #let r <- plamo-weights::loader::plamo_load_weights path;
+        #match r {
+            Result::err _ _ e => Result::err Session plamo-weights::loader::PlamoLoadError e,
+            Result::ok _ _ w =>
+                {
+                    #let (w, head) <- plamo-math::weights::take w 0i32;
+                    #let (w, embedding) <- plamo-math::weights::take w 1i32;
+                    #let (w, norm) <- plamo-math::weights::take w 162i32;
+                    #let head <- plamo-math::upload head;
+                    #let embedding <- plamo-math::upload embedding;
+                    #let norm <- plamo-math::upload norm;
+                    #let (w, b0) <- take_tensor_mode_block w 0i32 down;
+                    #let (w, b1) <- take_tensor_mode_block w 1i32 down;
+                    #let (w, b2) <- take_tensor_mode_block w 2i32 down;
+                    #let (w, b3) <- take_tensor_mode_block w 3i32 down;
+                    #let (w, b4) <- take_tensor_mode_block w 4i32 down;
+                    #let (w, b5) <- take_tensor_mode_block w 5i32 down;
+                    #let (w, b6) <- take_tensor_mode_block w 6i32 down;
+                    #let (w, b7) <- take_tensor_mode_block w 7i32 down;
+                    #let (w, b8) <- take_tensor_mode_block w 8i32 down;
+                    #let (w, b9) <- take_tensor_mode_block w 9i32 down;
+                    #let (w, b10) <- take_tensor_mode_block w 10i32 down;
+                    #let (w, b11) <- take_tensor_mode_block w 11i32 down;
+                    #let (w, b12) <- take_tensor_mode_block w 12i32 down;
+                    #let (w, b13) <- take_tensor_mode_block w 13i32 down;
+                    #let (w, b14) <- take_tensor_mode_block w 14i32 down;
+                    #let (w, b15) <- take_tensor_mode_block w 15i32 down;
+                    #let blocks = Blocks::blocks
+                        b0
+                        b1
+                        b2
+                        b3
+                        b4
+                        b5
+                        b6
+                        b7
+                        b8
+                        b9
+                        b10
+                        b11
+                        b12
+                        b13
+                        b14
+                        b15;
+                    plamo-weights::loader::plamo_host_weights_free w;
+                    #let r <- new_checked
+                        embedding
+                        norm
+                        head
+                        blocks
+                        1536i32
+                        107520i32
+                        capacity
+                        2048i32;
+                    #match r {
+                        Result::ok _ _ s =>
+                            Result::ok Session plamo-weights::loader::PlamoLoadError s,
+                        Result::err _ _ (e, n, h, bs) =>
+                            {
+                                #let _ <- free e;
+                                #let _ <- free n;
+                                #let _ <- free h;
+                                #let _ <- blocks_free bs;
+                                Result::err
+                                    Session
+                                    plamo-weights::loader::PlamoLoadError
+                                    plamo-weights::loader::PlamoLoadError::schema
+                            },
+                    }
+                },
+        }
+    }
+}
+
+#fn take_tensor_mode_block : (w : plamo-weights::loader::PlamoHostWeights) ->
+    (layer : i32) ->
+    (down : bool) ->
+    (plamo-weights::loader::PlamoHostWeights, Block)
+    #with IO
+{
+    #if down { plamo-math::weights::take_tensor_down_block w layer } #else {
+        plamo-math::weights::take_tensor_block w layer
+    }
+}
+
+#pub #fn step_checked : (s : Session) -> (token : i32) -> (pos : i32) -> (Session, Result Buffer ())
+    #with IO
+{
+    #let (s, r) <- step_hidden_checked s token pos;
+    #match r {
+        Result::err _ _ _ => (s, Result::err Buffer () ()),
+        Result::ok _ _ (hidden, out) =>
+            {
+                #let _ <- free hidden;
+                (s, Result::ok Buffer () out)
+            },
+    }
+}
+
+// Validate the complete prefix before the first device operation; no partial
+// acceptance of a bad later token. Owner and position remain unchanged on error.
+#pub #fn prefill_checked : (s : Session) ->
+    (ids : std_core::primitive::array::ArrayVL i32) ->
+    (n : i32) ->
+    (Session, std_core::primitive::array::ArrayVL i32, Result Buffer ())
+    #with IO
+{ prefill_checked_with_output_residual s ids n false }
+
+#pub #fn prefill_checked_with_output_residual : (s : Session) ->
+    (ids : std_core::primitive::array::ArrayVL i32) ->
+    (n : i32) ->
+    (residual : bool) ->
+    (Session, std_core::primitive::array::ArrayVL i32, Result Buffer ())
+    #with IO
+{
+    #let (s, ids, last) <- prepare_prefill s ids n residual;
+    #match last {
+        Result::err _ _ _ => (s, ids, Result::err Buffer () ()),
+        Result::ok _ _ (PreparedPrefill::pending id position) =>
+            {
+                #let (s, r) <- step_checked s id position;
+                (s, ids, r)
+            },
+        Result::ok _ _ (PreparedPrefill::projected x workspace _) =>
+            {
+                #let (s, logits) <- finish_prefix_logits s x workspace;
+                (s, ids, Result::ok Buffer () logits)
+            },
+    }
+}
+
+#fn prefill_chunks : (s : Session) ->
+    (ids : ArrayVL i32) ->
+    (last : i32) ->
+    (Session, ArrayVL i32, i32)
+    #with IO
+{
+    #match s {
+        Session::session hidden vocab cap pos e norm head ls kernels scratch prefix_modules
+            prefix_scratch =>
+            {
+                #match kernels {
+                    SessionKernels::kernels norm_module norm_kernel project_module project_entry
+                        slice_module slice_entry split_module split_entry cache_modules mlp_modules
+                        selection layer_modules tail_modules =>
+                        {
+                            #match cache_modules {
+                                CacheModules::modules rotate_module rotate_entry add_module
+                                    add_entry append_module append_entry norm_add_module
+                                    norm_add_entry attention_modules =>
+                                    {
+                                        #let (attention, swiglu, _) = attention_entries
+                                            attention_modules;
+                                        #let batch = #match layer_modules {
+                                            LayerModules::modules _ _ _ _ _ _ _ _ _ _ _ _ _
+                                                entries =>
+                                                entries,
+                                        };
+                                        #let entries = CacheEntries::fused
+                                            rotate_entry
+                                            (KernelEntry::resident add_entry)
+                                            append_entry
+                                            attention
+                                            swiglu
+                                            (KernelEntry::resident norm_add_entry)
+                                            batch
+                                            (plamo-math::packed::tail_entries tail_modules);
+                                        #let share = bool_not (i32_lt last 511i32);
+                                        #let mods <- plamo-math::prefill::load share;
+                                        #let (mods, gpu) = plamo-math::prefill::entries mods;
+                                        #let chunk <- plamo-math::prefill::chunk_new share;
+                                        #let rows = plamo-math::prefill::rows ();
+                                        #let (ls, e, ids, chunk, scratch, i) <- #loop
+                                            (ls : Layers = ls)
+                                            (e : Buffer = e)
+                                            (ids : ArrayVL i32 = ids)
+                                            (chunk : plamo-math::prefill::Chunk = chunk)
+                                            (scratch : LayerScratch = scratch)
+                                            (i : i32 = 0i32)
+                                        {
+                                            #let next = i32_add i rows;
+                                            #if i32_lt last next {
+                                                #break (ls, e, ids, chunk, scratch, i);
+                                            };
+                                            #let (chunk, e, ids, _) <- #loop
+                                                (chunk : plamo-math::prefill::Chunk = chunk)
+                                                (e : Buffer = e)
+                                                (ids : ArrayVL i32 = ids)
+                                                (j : i32 = 0i32)
+                                            {
+                                                #if i32_eq j rows {
+                                                    #break (chunk, e, ids, j);
+                                                };
+                                                #let (ids, id) = array_get ids (i32_add i j);
+                                                #let (chunk, e) <- plamo-math::prefill::embed
+                                                    chunk
+                                                    e
+                                                    id
+                                                    j
+                                                    gpu;
+                                                #continue chunk e ids (i32_add j 1i32);
+                                            };
+                                            #let (ls, chunk, scratch) <- prefill_layers
+                                                ls
+                                                chunk
+                                                (i32_add pos i)
+                                                entries
+                                                scratch
+                                                gpu
+                                                share;
+                                            #continue ls e ids chunk scratch next;
+                                        };
+                                        #let _ <- plamo-math::prefill::chunk_free chunk;
+                                        #let _ <- plamo-math::prefill::unload mods share;
+                                        #let cache_modules = CacheModules::modules
+                                            rotate_module
+                                            rotate_entry
+                                            add_module
+                                            add_entry
+                                            append_module
+                                            append_entry
+                                            norm_add_module
+                                            norm_add_entry
+                                            attention_modules;
+                                        #let kernels = SessionKernels::kernels
+                                            norm_module
+                                            norm_kernel
+                                            project_module
+                                            project_entry
+                                            slice_module
+                                            slice_entry
+                                            split_module
+                                            split_entry
+                                            cache_modules
+                                            mlp_modules
+                                            selection
+                                            layer_modules
+                                            tail_modules;
+                                        (
+                                            Session::session
+                                                hidden
+                                                vocab
+                                                cap
+                                                (i32_add pos i)
+                                                e
+                                                norm
+                                                head
+                                                ls
+                                                kernels
+                                                scratch
+                                                prefix_modules
+                                                prefix_scratch,
+                                            ids,
+                                            i
+                                        )
+                                    },
+                            }
+                        },
+                }
+            },
+    }
+}
+#fn prefill_layers : (ls : Layers) ->
+    (chunk : plamo-math::prefill::Chunk) ->
+    (start : i32) ->
+    (entries : CacheEntries) ->
+    (scratch : LayerScratch) ->
+    (gpu : plamo-math::prefill::Entries) ->
+    (share : bool) ->
+    (Layers, plamo-math::prefill::Chunk, LayerScratch)
+    #with IO
+{
+    #match ls {
+        Layers::layers b0 c0 b1 c1 b2 c2 b3 c3 b4 c4 b5 c5 b6 c6 b7 c7 b8 c8 b9 c9 b10 c10 b11 c11
+            b12 c12 b13 c13 b14 c14 b15 c15 =>
+            {
+                #let (b0, c0, chunk, scratch) <- plamo-math::block::prefill_chunk
+                    b0
+                    c0
+                    chunk
+                    start
+                    entries
+                    scratch
+                    gpu
+                    share
+                    false;
+                #let (b1, c1, chunk, scratch) <- plamo-math::block::prefill_chunk
+                    b1
+                    c1
+                    chunk
+                    start
+                    entries
+                    scratch
+                    gpu
+                    share
+                    false;
+                #let (b2, c2, chunk, scratch) <- plamo-math::block::prefill_chunk
+                    b2
+                    c2
+                    chunk
+                    start
+                    entries
+                    scratch
+                    gpu
+                    share
+                    false;
+                #let (b3, c3, chunk, scratch) <- plamo-math::block::prefill_chunk
+                    b3
+                    c3
+                    chunk
+                    start
+                    entries
+                    scratch
+                    gpu
+                    share
+                    false;
+                #let (b4, c4, chunk, scratch) <- plamo-math::block::prefill_chunk
+                    b4
+                    c4
+                    chunk
+                    start
+                    entries
+                    scratch
+                    gpu
+                    share
+                    false;
+                #let (b5, c5, chunk, scratch) <- plamo-math::block::prefill_chunk
+                    b5
+                    c5
+                    chunk
+                    start
+                    entries
+                    scratch
+                    gpu
+                    share
+                    false;
+                #let (b6, c6, chunk, scratch) <- plamo-math::block::prefill_chunk
+                    b6
+                    c6
+                    chunk
+                    start
+                    entries
+                    scratch
+                    gpu
+                    share
+                    false;
+                #let (b7, c7, chunk, scratch) <- plamo-math::block::prefill_chunk
+                    b7
+                    c7
+                    chunk
+                    start
+                    entries
+                    scratch
+                    gpu
+                    share
+                    false;
+                #let (b8, c8, chunk, scratch) <- plamo-math::block::prefill_chunk
+                    b8
+                    c8
+                    chunk
+                    start
+                    entries
+                    scratch
+                    gpu
+                    share
+                    false;
+                #let (b9, c9, chunk, scratch) <- plamo-math::block::prefill_chunk
+                    b9
+                    c9
+                    chunk
+                    start
+                    entries
+                    scratch
+                    gpu
+                    share
+                    false;
+                #let (b10, c10, chunk, scratch) <- plamo-math::block::prefill_chunk
+                    b10
+                    c10
+                    chunk
+                    start
+                    entries
+                    scratch
+                    gpu
+                    share
+                    false;
+                #let (b11, c11, chunk, scratch) <- plamo-math::block::prefill_chunk
+                    b11
+                    c11
+                    chunk
+                    start
+                    entries
+                    scratch
+                    gpu
+                    share
+                    false;
+                #let (b12, c12, chunk, scratch) <- plamo-math::block::prefill_chunk
+                    b12
+                    c12
+                    chunk
+                    start
+                    entries
+                    scratch
+                    gpu
+                    share
+                    false;
+                #let (b13, c13, chunk, scratch) <- plamo-math::block::prefill_chunk
+                    b13
+                    c13
+                    chunk
+                    start
+                    entries
+                    scratch
+                    gpu
+                    share
+                    false;
+                #let (b14, c14, chunk, scratch) <- plamo-math::block::prefill_chunk
+                    b14
+                    c14
+                    chunk
+                    start
+                    entries
+                    scratch
+                    gpu
+                    share
+                    false;
+                #let (b15, c15, chunk, scratch) <- plamo-math::block::prefill_chunk
+                    b15
+                    c15
+                    chunk
+                    start
+                    entries
+                    scratch
+                    gpu
+                    share
+                    true;
+                (
+                    Layers::layers
+                        b0
+                        c0
+                        b1
+                        c1
+                        b2
+                        c2
+                        b3
+                        c3
+                        b4
+                        c4
+                        b5
+                        c5
+                        b6
+                        c6
+                        b7
+                        c7
+                        b8
+                        c8
+                        b9
+                        c9
+                        b10
+                        c10
+                        b11
+                        c11
+                        b12
+                        c12
+                        b13
+                        c13
+                        b14
+                        c14
+                        b15
+                        c15,
+                    chunk,
+                    scratch
+                )
+            },
+    }
+}
+#fn free_prefix_scratch : (scratch : PrefixScratchCache) -> () #with IO {
+    #match scratch {
+        PrefixScratchCache::ready _ chunk => plamo-math::prefix::chunk_free chunk,
+        PrefixScratchCache::disabled _ => (),
+        PrefixScratchCache::empty _ => (),
+    }
+}
+#fn take_prefix_scratch : (cache : PrefixScratchCache) ->
+    (rows : i32) ->
+    (plamo-math::prefix::Chunk, PrefixScratchCache)
+    #with IO
+{
+    #match cache {
+        PrefixScratchCache::disabled _ =>
+            {
+                #let chunk <- plamo-math::prefix::chunk_new rows;
+                (chunk, PrefixScratchCache::disabled ())
+            },
+        PrefixScratchCache::empty _ =>
+            {
+                #let chunk <- plamo-math::prefix::chunk_new rows;
+                (chunk, PrefixScratchCache::empty ())
+            },
+        PrefixScratchCache::ready previous chunk =>
+            {
+                #let chunk <- #if i32_eq previous rows { chunk } #else {
+                    #let _ <- plamo-math::prefix::chunk_free chunk;
+                    plamo-math::prefix::chunk_new rows
+                };
+                (chunk, PrefixScratchCache::empty ())
+            },
+    }
+}
+#type PrefixWorkspace : Type[0] {
+    active : i32 ->
+        plamo-math::prefix::Chunk ->
+        Option plamo-math::prefix::Modules ->
+        PrefixWorkspace,
+}
+#fn release_prefix_workspace : (s : Session) -> (workspace : PrefixWorkspace) -> Session #with IO {
+    #match (s, workspace) {
+        (
+            Session::session hidden vocab cap pos e n h ls kernels scratch prefix_modules
+                prefix_scratch,
+            PrefixWorkspace::active rows chunk modules
+        ) =>
+            {
+                #let prefix_scratch <- #match prefix_scratch {
+                    PrefixScratchCache::empty _ => PrefixScratchCache::ready rows chunk,
+                    current =>
+                        {
+                            #let _ <- plamo-math::prefix::chunk_free chunk;
+                            current
+                        },
+                };
+                #let _ <- #match modules {
+                    Option::none _ => (),
+                    Option::some _ mods => plamo-math::prefix::unload mods,
+                };
+                Session::session
+                    hidden
+                    vocab
+                    cap
+                    pos
+                    e
+                    n
+                    h
+                    ls
+                    kernels
+                    scratch
+                    prefix_modules
+                    prefix_scratch
+            },
+    }
+}
+#fn finish_prefix_logits : (s : Session) ->
+    (x : Buffer) ->
+    (workspace : PrefixWorkspace) ->
+    (Session, Buffer)
+    #with IO
+{
+    #let (s, y, logits) <- finish_logits s x;
+    #let _ <- free y;
+    #let s <- release_prefix_workspace s workspace;
+    (s, logits)
+}
+#type PreparedPrefill : Type[0] {
+    pending : i32 -> i32 -> PreparedPrefill,
+    projected : Buffer -> PrefixWorkspace -> i32 -> PreparedPrefill,
+}
+#fn take_prefix_modules : (cache : PrefixModuleCache) ->
+    (kind : i32) ->
+    (residual : bool) ->
+    (warp_owned : bool) ->
+    (plamo-math::prefix::Modules, bool)
+    #with IO
+{
+    #match cache {
+        PrefixModuleCache::disabled _ =>
+            {
+                #let mods <- plamo-math::prefix::load_for_prefix residual warp_owned;
+                (mods, false)
+            },
+        PrefixModuleCache::empty _ =>
+            {
+                #let mods <- plamo-math::prefix::load_for_prefix residual warp_owned;
+                (mods, true)
+            },
+        PrefixModuleCache::ready previous mods =>
+            {
+                #if i32_eq previous kind { (mods, true) } #else {
+                    #let _ <- plamo-math::prefix::unload mods;
+                    #let mods <- plamo-math::prefix::load_for_prefix residual warp_owned;
+                    (mods, true)
+                }
+            },
+    }
+}
+
+#fn prefill_prefix : (s : Session) ->
+    (ids : ArrayVL i32) ->
+    (count : i32) ->
+    (residual : bool) ->
+    (Session, ArrayVL i32, Buffer, PrefixWorkspace)
+    #with IO
+{
+    #match s {
+        Session::session hidden vocab cap pos e norm head ls kernels scratch prefix_modules
+            prefix_scratch =>
+            {
+                #match kernels {
+                    SessionKernels::kernels norm_module norm_kernel project_module project_entry
+                        slice_module slice_entry split_module split_entry cache_modules mlp_modules
+                        selection layer_modules tail_modules =>
+                        {
+                            #match cache_modules {
+                                CacheModules::modules rotate_module rotate_entry add_module
+                                    add_entry append_module append_entry norm_add_module
+                                    norm_add_entry attention_modules =>
+                                    {
+                                        // Short prefixes benefit from the four-query CTA. Longer ones reuse
+                                        // each head's online softmax state within a warp.
+                                        #let warp_owned = #if residual { false } #else {
+                                            bool_not (i32_lt count 1024i32)
+                                        };
+                                        #let kind = #if residual { 2i32 } #else #if warp_owned {
+                                            1i32
+                                        } #else { 0i32 };
+                                        #let (mods, keep_modules) <- take_prefix_modules
+                                            prefix_modules
+                                            kind
+                                            residual
+                                            warp_owned;
+                                        #let (mods, gpu) = plamo-math::prefix::entries mods;
+                                        #let rows = plamo-math::prefix::padded_rows count;
+                                        #let (chunk, prefix_scratch) <- take_prefix_scratch
+                                            prefix_scratch
+                                            rows;
+                                        #let (chunk, e, ids) <- plamo-math::prefix::embed
+                                            chunk
+                                            e
+                                            ids
+                                            count
+                                            gpu;
+                                        #let (ls, chunk) <- prefill_prefix_layers
+                                            ls
+                                            chunk
+                                            count
+                                            gpu;
+                                        #let (last, chunk) <- plamo-math::prefix::split_last
+                                            chunk
+                                            count
+                                            slice_entry;
+                                        #let cache_modules = CacheModules::modules
+                                            rotate_module
+                                            rotate_entry
+                                            add_module
+                                            add_entry
+                                            append_module
+                                            append_entry
+                                            norm_add_module
+                                            norm_add_entry
+                                            attention_modules;
+                                        #let kernels = SessionKernels::kernels
+                                            norm_module
+                                            norm_kernel
+                                            project_module
+                                            project_entry
+                                            slice_module
+                                            slice_entry
+                                            split_module
+                                            split_entry
+                                            cache_modules
+                                            mlp_modules
+                                            selection
+                                            layer_modules
+                                            tail_modules;
+                                        #let (prefix_modules, temporary_modules) = #if keep_modules {
+                                            (
+                                                PrefixModuleCache::ready kind mods,
+                                                Option::none plamo-math::prefix::Modules
+                                            )
+                                        } #else {
+                                            (
+                                                PrefixModuleCache::disabled (),
+                                                Option::some plamo-math::prefix::Modules mods
+                                            )
+                                        };
+                                        (
+                                            Session::session
+                                                hidden
+                                                vocab
+                                                cap
+                                                (i32_add pos count)
+                                                e
+                                                norm
+                                                head
+                                                ls
+                                                kernels
+                                                scratch
+                                                prefix_modules
+                                                prefix_scratch,
+                                            ids,
+                                            last,
+                                            PrefixWorkspace::active rows chunk temporary_modules
+                                        )
+                                    },
+                            }
+                        },
+                }
+            },
+    }
+}
+#fn prefill_prefix_layers : (ls : Layers) ->
+    (chunk : plamo-math::prefix::Chunk) ->
+    (count : i32) ->
+    (gpu : plamo-math::prefix::Entries) ->
+    (Layers, plamo-math::prefix::Chunk)
+    #with IO
+{
+    #match ls {
+        Layers::layers b0 c0 b1 c1 b2 c2 b3 c3 b4 c4 b5 c5 b6 c6 b7 c7 b8 c8 b9 c9 b10 c10 b11 c11
+            b12 c12 b13 c13 b14 c14 b15 c15 =>
+            {
+                #let (b0, c0, chunk) <- plamo-math::block::prefill_prefix_layer
+                    b0
+                    c0
+                    chunk
+                    count
+                    gpu;
+                #let (b1, c1, chunk) <- plamo-math::block::prefill_prefix_layer
+                    b1
+                    c1
+                    chunk
+                    count
+                    gpu;
+                #let (b2, c2, chunk) <- plamo-math::block::prefill_prefix_layer
+                    b2
+                    c2
+                    chunk
+                    count
+                    gpu;
+                #let (b3, c3, chunk) <- plamo-math::block::prefill_prefix_layer
+                    b3
+                    c3
+                    chunk
+                    count
+                    gpu;
+                #let (b4, c4, chunk) <- plamo-math::block::prefill_prefix_layer
+                    b4
+                    c4
+                    chunk
+                    count
+                    gpu;
+                #let (b5, c5, chunk) <- plamo-math::block::prefill_prefix_layer
+                    b5
+                    c5
+                    chunk
+                    count
+                    gpu;
+                #let (b6, c6, chunk) <- plamo-math::block::prefill_prefix_layer
+                    b6
+                    c6
+                    chunk
+                    count
+                    gpu;
+                #let (b7, c7, chunk) <- plamo-math::block::prefill_prefix_layer
+                    b7
+                    c7
+                    chunk
+                    count
+                    gpu;
+                #let (b8, c8, chunk) <- plamo-math::block::prefill_prefix_layer
+                    b8
+                    c8
+                    chunk
+                    count
+                    gpu;
+                #let (b9, c9, chunk) <- plamo-math::block::prefill_prefix_layer
+                    b9
+                    c9
+                    chunk
+                    count
+                    gpu;
+                #let (b10, c10, chunk) <- plamo-math::block::prefill_prefix_layer
+                    b10
+                    c10
+                    chunk
+                    count
+                    gpu;
+                #let (b11, c11, chunk) <- plamo-math::block::prefill_prefix_layer
+                    b11
+                    c11
+                    chunk
+                    count
+                    gpu;
+                #let (b12, c12, chunk) <- plamo-math::block::prefill_prefix_layer
+                    b12
+                    c12
+                    chunk
+                    count
+                    gpu;
+                #let (b13, c13, chunk) <- plamo-math::block::prefill_prefix_layer
+                    b13
+                    c13
+                    chunk
+                    count
+                    gpu;
+                #let (b14, c14, chunk) <- plamo-math::block::prefill_prefix_layer
+                    b14
+                    c14
+                    chunk
+                    count
+                    gpu;
+                #let (b15, c15, chunk) <- plamo-math::block::prefill_prefix_layer
+                    b15
+                    c15
+                    chunk
+                    count
+                    gpu;
+                (
+                    Layers::layers
+                        b0
+                        c0
+                        b1
+                        c1
+                        b2
+                        c2
+                        b3
+                        c3
+                        b4
+                        c4
+                        b5
+                        c5
+                        b6
+                        c6
+                        b7
+                        c7
+                        b8
+                        c8
+                        b9
+                        c9
+                        b10
+                        c10
+                        b11
+                        c11
+                        b12
+                        c12
+                        b13
+                        c13
+                        b14
+                        c14
+                        b15
+                        c15,
+                    chunk
+                )
+            },
+    }
+}
+#fn prepare_prefill : (s : Session) ->
+    (ids : std_core::primitive::array::ArrayVL i32) ->
+    (n : i32) ->
+    (residual : bool) ->
+    (Session, std_core::primitive::array::ArrayVL i32, Result PreparedPrefill ())
+    #with IO
+{
+    #match s {
+        Session::session hidden vocab cap pos e norm head layers kernels scratch prefix_modules
+            prefix_scratch =>
+            {
+                #let (ids, size) = std_core::primitive::array::array_len ids;
+                #let valid = #if i32_lt n 1i32 { false } #else #if i32_gt n size { false } #else {
+                    bool_not (i32_gt n (i32_sub cap pos))
+                };
+                #let (ids, valid) = #if valid {
+                    #loop (ids : std_core::primitive::array::ArrayVL i32 = ids) (i : i32 = 0i32) {
+                        #if i32_eq i n {
+                            #break (ids, true);
+                        };
+                        #let (ids, id) = std_core::primitive::array::array_get ids i;
+                        #if i32_lt id 0i32 {
+                            #break (ids, false);
+                        };
+                        #if bool_not (i32_lt id vocab) {
+                            #break (ids, false);
+                        };
+                        #continue ids (i32_add i 1i32);
+                    }
+                } #else { (ids, false) };
+                #let (head, packed) = #match head {
+                    Head::f32_head weights => (Head::f32_head weights, false),
+                    Head::bf16 weights => (Head::bf16 weights, true),
+                };
+                #let s = Session::session
+                    hidden
+                    vocab
+                    cap
+                    pos
+                    e
+                    norm
+                    head
+                    layers
+                    kernels
+                    scratch
+                    prefix_modules
+                    prefix_scratch;
+                #if bool_not valid { (s, ids, Result::err PreparedPrefill () ()) } #else {
+                    #let position = i32_sub (i32_add pos n) 1i32;
+                    // The fused whole-prefix path starts at zero and cannot exceed the local window.
+                    // Longer inputs use the chunked path, which crops local KV as it advances.
+                    #let prefix = #if packed {
+                        #if i32_eq pos 0i32 {
+                            #if i32_lt n 512i32 { false } #else { bool_not (i32_gt n 2048i32) }
+                        } #else { false }
+                    } #else { false };
+                    #if prefix {
+                        #let (s, ids, last, workspace) <- prefill_prefix s ids n residual;
+                        (
+                            s,
+                            ids,
+                            Result::ok
+                                PreparedPrefill
+                                ()
+                                (PreparedPrefill::projected last workspace position)
+                        )
+                    } #else {
+                        #let queued = #if packed { bool_not (i32_lt n 128i32) } #else { false };
+                        #let row <- #if queued {
+                            #let (status, data) <- IO::arrayvlptx_new f32 hidden;
+                            #let _ <- check status;
+                            Option::some Buffer (Buffer::buffer hidden data)
+                        } #else { Option::none Buffer };
+                        #let last = i32_sub n 1i32;
+                        #let (s, ids, start) <- #if queued { prefill_chunks s ids last } #else {
+                            (s, ids, 0i32)
+                        };
+                        #let (s, ids, row) <- #loop
+                            (s : Session = s)
+                            (ids : std_core::primitive::array::ArrayVL i32 = ids)
+                            (row : Option Buffer = row)
+                            (i : i32 = start)
+                        {
+                            #if i32_eq i last {
+                                #break (s, ids, row);
+                            };
+                            #let (ids, id) = std_core::primitive::array::array_get ids i;
+                            // Bound the pending work and fence the final batch before releasing its row.
+                            #let wait = #if queued {
+                                #if i32_eq (i32_add i 1i32) last { true } #else {
+                                    i32_eq (i32_mod i 8i32) 7i32
+                                }
+                            } #else { true };
+                            #let (s, r) <- step_residual_queued s id (i32_add pos i) false wait row;
+                            #let row <- #match r {
+                                Result::ok _ _ (trace, x) =>
+                                    {
+                                        array_free trace;
+                                        #if queued { Option::some Buffer x } #else {
+                                            #let _ <- free x;
+                                            Option::none Buffer
+                                        }
+                                    },
+                                Result::err _ _ _ =>
+                                    {
+                                        #let _ <- IO::panic "prefill invariant";
+                                    },
+                            };
+                            #continue s ids row (i32_add i 1i32);
+                        };
+                        #let _ <- #match row {
+                            Option::none _ => (),
+                            Option::some _ row => free row,
+                        };
+                        #let (ids, id) = std_core::primitive::array::array_get ids last;
+                        (
+                            s,
+                            ids,
+                            Result::ok PreparedPrefill () (PreparedPrefill::pending id position)
+                        )
+                    }
+                }
+            },
+    }
+}
+// Generated IDs include the terminating token. 1=requested length,2=EOS.
+#pub #type Generation : Type[0] {
+    #pub generated : std_core::primitive::array::ArrayVL i32 -> i32 -> i32 -> Generation,
+}
+#pub #fn budget_fits : (prompt : i32) -> (requested : i32) -> (capacity : i32) -> bool {
+    #if i32_lt capacity 1i32 { false } #else #if i32_gt
+        capacity
+        (plamo-math::shape::context_capacity ()) { false } #else #if i32_lt prompt 1i32 { false }
+        #else #if i32_gt prompt capacity { false } #else #if i32_lt requested 0i32 { false } #else {
+        bool_not (i32_gt requested (i32_sub capacity prompt))
+    }
+}
+// First greedy token using the same packed prefill and fused selector as generate_checked.
+#pub #fn prefill_selected : (s : Session) ->
+    (ids : ArrayVL i32) ->
+    (n : i32) ->
+    (requested : i32) ->
+    (Session, ArrayVL i32, Result i32 ())
+    #with IO
+{
+    #match s {
+        Session::session hidden vocab cap pos e norm head layers kernels scratch prefix_modules
+            prefix_scratch =>
+            {
+                #let valid = #if i32_eq pos 0i32 {
+                    #if i32_lt requested 1i32 { false } #else { budget_fits n requested cap }
+                } #else { false };
+                #let s = Session::session
+                    hidden
+                    vocab
+                    cap
+                    pos
+                    e
+                    norm
+                    head
+                    layers
+                    kernels
+                    scratch
+                    prefix_modules
+                    prefix_scratch;
+                #if bool_not valid { (s, ids, Result::err i32 () ()) } #else {
+                    #let (s, ids, r) <- prepare_prefill s ids n false;
+                    #match r {
+                        Result::err _ _ _ => (s, ids, Result::err i32 () ()),
+                        Result::ok _ _ (PreparedPrefill::pending token position) =>
+                            {
+                                #let (s, r) <- step_selected s token position;
+                                (s, ids, r)
+                            },
+                        Result::ok _ _ (PreparedPrefill::projected x workspace _) =>
+                            {
+                                #let (s, r) <- select_prefix s x workspace;
+                                (s, ids, r)
+                            },
+                    }
+                }
+            },
+    }
+}
+#fn select_prefix : (s : Session) ->
+    (x : Buffer) ->
+    (workspace : PrefixWorkspace) ->
+    (Session, Result i32 ())
+    #with IO
+{
+    #let (s, r) <- select_residual s x;
+    #let s <- release_prefix_workspace s workspace;
+    (s, r)
+}
+
+// Greedy request on an empty session. Reject budget/state/all prompt IDs before
+// launching anything; valid generation uses exclusively Felis/PTX model logits.
+#pub #fn generate_checked : (s : Session) ->
+    (ids : std_core::primitive::array::ArrayVL i32) ->
+    (n : i32) ->
+    (requested : i32) ->
+    (Session, std_core::primitive::array::ArrayVL i32, Result Generation ())
+    #with IO
+{ generate_checked_with_output_residual s ids n requested false }
+
+#pub #fn generate_checked_with_output_residual : (s : Session) ->
+    (ids : std_core::primitive::array::ArrayVL i32) ->
+    (n : i32) ->
+    (requested : i32) ->
+    (residual : bool) ->
+    (Session, std_core::primitive::array::ArrayVL i32, Result Generation ())
+    #with IO
+{
+    #match s {
+        Session::session hidden vocab cap pos e norm head layers kernels scratch prefix_modules
+            prefix_scratch =>
+            {
+                #let valid = #if i32_eq pos 0i32 { budget_fits n requested cap } #else { false };
+                #let s = Session::session
+                    hidden
+                    vocab
+                    cap
+                    pos
+                    e
+                    norm
+                    head
+                    layers
+                    kernels
+                    scratch
+                    prefix_modules
+                    prefix_scratch;
+                #if bool_not valid { (s, ids, Result::err Generation () ()) } #else {
+                    #let (s, ids, r) <- prepare_prefill s ids n residual;
+                    #match r {
+                        Result::err _ _ _ => (s, ids, Result::err Generation () ()),
+                        Result::ok _ _ last =>
+                            {
+                                #let (token, position, first) = #match last {
+                                    PreparedPrefill::pending token position =>
+                                        (token, position, Option::none (Buffer, PrefixWorkspace)),
+                                    PreparedPrefill::projected x workspace position =>
+                                        (
+                                            0i32,
+                                            position,
+                                            Option::some (Buffer, PrefixWorkspace) (x, workspace)
+                                        ),
+                                };
+                                #if i32_eq requested 0i32 {
+                                    #let (s, logits) <- #match first {
+                                        Option::none _ =>
+                                            {
+                                                #let (s, r) <- step_checked s token position;
+                                                #let logits <- require r;
+                                                (s, logits)
+                                            },
+                                        Option::some _ (x, workspace) =>
+                                            finish_prefix_logits s x workspace,
+                                    };
+                                    #let _ <- free logits;
+                                    (
+                                        s,
+                                        ids,
+                                        Result::ok
+                                            Generation
+                                            ()
+                                            (
+                                                Generation::generated
+                                                    (
+                                                        std_core::primitive::array::arrayvl_new
+                                                            i32
+                                                            0i32
+                                                    )
+                                                    0i32
+                                                    1i32
+                                            )
+                                    )
+                                } #else {
+                                    #let (s, out, count, reason) <- #loop
+                                        (s : Session = s)
+                                        (
+                                            out : std_core::primitive::array::ArrayVL i32 =
+                                                std_core::primitive::array::arrayvl_new
+                                                    i32
+                                                    requested
+                                        )
+                                        (token : i32 = token)
+                                        (position : i32 = position)
+                                        (count : i32 = 0i32)
+                                        (first : Option (Buffer, PrefixWorkspace) = first)
+                                    {
+                                        #let (s, r) <- #match first {
+                                            Option::some _ (x, workspace) =>
+                                                {
+                                                    // Keep CUDA allocation and module teardown off the first selection path.
+                                                    select_prefix s x workspace
+                                                },
+                                            Option::none _ => step_selected s token position,
+                                        };
+                                        #let id <- #match r {
+                                            Result::ok _ _ id => id,
+                                            Result::err _ _ _ =>
+                                                {
+                                                    #let _ <- IO::panic "nonfinite model logits";
+                                                },
+                                        };
+                                        #let out = std_core::primitive::array::array_set
+                                            out
+                                            count
+                                            id;
+                                        #let count = i32_add count 1i32;
+                                        #if is_stop id {
+                                            #break (s, out, count, 2i32);
+                                        };
+                                        #if i32_eq count requested {
+                                            #break (s, out, count, 1i32);
+                                        };
+                                        #continue
+                                            s
+                                            out
+                                            id
+                                            (i32_add position 1i32)
+                                            count
+                                            (Option::none (Buffer, PrefixWorkspace));
+                                    };
+                                    (
+                                        s,
+                                        ids,
+                                        Result::ok
+                                            Generation
+                                            ()
+                                            (Generation::generated out count reason)
+                                    )
+                                }
+                            },
+                    }
+                }
+            },
+    }
+}
+
+#fn load_mlp_modules : (unit : ()) -> MlpModules #with IO {
+    #let (status, gate) <- plamo-math::packed_ptx::load_mlp_gate_module ();
+    #let _ <- check status;
+    #let gate_entry <- lookup_entry gate "mlp_gate";
+    #let (status, swiglu) <- plamo-math::ptx::load_mlp_swiglu_module ();
+    #let _ <- check status;
+    #let swiglu_entry <- lookup_entry swiglu "mlp_swiglu";
+    #let (status, down) <- plamo-math::inference_ptx::load_mlp_down_module ();
+    #let _ <- check status;
+    #let down_entry <- lookup_entry down "mlp_down";
+    #let (status, pair_gate) <- plamo-math::packed_ptx::load_mlp_gate_pair_down_module ();
+    #let _ <- check status;
+    #let pair_gate_entry <- lookup_entry pair_gate "mlp_gate_pair_down";
+    #let (status, pair_swiglu) <- plamo-math::ptx::load_mlp_swiglu_pair_down_module ();
+    #let _ <- check status;
+    #let pair_swiglu_entry <- lookup_entry pair_swiglu "mlp_swiglu_pair_down";
+    #let (status, pair_down) <- plamo-math::packed_ptx::load_mlp_down_pair_module ();
+    #let _ <- check status;
+    #let pair_down_entry <- lookup_entry pair_down "mlp_down_pair";
+    MlpModules::modules
+        gate
+        swiglu
+        down
+        pair_gate
+        pair_swiglu
+        pair_down
+        (
+            MlpEntries::sequence
+                gate_entry
+                swiglu_entry
+                down_entry
+                pair_gate_entry
+                pair_swiglu_entry
+                pair_down_entry
+        )
+}
+#fn unload_mlp_modules : (modules : MlpModules) -> () #with IO {
+    #match modules {
+        MlpModules::modules gate swiglu down pair_gate pair_swiglu pair_down _ =>
+            {
+                #let status <- IO::cu_module_unload pair_down;
+                #let _ <- check status;
+                #let status <- IO::cu_module_unload pair_swiglu;
+                #let _ <- check status;
+                #let status <- IO::cu_module_unload pair_gate;
+                #let _ <- check status;
+                #let status <- IO::cu_module_unload down;
+                #let _ <- check status;
+                #let status <- IO::cu_module_unload swiglu;
+                #let _ <- check status;
+                #let status <- IO::cu_module_unload gate;
+                #let _ <- check status;
+                ()
+            },
+    }
+}
+
+#fn load_selection_modules : (unit : ()) -> SelectionModules #with IO {
+    #let (status, tiles) <- plamo-math::greedy::load_tiles_module ();
+    #let _ <- check status;
+    #let tiles_entry <- lookup_entry tiles "greedy_tiles";
+    #let (status, finish) <- plamo-math::greedy::load_finish_module ();
+    #let _ <- check status;
+    #let finish_entry <- lookup_entry finish "greedy_finish";
+    #let (status, head) <- plamo-math::packed_ptx::load_select_head_module ();
+    #let _ <- check status;
+    #let head_entry <- lookup_entry head "select_head";
+    #let (status, batched_finish) <- plamo-math::greedy::load_select_finish_module ();
+    #let _ <- check status;
+    #let batched_finish_entry <- lookup_entry batched_finish "select_finish";
+    SelectionModules::modules
+        tiles
+        finish
+        (SelectionEntries::resident tiles_entry finish_entry)
+        head
+        head_entry
+        batched_finish
+        batched_finish_entry
+}
+#fn unload_selection_modules : (modules : SelectionModules) -> () #with IO {
+    #match modules {
+        SelectionModules::modules tiles finish _ head _ batched_finish _ =>
+            {
+                #let status <- IO::cu_module_unload batched_finish;
+                #let _ <- check status;
+                #let status <- IO::cu_module_unload head;
+                #let _ <- check status;
+                #let status <- IO::cu_module_unload finish;
+                #let _ <- check status;
+                #let status <- IO::cu_module_unload tiles;
+                #let _ <- check status;
+                ()
+            },
+    }
+}
+#pub #fn step_selected : (s : Session) ->
+    (token : i32) ->
+    (position : i32) ->
+    (Session, Result i32 ())
+    #with IO
+{
+    #let (s, r) <- step_residual s token position false;
+    #match r {
+        Result::err _ _ _ => (s, Result::err i32 () ()),
+        Result::ok _ _ (trace, x) =>
+            {
+                std_core::primitive::array::array_free trace;
+                select_residual s x
+            },
+    }
+}
+#fn select_residual : (s : Session) -> (x : Buffer) -> (Session, Result i32 ()) #with IO {
+    #match s {
+        Session::session hidden vocab cap pos e n h ls kernels scratch prefix_modules
+            prefix_scratch =>
+            {
+                #let (norm_kernel, project_entry, selection) = #match kernels {
+                    SessionKernels::kernels _ norm_kernel _ project_entry _ _ _ _ _ _ selection _
+                        _ =>
+                        (norm_kernel, project_entry, selection),
+                };
+                #let (x, n, r) <- plamo-math::norm_with_kernel
+                    x
+                    n
+                    1i32
+                    hidden
+                    0.000001f32
+                    1.0f32
+                    norm_kernel;
+                #let y <- require r;
+                #let _ <- free x;
+                #match selection {
+                    SelectionModules::modules _ _ entries _ head_entry _ finish_entry =>
+                        {
+                            #let (h, r) <- #match h {
+                                Head::bf16 packed =>
+                                    {
+                                        #let (y, packed, r) <- plamo-math::packed::head_select
+                                            y
+                                            packed
+                                            head_entry
+                                            finish_entry;
+                                        #let _ <- free y;
+                                        (Head::bf16 packed, r)
+                                    },
+                                Head::f32_head weights =>
+                                    {
+                                        #let (y, weights, logits) <- head_logits
+                                            y
+                                            weights
+                                            hidden
+                                            vocab
+                                            project_entry;
+                                        #let _ <- free y;
+                                        #let (logits, r) <- plamo-math::greedy::select_with_entries
+                                            logits
+                                            entries;
+                                        #let _ <- free logits;
+                                        (Head::f32_head weights, r)
+                                    },
+                            };
+                            (
+                                Session::session
+                                    hidden
+                                    vocab
+                                    cap
+                                    pos
+                                    e
+                                    n
+                                    h
+                                    ls
+                                    kernels
+                                    scratch
+                                    prefix_modules
+                                    prefix_scratch,
+                                r
+                            )
+                        },
+                }
+            },
+    }
+}
+
+#fn load_layer_modules : (unit : ()) -> LayerModules #with IO {
+    #let (status, pre_norm_module) <- plamo-math::inference_ptx::load_layer_pre_norm ();
+    #let _ <- check status;
+    #let pre_norm_entry <- lookup_entry pre_norm_module "layer_pre_norm";
+    #let (status, qkv_module) <- plamo-math::inference_ptx::load_layer_qkv ();
+    #let _ <- check status;
+    #let qkv_entry <- lookup_entry qkv_module "layer_qkv";
+    #let (status, split_module) <- plamo-math::inference_ptx::load_layer_split ();
+    #let _ <- check status;
+    #let split_entry <- lookup_entry split_module "layer_split";
+    #let (status, qnorm_module) <- plamo-math::inference_ptx::load_layer_qnorm ();
+    #let _ <- check status;
+    #let qnorm_entry <- lookup_entry qnorm_module "layer_qnorm";
+    #let (status, knorm_module) <- plamo-math::inference_ptx::load_layer_knorm ();
+    #let _ <- check status;
+    #let knorm_entry <- lookup_entry knorm_module "layer_knorm";
+    #let (status, append_module) <- plamo-math::inference_ptx::load_layer_append ();
+    #let _ <- check status;
+    #let append_entry <- lookup_entry append_module "layer_append";
+    #let (status, rotate_module) <- plamo-math::inference_ptx::load_layer_rotate ();
+    #let _ <- check status;
+    #let rotate_entry <- lookup_entry rotate_module "layer_rotate";
+    #let (status, scores_module) <- plamo-math::inference_ptx::load_layer_scores ();
+    #let _ <- check status;
+    #let scores_entry <- lookup_entry scores_module "layer_scores";
+    #let (status, scalar_module) <- plamo-math::inference_ptx::load_layer_scalar ();
+    #let _ <- check status;
+    #let scalar_entry <- lookup_entry scalar_module "layer_scalar";
+    #let (status, parallel_module) <- plamo-math::inference_ptx::load_layer_parallel ();
+    #let _ <- check status;
+    #let parallel_entry <- lookup_entry parallel_module "layer_parallel";
+    #let (status, context_module) <- plamo-math::inference_ptx::load_layer_context ();
+    #let _ <- check status;
+    #let context_entry <- lookup_entry context_module "layer_context";
+    #let pairs <- load_qkv_pair_modules ();
+    #let pair_entries = #match pairs {
+        QkvPairModules::modules _ _ _ _ _ _ _ _ _ _ _ entries => entries,
+    };
+    #let joined <- load_joined_layer_modules ();
+    #let (joined_attention, joined_tail, history_entry, tile_entry, merge_entry) = #match joined {
+        JoinedLayerModules::modules _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ a b c d e =>
+            (a, b, c, d, e),
+    };
+    LayerModules::modules
+        pre_norm_module
+        qkv_module
+        split_module
+        qnorm_module
+        knorm_module
+        append_module
+        rotate_module
+        scores_module
+        scalar_module
+        parallel_module
+        context_module
+        pairs
+        joined
+        (
+            LayerAttention::sequence
+                pre_norm_entry
+                qkv_entry
+                split_entry
+                qnorm_entry
+                knorm_entry
+                append_entry
+                rotate_entry
+                scores_entry
+                scalar_entry
+                parallel_entry
+                context_entry
+                pair_entries
+                joined_attention
+                joined_tail
+                history_entry
+                tile_entry
+                merge_entry
+        )
+}
+#fn unload_layer_modules : (modules : LayerModules) -> () #with IO {
+    #match modules {
+        LayerModules::modules pre_norm_module qkv_module split_module qnorm_module knorm_module
+            append_module rotate_module scores_module scalar_module parallel_module context_module
+            pairs joined _ =>
+            {
+                #let _ <- unload_joined_layer_modules joined;
+                #let _ <- unload_qkv_pair_modules pairs;
+                #let status <- IO::cu_module_unload context_module;
+                #let _ <- check status;
+                #let status <- IO::cu_module_unload parallel_module;
+                #let _ <- check status;
+                #let status <- IO::cu_module_unload scalar_module;
+                #let _ <- check status;
+                #let status <- IO::cu_module_unload scores_module;
+                #let _ <- check status;
+                #let status <- IO::cu_module_unload rotate_module;
+                #let _ <- check status;
+                #let status <- IO::cu_module_unload append_module;
+                #let _ <- check status;
+                #let status <- IO::cu_module_unload knorm_module;
+                #let _ <- check status;
+                #let status <- IO::cu_module_unload qnorm_module;
+                #let _ <- check status;
+                #let status <- IO::cu_module_unload split_module;
+                #let _ <- check status;
+                #let status <- IO::cu_module_unload qkv_module;
+                #let _ <- check status;
+                #let status <- IO::cu_module_unload pre_norm_module;
+                #let _ <- check status;
+                ()
+            },
+    }
+}
+
+#fn load_qkv_pair_modules : (unit : ()) -> QkvPairModules #with IO {
+    #let (status, pre_norm_module) <- plamo-math::inference_ptx::load_layer_pre_norm_bf16 ();
+    #let _ <- check status;
+    #let pre_norm_entry <- lookup_entry pre_norm_module "layer_pre_norm_bf16";
+    #let (status, qkv_module) <- plamo-math::packed_ptx::load_layer_qkv_bf16 ();
+    #let _ <- check status;
+    #let qkv_entry <- lookup_entry qkv_module "layer_qkv_bf16";
+    #let (status, split_module) <- plamo-math::inference_ptx::load_layer_split_bf16 ();
+    #let _ <- check status;
+    #let split_entry <- lookup_entry split_module "layer_split_bf16";
+    #let (status, qnorm_module) <- plamo-math::inference_ptx::load_layer_qnorm_bf16 ();
+    #let _ <- check status;
+    #let qnorm_entry <- lookup_entry qnorm_module "layer_qnorm_bf16";
+    #let (status, knorm_module) <- plamo-math::inference_ptx::load_layer_knorm_bf16 ();
+    #let _ <- check status;
+    #let knorm_entry <- lookup_entry knorm_module "layer_knorm_bf16";
+    #let (status, append_module) <- plamo-math::inference_ptx::load_layer_append_bf16 ();
+    #let _ <- check status;
+    #let append_entry <- lookup_entry append_module "layer_append_bf16";
+    #let (status, rotate_module) <- plamo-math::inference_ptx::load_layer_rotate_bf16 ();
+    #let _ <- check status;
+    #let rotate_entry <- lookup_entry rotate_module "layer_rotate_bf16";
+    #let (status, scores_module) <- plamo-math::inference_ptx::load_layer_scores_bf16 ();
+    #let _ <- check status;
+    #let scores_entry <- lookup_entry scores_module "layer_scores_bf16";
+    #let (status, scalar_module) <- plamo-math::inference_ptx::load_layer_scalar_bf16 ();
+    #let _ <- check status;
+    #let scalar_entry <- lookup_entry scalar_module "layer_scalar_bf16";
+    #let (status, parallel_module) <- plamo-math::inference_ptx::load_layer_parallel_bf16 ();
+    #let _ <- check status;
+    #let parallel_entry <- lookup_entry parallel_module "layer_parallel_bf16";
+    #let (status, context_module) <- plamo-math::inference_ptx::load_layer_context_bf16 ();
+    #let _ <- check status;
+    #let context_entry <- lookup_entry context_module "layer_context_bf16";
+    QkvPairModules::modules
+        pre_norm_module
+        qkv_module
+        split_module
+        qnorm_module
+        knorm_module
+        append_module
+        rotate_module
+        scores_module
+        scalar_module
+        parallel_module
+        context_module
+        (
+            QkvPairEntries::entries
+                pre_norm_entry
+                qkv_entry
+                split_entry
+                qnorm_entry
+                knorm_entry
+                append_entry
+                rotate_entry
+                rotate_entry
+                scores_entry
+                scalar_entry
+                parallel_entry
+                context_entry
+        )
+}
+#fn unload_qkv_pair_modules : (modules : QkvPairModules) -> () #with IO {
+    #match modules {
+        QkvPairModules::modules pre_norm_module qkv_module split_module qnorm_module knorm_module
+            append_module rotate_module scores_module scalar_module parallel_module context_module
+            _ =>
+            {
+                #let status <- IO::cu_module_unload context_module;
+                #let _ <- check status;
+                #let status <- IO::cu_module_unload parallel_module;
+                #let _ <- check status;
+                #let status <- IO::cu_module_unload scalar_module;
+                #let _ <- check status;
+                #let status <- IO::cu_module_unload scores_module;
+                #let _ <- check status;
+                #let status <- IO::cu_module_unload rotate_module;
+                #let _ <- check status;
+                #let status <- IO::cu_module_unload append_module;
+                #let _ <- check status;
+                #let status <- IO::cu_module_unload knorm_module;
+                #let _ <- check status;
+                #let status <- IO::cu_module_unload qnorm_module;
+                #let _ <- check status;
+                #let status <- IO::cu_module_unload split_module;
+                #let _ <- check status;
+                #let status <- IO::cu_module_unload qkv_module;
+                #let _ <- check status;
+                #let status <- IO::cu_module_unload pre_norm_module;
+                #let _ <- check status;
+                ()
+            },
+    }
+}
+
+#fn load_joined_layer_modules : (unit : ()) -> JoinedLayerModules #with IO {
+    #let (status, joined_pre_norm_module) <- plamo-math::inference_ptx::load_joined_pre_norm ();
+    #let _ <- check status;
+    #let joined_pre_norm_entry <- lookup_entry joined_pre_norm_module "joined_pre_norm";
+    #let (status, joined_qkv_module) <- plamo-math::packed_ptx::load_joined_qkv ();
+    #let _ <- check status;
+    #let joined_qkv_entry <- lookup_entry joined_qkv_module "joined_qkv";
+    #let (status, joined_split_norm_module) <- plamo-math::inference_ptx::load_joined_split_norm ();
+    #let _ <- check status;
+    #let joined_split_norm_entry <- lookup_entry joined_split_norm_module "joined_split_norm";
+    #let (status, joined_append_module) <- plamo-math::inference_ptx::load_joined_append ();
+    #let _ <- check status;
+    #let joined_append_entry <- lookup_entry joined_append_module "joined_append";
+    #let (status, joined_rotate_module) <- plamo-math::inference_ptx::load_joined_rotate ();
+    #let _ <- check status;
+    #let joined_rotate_entry <- lookup_entry joined_rotate_module "joined_rotate";
+    #let (status, rotate_append_module) <- plamo-math::inference_ptx::load_joined_rotate_append ();
+    #let _ <- check status;
+    #let rotate_append_entry <- lookup_entry rotate_append_module "joined_rotate_append";
+    #let (status, joined_scores_module) <- plamo-math::inference_ptx::load_joined_scores ();
+    #let _ <- check status;
+    #let joined_scores_entry <- lookup_entry joined_scores_module "joined_scores";
+    #let (status, joined_scalar_module) <- plamo-math::inference_ptx::load_joined_scalar ();
+    #let _ <- check status;
+    #let joined_scalar_entry <- lookup_entry joined_scalar_module "joined_scalar";
+    #let (status, joined_parallel_module) <- plamo-math::inference_ptx::load_joined_parallel ();
+    #let _ <- check status;
+    #let joined_parallel_entry <- lookup_entry joined_parallel_module "joined_parallel";
+    #let (status, joined_context_module) <- plamo-math::inference_ptx::load_joined_context ();
+    #let _ <- check status;
+    #let joined_context_entry <- lookup_entry joined_context_module "joined_context";
+    #let (status, joined_projection_module) <- plamo-math::packed_ptx::load_joined_projection ();
+    #let _ <- check status;
+    #let joined_projection_entry <- lookup_entry joined_projection_module "joined_projection";
+    #let (status, joined_attention_residual_module) <-
+        plamo-math::packed_ptx::load_joined_attention_residual ();
+    #let _ <- check status;
+    #let joined_attention_residual_entry <- lookup_entry
+        joined_attention_residual_module
+        "joined_attention_residual";
+    #let (status, joined_pre_mlp_norm_module) <- plamo-math::packed_ptx::load_joined_pre_mlp_norm
+        ();
+    #let _ <- check status;
+    #let joined_pre_mlp_norm_entry <- lookup_entry joined_pre_mlp_norm_module "joined_pre_mlp_norm";
+    #let (status, joined_gate_module) <- plamo-math::packed_ptx::load_joined_gate ();
+    #let _ <- check status;
+    #let joined_gate_entry <- lookup_entry joined_gate_module "joined_gate";
+    #let (status, joined_activation_module) <- plamo-math::packed_ptx::load_joined_activation ();
+    #let _ <- check status;
+    #let joined_activation_entry <- lookup_entry joined_activation_module "joined_activation";
+    #let (status, joined_down_module) <- plamo-math::packed_ptx::load_joined_down ();
+    #let _ <- check status;
+    #let joined_down_entry <- lookup_entry joined_down_module "joined_down";
+    #let (status, joined_mlp_residual_module) <- plamo-math::packed_ptx::load_joined_mlp_residual
+        ();
+    #let _ <- check status;
+    #let joined_mlp_residual_entry <- lookup_entry joined_mlp_residual_module "joined_mlp_residual";
+    #let (status, history_module) <- plamo-math::inference_ptx::load_joined_context_history ();
+    #let _ <- check status;
+    #let history_entry <- lookup_entry history_module "joined_context_history";
+    #let (status, tile_module) <- plamo-math::inference_ptx::load_joined_softmax_context_tile ();
+    #let _ <- check status;
+    #let tile_entry <- lookup_entry tile_module "joined_softmax_context_tile";
+    #let (status, merge_module) <- plamo-math::inference_ptx::load_joined_softmax_context_merge ();
+    #let _ <- check status;
+    #let merge_entry <- lookup_entry merge_module "joined_softmax_context_merge";
+    JoinedLayerModules::modules
+        joined_pre_norm_module
+        joined_qkv_module
+        joined_split_norm_module
+        joined_append_module
+        joined_rotate_module
+        joined_scores_module
+        joined_scalar_module
+        joined_parallel_module
+        joined_context_module
+        joined_projection_module
+        joined_attention_residual_module
+        joined_pre_mlp_norm_module
+        joined_gate_module
+        joined_activation_module
+        joined_down_module
+        joined_mlp_residual_module
+        history_module
+        tile_module
+        merge_module
+        rotate_append_module
+        (
+            JoinedAttentionEntries::entries
+                joined_pre_norm_entry
+                joined_qkv_entry
+                joined_split_norm_entry
+                joined_append_entry
+                joined_rotate_entry
+                rotate_append_entry
+                joined_scores_entry
+                joined_scalar_entry
+                joined_parallel_entry
+                joined_context_entry
+        )
+        (
+            JoinedTailEntries::entries
+                joined_projection_entry
+                joined_attention_residual_entry
+                joined_pre_mlp_norm_entry
+                joined_gate_entry
+                joined_activation_entry
+                joined_down_entry
+                joined_mlp_residual_entry
+        )
+        history_entry
+        tile_entry
+        merge_entry
+}
+
+#fn unload_joined_layer_modules : (modules : JoinedLayerModules) -> () #with IO {
+    #match modules {
+        JoinedLayerModules::modules joined_pre_norm_module joined_qkv_module
+            joined_split_norm_module joined_append_module joined_rotate_module joined_scores_module
+            joined_scalar_module joined_parallel_module joined_context_module
+            joined_projection_module joined_attention_residual_module joined_pre_mlp_norm_module
+            joined_gate_module joined_activation_module joined_down_module
+            joined_mlp_residual_module history_module tile_module merge_module rotate_append_module
+            _ _ _ _ _ =>
+            {
+                #let status <- IO::cu_module_unload rotate_append_module;
+                #let _ <- check status;
+                #let status <- IO::cu_module_unload merge_module;
+                #let _ <- check status;
+                #let status <- IO::cu_module_unload tile_module;
+                #let _ <- check status;
+                #let status <- IO::cu_module_unload history_module;
+                #let _ <- check status;
+                #let status <- IO::cu_module_unload joined_mlp_residual_module;
+                #let _ <- check status;
+                #let status <- IO::cu_module_unload joined_down_module;
+                #let _ <- check status;
+                #let status <- IO::cu_module_unload joined_activation_module;
+                #let _ <- check status;
+                #let status <- IO::cu_module_unload joined_gate_module;
+                #let _ <- check status;
+                #let status <- IO::cu_module_unload joined_pre_mlp_norm_module;
+                #let _ <- check status;
+                #let status <- IO::cu_module_unload joined_attention_residual_module;
+                #let _ <- check status;
+                #let status <- IO::cu_module_unload joined_projection_module;
+                #let _ <- check status;
+                #let status <- IO::cu_module_unload joined_context_module;
+                #let _ <- check status;
+                #let status <- IO::cu_module_unload joined_parallel_module;
+                #let _ <- check status;
+                #let status <- IO::cu_module_unload joined_scalar_module;
+                #let _ <- check status;
+                #let status <- IO::cu_module_unload joined_scores_module;
+                #let _ <- check status;
+                #let status <- IO::cu_module_unload joined_rotate_module;
+                #let _ <- check status;
+                #let status <- IO::cu_module_unload joined_append_module;
+                #let _ <- check status;
+                #let status <- IO::cu_module_unload joined_split_norm_module;
+                #let _ <- check status;
+                #let status <- IO::cu_module_unload joined_qkv_module;
+                #let _ <- check status;
+                #let status <- IO::cu_module_unload joined_pre_norm_module;
+                #let _ <- check status;
+                ()
+            },
+    }
+}

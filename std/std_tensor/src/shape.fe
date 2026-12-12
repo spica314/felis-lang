@@ -1,0 +1,43 @@
+#use std_core::primitive::i32::i32;
+#use std_core::primitive::i32::i32_lt;
+#use std_core::primitive::i32::i32_gt;
+#use std_core::primitive::i32::i32_div;
+#use std_core::primitive::i32::i32_mul;
+#use std_core::primitive::bool::bool;
+#use std_core::primitive::bool::bool_not;
+// Element counts fit signed i32; byte allocation bounds remain the caller's duty.
+#fn product_fits : (a : i32) -> (b : i32) -> bool {
+    #if i32_lt a 1i32 { false } #else #if i32_lt b 1i32 { false } #else {
+        bool_not (i32_gt a (i32_div 2147483647i32 b))
+    }
+}
+#pub #fn matmul_rhs_rows_f32_valid : (m : i32) ->
+    (k : i32) ->
+    (n : i32) ->
+    (x_len : i32) ->
+    (w_len : i32) ->
+    (out_len : i32) ->
+    bool {
+    #if product_fits m k {
+        #if product_fits n k {
+            #if product_fits m n {
+                #if i32_lt x_len (i32_mul m k) { false } #else #if i32_lt w_len (i32_mul n k) {
+                    false
+                } #else { bool_not (i32_lt out_len (i32_mul m n)) }
+            } #else { false }
+        } #else { false }
+    } #else { false }
+}
+#pub #fn causal_softmax_f32_valid : (tokens : i32) ->
+    (heads : i32) ->
+    (scores_len : i32) ->
+    (out_len : i32) ->
+    bool {
+    #if product_fits heads tokens {
+        #let rows = i32_mul heads tokens;
+        #if product_fits rows tokens {
+            #let size = i32_mul rows tokens;
+            #if i32_lt scores_len size { false } #else { bool_not (i32_lt out_len size) }
+        } #else { false }
+    } #else { false }
+}

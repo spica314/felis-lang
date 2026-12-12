@@ -1,0 +1,35 @@
+#use std_core::io::IO;
+#use std_core::string::string_from_static;
+#use std_core::string::string_as_arrayvl;
+#use std_core::string::string_len;
+#use std_core::primitive::array::array_free;
+#use std_core::result::Result;
+#use std_safetensors::SafetensorsIndexError;
+#use std_safetensors::safetensors_tensor_index;
+#use std_safetensors::safetensors_tensor_index_free;
+
+#entrypoint main;
+#fn main : () #with IO {
+    #let source = string_from_static
+        "{\"a\":{\"dtype\":\"F32\",\"shape\":[],\"data_offsets\":[0,4]},\"\\u0061\":{\"dtype\":\"F32\",\"shape\":[],\"data_offsets\":[4,8]}}";
+    #let (source, len) = string_len source;
+    #let header = string_as_arrayvl source;
+    #let (header, result) = safetensors_tensor_index header len 8i64;
+    array_free header;
+    #let code = #match result {
+        Result::ok _ _ index =>
+            {
+                safetensors_tensor_index_free index;
+                1i32
+            },
+        Result::err _ _ error =>
+            #match error {
+                SafetensorsIndexError::invalid_schema => 42i32,
+                SafetensorsIndexError::invalid_json => 2i32,
+                SafetensorsIndexError::resource_limit_exceeded => 3i32,
+                SafetensorsIndexError::unsupported_dtype => 4i32,
+            },
+    };
+    #let _ <- IO::sys_exit code;
+    ()
+}

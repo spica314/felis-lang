@@ -1,0 +1,33 @@
+// Long calls keep each complete argument together.
+#fn applications:(){#let result=package::assemble_long_response first_argument_with_a_descriptive_name second_argument_with_a_descriptive_name (nested_call first_value second_value) ();result}
+// Generic suffixes are applications in the current AST.
+#type_alias GenericResult=package::GenericContainer[FirstLongParameterTypeWithDescriptiveName][SecondLongParameterTypeWithDescriptiveName][ThirdLongParameterTypeWithDescriptiveName];
+#fn generic_call:(){construct[FirstLongParameterTypeWithDescriptiveName][SecondLongParameterTypeWithDescriptiveName] first_argument_with_a_descriptive_name second_argument_with_a_descriptive_name}
+// Loop state groups are not application arguments or comma lists.
+#fn states:(){#loop (first_state_with_descriptive_name:i32=initial_first_value_with_descriptive_name) (second_state_with_descriptive_name:i32=initial_second_value_with_descriptive_name){#continue first_state_with_descriptive_name second_state_with_descriptive_name;};()}
+// Comments stay in token order and line comments remain attached.
+#fn comments:(){assemble_long_response first_argument_with_a_descriptive_name /* before second */ second_argument_with_a_descriptive_name // after second
+(third_argument ()) fourth_argument_with_a_descriptive_name}
+#fn short:(){call[Type[0]] first (second ()) ()}
+// Grouped, tuple, unit and arrow arguments have no own source span.
+#fn spanless:(){combine_descriptive_values () ((),()) (i32 -> i32) first_argument_with_a_descriptive_name second_argument_with_a_descriptive_name}
+#type_alias HigherOrder=GenericContainerWithDescriptiveName[i32 -> i32][((),())][#forall t:Type[0],t -> t];
+// Suffix, path and method punctuation belongs to its complete argument.
+#fn postfix:(){assemble_long_response package::first_argument_with_descriptive_name.>method (nested_call first second).value 123i32 last_argument_with_a_descriptive_name}
+// Separate calls and short loop headers make independent width decisions.
+#fn boundaries:(){#let long=assemble_long_response first_argument_with_a_descriptive_name second_argument_with_a_descriptive_name third_argument_with_a_descriptive_name;#let short=call first second;#loop (i:i32=0i32) (j:i32=1i32){#break (i,j);};short}
+// Nested calls use their own continuation indent.
+#fn nested:(){outer_function_with_descriptive_name (inner_function_with_descriptive_name first_argument_with_a_descriptive_name second_argument_with_a_descriptive_name) (1i32,2i32) final_argument_with_descriptive_name}
+// Long generic contents can expand independently of the suffix chain.
+#type_alias Nested=OuterContainerWithDescriptiveName[InnerContainerWithDescriptiveName FirstParameterWithDescriptiveName SecondParameterWithDescriptiveName][LastParameterWithDescriptiveName];
+#fn loop_comments:(){#loop /* header */ (first_state:i32=initial_value first_argument_with_a_descriptive_name second_argument_with_a_descriptive_name) // state one
+(second_state:i32=1i32){#break first_state;};()}
+// Multiline opaque comments do not get normalized internally.
+#fn multiline_comment:(){call first_argument_with_a_descriptive_name /* keep
+  these  bytes */ second_argument_with_a_descriptive_name third_argument_with_a_descriptive_name}
+// Continue values are separate states in the AST, not a function call.
+#fn continued_states:(){#loop (first_state:i32=0i32) (second_state:i32=1i32){#continue (update_first_state first_argument_with_descriptive_name second_argument_with_descriptive_name) (update_second_state third_argument_with_descriptive_name fourth_argument_with_descriptive_name);}}
+// Implementation binders are not a synthetic application.
+#impl (first_type_with_descriptive_name:Type[0]) (second_type_with_descriptive_name:Type[0]):PairTrait (Pair first_type_with_descriptive_name second_type_with_descriptive_name){#fn copy:(x:i32)->i32{x}}
+// Application domains and results remain children of the arrow chain.
+#type_alias LongDomain=ContainerWithDescriptiveName FirstParameterWithDescriptiveName SecondParameterWithDescriptiveName -> ResultContainer FirstResultParameterWithDescriptiveName SecondResultParameterWithDescriptiveName;

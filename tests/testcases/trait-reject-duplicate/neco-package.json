@@ -1,0 +1,6 @@
+{
+    "name": "trait-reject-duplicate",
+    "felis-bin-entrypoints": [
+        "src/trait-reject-duplicate.fe"
+    ]
+}

@@ -1,0 +1,27 @@
+html {
+  color: #242424;
+  background: #faf9f6;
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 112.5%;
+  line-height: 1.65;
+}
+body {
+  max-width: 42rem;
+  margin: 0 auto;
+  padding: 2.5rem 1.25rem;
+}
+header { border-bottom: 2px solid #385444; padding-bottom: 1.25rem; }
+.wordmark { color: #385444; font-weight: bold; letter-spacing: .12em; margin: 0; }
+h1 { font-size: clamp(1.8rem, 6vw, 2.6rem); line-height: 1.2; margin: .6rem 0; }
+h2 { font-size: 1.3rem; line-height: 1.35; margin-top: 2rem; }
+.tagline { margin-bottom: 0; }
+a { color: #24573d; text-decoration: underline; text-underline-offset: .15em; }
+a:visited { color: #624376; }
+a:hover { color: #163625; }
+a:focus-visible { outline: 3px solid #905014; outline-offset: 4px; }
+ul { padding-left: 1.3rem; }
+li { margin-bottom: .7rem; }
+footer { border-top: 1px solid #b7b7ae; margin-top: 2rem; padding-top: 1rem; }
+@media (max-width: 30rem) {
+  body { padding: 1.5rem 1rem; }
+}

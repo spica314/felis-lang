@@ -1,0 +1,6 @@
+{
+    "name": "clone-owned-cleanup",
+    "felis-bin-entrypoints": [
+        "src/main.fe"
+    ]
+}

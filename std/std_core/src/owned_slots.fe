@@ -1,0 +1,33 @@
+// Typed CPU storage. No constructor, pointer or occupancy bitmap is exposed.
+#bind_builtin "OwnedSlots" #as OwnedSlots;
+#bind_builtin "owned_slots_new" #as owned_slots_new;
+#bind_builtin "owned_slots_len" #as owned_slots_len;
+#bind_builtin "owned_slots_free_empty" #as owned_slots_free_empty;
+#bind_builtin "owned_slots_occupied" #as occupied;
+#bind_builtin "owned_slots_take_full" #as take_full;
+#bind_builtin "owned_slots_put_empty" #as put_empty;
+#use std_core::option::Option;
+#pub #use OwnedSlots;
+#pub #use owned_slots_new;
+#pub #use owned_slots_len;
+#pub #use owned_slots_free_empty;
+
+#pub #fn owned_slots_take : (t : Type[0]) ->
+    (slots : OwnedSlots t) ->
+    (index : i32) ->
+    (OwnedSlots t, Option t) {
+    #let (slots, full) = occupied slots index;
+    #if full {
+        #let (slots, value) = take_full slots index;
+        (slots, Option::some t value)
+    } #else { (slots, Option::none t) }
+}
+
+#pub #fn owned_slots_put : (t : Type[0]) ->
+    (slots : OwnedSlots t) ->
+    (index : i32) ->
+    (value : t) ->
+    (OwnedSlots t, Option t) {
+    #let (slots, previous) = owned_slots_take t slots index;
+    (put_empty slots index value, previous)
+}

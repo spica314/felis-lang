@@ -1,0 +1,9 @@
+{
+    "workspace": {
+        "members": [
+            "owned-structures",
+            "owned-structures-example"
+        ],
+        "default-member": "owned-structures-example"
+    }
+}

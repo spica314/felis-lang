@@ -1,0 +1,23 @@
+#use std_core::base64::base64_decode_into;
+#use std_core::base64::Base64Alphabet;
+#use std_core::base64::Base64Padding;
+#use std_core::string::string_from_static;
+#use std_core::primitive::array::arrayvl_new;
+#entrypoint main;
+#fn main : () #with IO {
+    #let source = string_from_static "Zg==";
+    #let dest = arrayvl_new u8 8i32;
+    #let (returned_source, returned_dest, result) = base64_decode_into
+        source
+        dest
+        0i32
+        Base64Alphabet::standard
+        Base64Padding::required;
+    #let (again_source, again_dest, result) = base64_decode_into
+        source
+        returned_dest
+        0i32
+        Base64Alphabet::standard
+        Base64Padding::required;
+    ()
+}

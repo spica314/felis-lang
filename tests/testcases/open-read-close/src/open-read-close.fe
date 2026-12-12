@@ -1,5 +1,7 @@
+#use std_core::result::Result;
 #use std_core::io::IO;
 #use std_core::io::FileDescriptor;
+#use std_core::io::StandardDescriptor;
 #use std_core::path::PathBuf;
 #use std_core::path::pathbuf_new;
 #use std_core::path::pathbuf_push;
@@ -13,22 +15,26 @@
 #entrypoint main;
 
 #fn main : () #with IO {
-    #let stdout : FileDescriptor <- IO::stdout;
+    #let stdout : StandardDescriptor <- IO::stdout;
     #let path = pathbuf_new 32i32;
     #let name = string_from_static "message.txt";
     #let (path, name) = pathbuf_push path name;
     string_free name;
-    #let (path, fd) <- IO::sys_open path 0i32 0i32;
+    #let (path, opened) <- IO::sys_open path 0i32 0i32;
     pathbuf_free path;
-    #let code = file_descriptor_code fd;
-    #if i32_lt code 0i32 {
-        #let _ : () <- IO::sys_exit 101i32;
-    } #else {
-        #let bytes = arrayvl_new u8 128i32;
-        #let (bytes, len) <- IO::sys_read fd bytes 128i32;
-        #let _ : () <- IO::sys_close fd;
-        #let (bytes, _) <- IO::sys_write stdout bytes len;
-        array_free bytes;
+    #match opened {
+        Result::err _ _ code =>
+            {
+                #let _ : () <- IO::sys_exit 101i32;
+            },
+        Result::ok _ _ fd =>
+            {
+                #let bytes = arrayvl_new u8 128i32;
+                #let (fd, bytes, len) <- IO::sys_read fd bytes 128i32;
+                #let _ <- IO::sys_close fd;
+                #let (bytes, _) <- IO::sys_write stdout bytes len;
+                array_free bytes;
+            },
     };
     ()
 }

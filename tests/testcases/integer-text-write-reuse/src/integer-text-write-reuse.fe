@@ -1,0 +1,10 @@
+#use std_core::integer_text::write_i32_decimal_into;
+#use std_core::primitive::array::arrayvl_new;
+#use std_core::io::IO;
+#entrypoint main;
+#fn main : () #with IO {
+    #let dest = arrayvl_new u8 12i32;
+    #let (returned, result) = write_i32_decimal_into dest 0i32 1i32;
+    #let (again, result) = write_i32_decimal_into dest 0i32 1i32;
+    ()
+}

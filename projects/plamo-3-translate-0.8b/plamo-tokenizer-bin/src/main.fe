@@ -1,0 +1,190 @@
+#use plamo-tokenizer::Tokenizer;
+#use plamo-tokenizer::tokenizer_load;
+#use plamo-tokenizer::tokenizer_free;
+#use plamo-tokenizer::encode_checked;
+#use plamo-tokenizer::decode_checked;
+#use plamo-tokenizer::io::read_bytes;
+#use plamo-tokenizer::io::write_bytes;
+// Reused from the GPT-2 tokenizer: model-independent byte/UTF-8 helper.
+#use std_core::io::IO;
+#use std_core::io::FileDescriptor;
+#use std_core::result::Result;
+#use std_core::primitive::array::ArrayVL;
+#use std_core::primitive::array::arrayvl_new;
+#use std_core::primitive::array::array_len;
+#use std_core::primitive::array::array_get;
+#use std_core::primitive::array::array_set;
+#use std_core::primitive::array::array_free;
+#use std_core::primitive::i32::i32;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_sub;
+#use std_core::primitive::i32::i32_mul;
+#use std_core::primitive::i32::i32_div;
+#use std_core::primitive::i32::i32_mod;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_lt;
+#use std_core::primitive::i32::i32_lte;
+#use std_core::primitive::i32::i32_gt;
+#use std_core::primitive::i32::i32_gte;
+#use std_core::primitive::i32::i32_from_u8;
+#use std_core::primitive::u8::u8;
+#use std_core::primitive::u8::u8_from_i32;
+#use std_core::primitive::bool::bool_not;
+#use std_core::primitive::bool::bool_and;
+#use std_core::primitive::bool::bool_or;
+#use std_core::string::String;
+#use std_core::string::string_len;
+#use std_core::string::string_get_u8;
+#use std_core::string::string_free;
+#use std_core::string::string_from_static;
+#use std_core::path::pathbuf_new;
+#use std_core::path::pathbuf_push;
+#use std_core::path::pathbuf_free;
+
+#entrypoint main;
+#fn get32 : (data : ArrayVL u8) -> (p : i32) -> (ArrayVL u8, i32) {
+    #let (data, a) = array_get data p;
+    #let (data, b) = array_get data (i32_add p 1i32);
+    #let (data, c) = array_get data (i32_add p 2i32);
+    #let (data, d) = array_get data (i32_add p 3i32);
+    #let d = i32_from_u8 d;
+    #let d = #if i32_gte d 128i32 { i32_sub d 256i32 } #else { d };
+    (
+        data,
+        i32_add
+            (i32_add (i32_from_u8 a) (i32_mul (i32_from_u8 b) 256i32))
+            (i32_add (i32_mul (i32_from_u8 c) 65536i32) (i32_mul d 16777216i32))
+    )
+}
+#fn put32 : (data : ArrayVL u8) -> (p : i32) -> (v : i32) -> ArrayVL u8 {
+    #let v = #if i32_lt v 0i32 { i32_add v 16777216i32 } #else { v };
+    #let data = array_set data p (u8_from_i32 (i32_mod v 256i32));
+    #let data = array_set data (i32_add p 1i32) (u8_from_i32 (i32_mod (i32_div v 256i32) 256i32));
+    #let data = array_set data (i32_add p 2i32) (u8_from_i32 (i32_div v 65536i32));
+    array_set data (i32_add p 3i32) 0u8
+}
+#fn require : (ok : bool) -> () #with IO {
+    #if bool_not ok {
+        #let _ <- IO::panic "invalid tokenizer request or checked operation failed\n";
+    };
+    ()
+}
+// Diagnostic protocol, not a translation interface. Batch records:
+// mode(0 encode,1 BOS,2 decode,3 skip), payload bytes, logical n, capacity, payload.
+// Each result: signed count then count i32 IDs or count decoded UTF-8 bytes.
+#fn batch : (t : plamo-tokenizer::Tokenizer) -> (data : ArrayVL u8) -> (size : i32) -> () #with IO {
+    #let (t, data) <- #loop
+        (t : plamo-tokenizer::Tokenizer = t)
+        (data : ArrayVL u8 = data)
+        (p : i32 = 0i32)
+    {
+        #if i32_eq p size {
+            #break (t, data);
+        };
+        #let _ <- require (i32_gte (i32_sub size p) 16i32);
+        #let (data, mode) = get32 data p;
+        #let (data, len) = get32 data (i32_add p 4i32);
+        #let (data, n) = get32 data (i32_add p 8i32);
+        #let (data, limit) = get32 data (i32_add p 12i32);
+        #let p = i32_add p 16i32;
+        #let _ <- require
+            (
+                bool_and
+                    (bool_and (i32_gte mode 0i32) (i32_lte mode 3i32))
+                    (bool_and (i32_gte len 0i32) (i32_lte len (i32_sub size p)))
+            );
+        #let (data, input) = #loop
+            (data : ArrayVL u8 = data)
+            (input : ArrayVL u8 = arrayvl_new u8 len)
+            (j : i32 = 0i32)
+        {
+            #if i32_eq j len {
+                #break (data, input);
+            };
+            #let (data, b) = array_get data (i32_add p j);
+            #continue data (array_set input j b) (i32_add j 1i32);
+        };
+        #let t <- #if i32_lt mode 2i32 {
+            #let (t, input, ids, count) = plamo-tokenizer::encode_checked
+                t
+                input
+                n
+                limit
+                (i32_eq mode 1i32);
+            array_free input;
+            #let header = put32 (arrayvl_new u8 4i32) 0i32 count;
+            // Signed error count uses a full sign byte.
+            #let header = #if i32_lt count 0i32 { array_set header 3i32 255u8 } #else { header };
+            #let _ <- plamo-tokenizer::io::write_bytes header 4i32;
+            #let (ids, out) = #loop
+                (ids : ArrayVL i32 = ids)
+                (
+                    out : ArrayVL u8 = arrayvl_new
+                        u8
+                        (#if i32_gt count 0i32 { i32_mul count 4i32 } #else { 0i32 })
+                )
+                (j : i32 = 0i32)
+            {
+                #if i32_gte j count {
+                    #break (ids, out);
+                };
+                #let (ids, id) = array_get ids j;
+                #continue ids (put32 out (i32_mul j 4i32) id) (i32_add j 1i32);
+            };
+            array_free ids;
+            #let _ <- plamo-tokenizer::io::write_bytes
+                out
+                (#if i32_gt count 0i32 { i32_mul count 4i32 } #else { 0i32 });
+            t
+        } #else {
+            #let _ <- require (i32_eq (i32_mod len 4i32) 0i32);
+            #let (input, ids) = #loop
+                (input : ArrayVL u8 = input)
+                (ids : ArrayVL i32 = arrayvl_new i32 (i32_div len 4i32))
+                (j : i32 = 0i32)
+            {
+                #if i32_eq j (i32_div len 4i32) {
+                    #break (input, ids);
+                };
+                #let (input, id) = get32 input (i32_mul j 4i32);
+                #continue input (array_set ids j id) (i32_add j 1i32);
+            };
+            array_free input;
+            #let (t, ids, out, count) = plamo-tokenizer::decode_checked
+                t
+                ids
+                n
+                limit
+                (i32_eq mode 3i32);
+            array_free ids;
+            #let header = put32 (arrayvl_new u8 4i32) 0i32 count;
+            #let header = #if i32_lt count 0i32 { array_set header 3i32 255u8 } #else { header };
+            #let _ <- plamo-tokenizer::io::write_bytes header 4i32;
+            #let _ <- plamo-tokenizer::io::write_bytes
+                out
+                (#if i32_gt count 0i32 { count } #else { 0i32 });
+            t
+        };
+        #continue t data (i32_add p len);
+    };
+    array_free data;
+    plamo-tokenizer::tokenizer_free t;
+    ()
+}
+#fn main : () #with IO {
+    #let argc <- IO::argc ();
+    #let _ <- require (i32_eq argc 4i32);
+    #let mode <- IO::arg 1i32;
+    #let (mode, label, is_batch) = std_core::string::mark_string_eq
+        mode
+        (string_from_static "batch");
+    string_free label;
+    string_free mode;
+    #let _ <- require (i32_eq is_batch 1i32);
+    #let path <- IO::arg 2i32;
+    #let (data, size) <- plamo-tokenizer::io::read_bytes path 33554432i32;
+    #let path <- IO::arg 3i32;
+    #let t <- plamo-tokenizer::tokenizer_load path;
+    #let _ <- batch t data size;
+    ()
+}

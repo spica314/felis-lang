@@ -1,0 +1,41 @@
+// The kernel and runtime compiler consume these very same declarations.
+#type Bit : Type[0] {
+    zero : Bit,
+    one : Bit,
+}
+#prop Eq : (a : Type[0]) -> a -> a -> Prop[0] {
+    refl : (a : Type[0]) -> (x : a) -> Eq a x x,
+}
+#fn flip : (x : Bit) -> Bit {
+    #let _ : Eq Bit x x = Eq::refl Bit x;
+    #match x {
+        Bit::zero => Bit::one,
+        Bit::one => Bit::zero,
+    }
+}
+#theorem flip_twice : (x : Bit) -> Eq Bit (flip (flip x)) x {
+    #fn proof : (x : Bit) -> Eq Bit (flip (flip x)) x {
+        #match x {
+            Bit::zero => Eq::refl Bit Bit::zero,
+            Bit::one => Eq::refl Bit Bit::one,
+        }
+    }
+}
+#entrypoint main;
+#fn main : () #with IO {
+    #let _ : Eq Bit (flip (flip Bit::zero)) Bit::zero = flip_twice Bit::zero;
+    #let _ : Eq Bit (flip (flip Bit::one)) Bit::one = flip_twice Bit::one;
+    #let _ <- #match flip (flip Bit::one) {
+        Bit::zero =>
+            {
+                #let _ <- std_core::io::IO::sys_exit 1i32;
+                ()
+            },
+        Bit::one =>
+            {
+                #let _ <- std_core::io::IO::sys_exit 37i32;
+                ()
+            },
+    };
+    ()
+}

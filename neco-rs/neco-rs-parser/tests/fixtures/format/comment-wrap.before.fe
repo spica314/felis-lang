@@ -1,0 +1,6 @@
+#fn conditional:(){#if /* 条件 */ /* keep both comments with the keyword */ condition_with_a_long_descriptive_name_that_does_not_fit {one} #else {two}}
+#fn alternate:(){#let x=take (#if condition_with_a_long_descriptive_name {one} #else /* alternate branch described here in more detail */ #if second {two} #else {three}) final; x}
+#fn state:(){#loop (state:State=/* initial value belongs to this state 猫 */ initial_value_with_a_long_descriptive_name_that_wraps) {#break /* result remains attached to break 猫 */ value_with_a_long_descriptive_name_that_wraps_at_this_indent;}}
+#fn types:(){#let x={#let y = #forall a:Type, /* type body follows this binder and needs its own indentation 猫 */ result_with_a_long_descriptive_name; y}; x}
+#type_alias Handler = Domain -> /* type result follows the arrow and needs its own indentation 猫 */ result_with_a_long_descriptive_name;
+#impl (a:Type[0]):Trait /* the target type belongs to the implementation header 猫 */ (Family type_parameter_with_a_long_descriptive_name) #requires Predicate a {#fn f:(){()}}

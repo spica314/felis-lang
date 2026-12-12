@@ -1,0 +1,104 @@
+#use std_core::io::IO;
+#use std_core::primitive::array::ArrayVL;
+#use std_core::primitive::array::arrayvl_new;
+#use std_core::primitive::array::array_get;
+#use std_core::primitive::array::array_set;
+#use std_core::primitive::array::array_free;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_sub;
+#use std_core::primitive::i32::i32_mul;
+#use std_core::primitive::i32::i32_div;
+#use std_core::primitive::i32::i32_mod;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_lt;
+#use std_core::primitive::i32::i32_gt;
+#use std_core::primitive::i32::i32_gte;
+#use std_core::primitive::i32::i32_from_u8;
+#use std_core::primitive::u8::u8_from_i32;
+// Trial division, on the half-open interval [seed, seed + n).
+#fn compute : (n : i32) -> (seed : i32) -> (reps : i32) -> i32 {
+    #loop (r : i32 = 0i32) (seed : i32 = seed) (total : i32 = 0i32) {
+        #if i32_eq r reps {
+            #break total;
+        };
+        #let count = #loop (q : i32 = seed) (count : i32 = 0i32) {
+            #if i32_gte q (i32_add seed n) {
+                #break count;
+            };
+            #let prime = #if i32_lt q 2i32 { 0i32 } #else {
+                #loop (d : i32 = 2i32) {
+                    #if i32_gt (i32_mul d d) q {
+                        #break 1i32;
+                    };
+                    #if i32_eq (i32_mod q d) 0i32 {
+                        #break 0i32;
+                    };
+                    #continue (i32_add d 1i32);
+                }
+            };
+            #continue (i32_add q 1i32) (i32_add count prime);
+        };
+        #let total = i32_mod (i32_add total count) 1000003i32;
+        #continue (i32_add r 1i32) (i32_mod (i32_add seed total) 1001i32) total;
+    }
+}
+// Nine input bytes: three unsigned 24-bit big-endian words (n, seed, reps).
+// Read one byte at a time to handle short pipe reads without assuming framing.
+#entrypoint main;
+#fn main : () #with IO {
+    #let fd <- IO::stdin;
+    #let scratch = arrayvl_new u8 1i32;
+    #let words = arrayvl_new i32 3i32;
+    #let (scratch, words, valid) <- #loop
+        (scratch : ArrayVL u8 = scratch)
+        (words : ArrayVL i32 = words)
+        (x : i32 = 0i32)
+        (word : i32 = 0i32)
+    {
+        #let (scratch, got) <- IO::sys_read fd scratch 1i32;
+        #if i32_eq x 9i32 {
+            #break (scratch, words, i32_eq got 0i32);
+        };
+        #if i32_eq got 1i32 {} #else {
+            #break (scratch, words, (i32_eq 0i32 1i32));
+        };
+        #let (scratch, byte) = array_get scratch 0i32;
+        #let word = i32_add (i32_mul word 256i32) (i32_from_u8 byte);
+        #let words = #if i32_eq (i32_mod x 3i32) 2i32 { array_set words (i32_div x 3i32) word }
+            #else { words };
+        #continue
+            scratch
+            words
+            (i32_add x 1i32)
+            (#if i32_eq (i32_mod x 3i32) 2i32 { 0i32 } #else { word });
+    };
+    array_free scratch;
+    #let (words, n) = array_get words 0i32;
+    #let (words, seed) = array_get words 1i32;
+    #let (words, reps) = array_get words 2i32;
+    array_free words;
+    #if valid {} #else {
+        #let _ <- IO::sys_exit 2i32;
+    };
+    #if i32_gt n 1000000i32 {
+        #let _ <- IO::sys_exit 2i32;
+    };
+    #if i32_gt seed 1000i32 {
+        #let _ <- IO::sys_exit 2i32;
+    };
+    #if i32_gt reps 100000i32 {
+        #let _ <- IO::sys_exit 2i32;
+    };
+    #let result = compute n seed reps;
+    #let bytes = arrayvl_new u8 3i32;
+    #let bytes = array_set bytes 0i32 (u8_from_i32 (i32_div result 65536i32));
+    #let bytes = array_set bytes 1i32 (u8_from_i32 (i32_mod (i32_div result 256i32) 256i32));
+    #let bytes = array_set bytes 2i32 (u8_from_i32 (i32_mod result 256i32));
+    #let stdout <- IO::stdout;
+    #let (bytes, written) <- IO::sys_write stdout bytes 3i32;
+    array_free bytes;
+    #if i32_eq written 3i32 {} #else {
+        #let _ <- IO::sys_exit 3i32;
+    };
+    ()
+}

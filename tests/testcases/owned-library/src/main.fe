@@ -1,11 +1,8 @@
-#use std_core::primitive::rc::Rc;
-#use std_core::primitive::rc::rc_release;
 #use std_core::string::string_from_static;
 #use std_core::string::string_len;
 #use std_core::string::string_free;
 #use std_core::result::Result;
 #use std_json::Json;
-#use std_json::json_read;
 #use std_json::json_parse;
 
 #entrypoint main;
@@ -15,19 +12,21 @@
     #let (source, len) = string_len source;
     string_free source;
     #let result = #match parsed {
-        Result::ok _ _ value => {
-            #let (value, fields) = json_read value;
-            rc_release Json value;
-            #match fields {
-                Json::null => 1i32,
-                Json::json_true => 2i32,
-                Json::json_false => 3i32,
-                Json::number_i32 number => i32_add number len,
-                Json::string text => { rc_release JsonString text; 4i32 },
-                Json::array items => { rc_release JsonArray items; 5i32 },
-                Json::object entries => { rc_release JsonObject entries; 6i32 },
-            }
-        },
+        Result::ok _ _ value =>
+            {
+                #let fields = leak_box_read Json value;
+                #match fields {
+                    Json::null => 1i32,
+                    Json::json_true => 2i32,
+                    Json::json_false => 3i32,
+                    Json::number_i32 number => i32_add number len,
+                    Json::number_i64 number =>
+                        i32_add (std_core::primitive::i32::i32_from_i64 number) len,
+                    Json::string _ => 4i32,
+                    Json::array _ => 5i32,
+                    Json::object _ => 6i32,
+                }
+            },
         Result::err _ _ _ => 7i32,
     };
     #let _ : () <- IO::sys_exit result;

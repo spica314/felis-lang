@@ -14,8 +14,8 @@ Types and functions can both be public.
 
 ```felis
 #pub #type Choice : Type[0] {
-    small : i32 -> Choice,
-    pair : i32 -> i32 -> Choice,
+    #pub small : i32 -> Choice,
+    #pub pair : i32 -> i32 -> Choice,
 }
 
 #pub #fn choice_code : (choice : Choice) -> i32 {
@@ -63,3 +63,25 @@ Workspace dependencies can provide runtime values, types, constructors, and func
 #use workspace-lib::default_list;
 #use workspace-lib::list_sum;
 ```
+
+## Modules are source surfaces; packages are dependency units
+
+A manifest defines the package name and library entrypoint. `#mod child;`
+loads a source module; `#pub #mod child;` exposes that module's surface.
+`#package::` explicitly starts at the current package root. `#pub #use`
+re-exports a visible name. Crossing a private module or importing a private
+function is rejected, even when its source file is present in a workspace.
+A workspace groups packages and declares member dependencies; it does not make
+all names public.
+
+A public ordinary ADT exposes only constructors marked `#pub`, as `Error::invalid`
+in [the library app](https://github.com/spica314/felis-lang/blob/main/tests/testcases/book-library-errors/app/src/main.fe).
+Struct fields also default to private and each needs `#pub` for external
+construction, projection or decomposition. A public type may therefore keep
+its representation private and expose factories and consuming operations. Do not present the
+private path of an exported type as its stable API. Nominal identities resolve
+through the defining declaration, not a copied field layout. The library keeps
+its `digit` helper private and exposes `classify` and `Error` only. Consult
+[module visibility](reference/module-visibility.md) for import and re-export rules
+and [the complete workspace](https://github.com/spica314/felis-lang/blob/main/tests/testcases/book-library-errors/neco-package.json)
+for root/member/manifest relationships.

@@ -1,0 +1,192 @@
+#use std_core::io::IO;
+#use std_core::io::FileDescriptor;
+
+#use std_core::result::Result;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_sub;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_lt;
+#use std_core::primitive::i32::i32_gt;
+#use std_core::primitive::bool::bool_or;
+#use std_core::primitive::array::ArrayVL;
+#use std_core::primitive::array::array_len;
+#use std_core::primitive::array::array_get;
+#use std_core::primitive::array::array_set;
+
+#pub #type TcpStage : Type[0] {
+    #pub socket : TcpStage,
+    #pub bind : TcpStage,
+    #pub listen : TcpStage,
+    #pub accept : TcpStage,
+    #pub send : TcpStage,
+    #pub connect : TcpStage,
+}
+#pub #type TcpError : Type[0] {
+    #pub invalid_argument : TcpError,
+    #pub os : TcpStage -> i32 -> i32 -> TcpError,
+    #pub zero_progress : i32 -> TcpError,
+}
+
+#pub #fn close : (fd : FileDescriptor) -> Result () i32 #with IO {
+    #let result <- IO::sys_close fd;
+    result
+}
+#pub #fn listen_loopback : (port : i32) -> (backlog : i32) -> Result FileDescriptor TcpError
+    #with IO
+{
+    #let result <- listen_ipv4 127i32 0i32 0i32 1i32 port backlog;
+    result
+}
+#pub #fn listen_any_ipv4 : (port : i32) -> (backlog : i32) -> Result FileDescriptor TcpError
+    #with IO
+{
+    #let result <- listen_ipv4 0i32 0i32 0i32 0i32 port backlog;
+    result
+}
+#fn listen_ipv4 : (a : i32) ->
+    (b : i32) ->
+    (c : i32) ->
+    (d : i32) ->
+    (port : i32) ->
+    (backlog : i32) ->
+    Result FileDescriptor TcpError
+    #with IO
+{
+    #if bool_or (bool_or (i32_lt port 1i32) (i32_gt port 65535i32)) (i32_lt backlog 1i32) {
+        Result::err FileDescriptor TcpError TcpError::invalid_argument
+    } #else {
+        #let opened <- IO::socket_tcp4 ();
+        #match opened {
+            Result::err _ _ code =>
+                { Result::err FileDescriptor TcpError (TcpError::os TcpStage::socket code 0i32) },
+            Result::ok _ _ fd =>
+                {
+                    #let (fd, status) <- IO::bind_tcp4 fd a b c d port;
+                    #if i32_lt status 0i32 {
+                        #let _ <- close fd;
+                        Result::err
+                            FileDescriptor
+                            TcpError
+                            (TcpError::os TcpStage::bind status 0i32)
+                    } #else {
+                        #let (fd, status) <- IO::listen fd backlog;
+                        #if i32_lt status 0i32 {
+                            #let _ <- close fd;
+                            Result::err
+                                FileDescriptor
+                                TcpError
+                                (TcpError::os TcpStage::listen status 0i32)
+                        } #else { Result::ok FileDescriptor TcpError fd }
+                    }
+                },
+        }
+    }
+}
+#pub #fn accept : (listener : FileDescriptor) -> (FileDescriptor, Result FileDescriptor TcpError)
+    #with IO
+{
+    #loop (listener : FileDescriptor = listener) {
+        #let (listener, opened) <- IO::accept listener;
+        #match opened {
+            Result::err _ _ code =>
+                {
+                    #if i32_eq code -4i32 {
+                        #continue listener;
+                    };
+                    #break
+                        (
+                            listener,
+                            Result::err
+                                FileDescriptor
+                                TcpError
+                                (TcpError::os TcpStage::accept code 0i32)
+                        );
+                },
+            Result::ok _ _ fd =>
+                {
+                    #break (listener, Result::ok FileDescriptor TcpError fd);
+                },
+        };
+    }
+}
+#pub #fn send_all : (fd : FileDescriptor) ->
+    (buffer : ArrayVL u8) ->
+    (length : i32) ->
+    (FileDescriptor, ArrayVL u8, Result i32 TcpError)
+    #with IO
+{
+    #let (buffer, capacity) = array_len buffer;
+    #if bool_or (i32_lt length 0i32) (i32_gt length capacity) {
+        (fd, buffer, Result::err i32 TcpError TcpError::invalid_argument)
+    } #else {
+        #loop (fd : FileDescriptor = fd) (buffer : ArrayVL u8 = buffer) (sent : i32 = 0i32) {
+            #if i32_eq sent length {
+                #break (fd, buffer, Result::ok i32 TcpError sent);
+            };
+            #let remaining = i32_sub length sent;
+            #let (fd, buffer, n) <- IO::sys_send fd buffer remaining;
+            #if i32_eq n -4i32 {
+                #continue fd buffer sent;
+            };
+            #if i32_lt n 0i32 {
+                #break (fd, buffer, Result::err i32 TcpError (TcpError::os TcpStage::send n sent));
+            };
+            #if i32_eq n 0i32 {
+                #break (fd, buffer, Result::err i32 TcpError (TcpError::zero_progress sent));
+            };
+            // sys_send guarantees n <= remaining. Copy forwards for overlapping storage.
+            #let left = i32_sub remaining n;
+            #let buffer = #loop (buffer : ArrayVL u8 = buffer) (i : i32 = 0i32) {
+                #if i32_eq i left {
+                    #break buffer;
+                };
+                #let (buffer, byte) = array_get buffer (i32_add i n);
+                #continue (array_set buffer i byte) (i32_add i 1i32);
+            };
+            #continue fd buffer (i32_add sent n);
+        }
+    }
+}
+
+#pub #fn connect_ipv4 : (a : i32) ->
+    (b : i32) ->
+    (c : i32) ->
+    (d : i32) ->
+    (port : i32) ->
+    Result FileDescriptor TcpError
+    #with IO
+{
+    #let invalid = bool_or
+        (bool_or (i32_lt port 1i32) (i32_gt port 65535i32))
+        (
+            bool_or
+                (bool_or (i32_lt a 0i32) (i32_gt a 255i32))
+                (
+                    bool_or
+                        (bool_or (i32_lt b 0i32) (i32_gt b 255i32))
+                        (
+                            bool_or
+                                (bool_or (i32_lt c 0i32) (i32_gt c 255i32))
+                                (bool_or (i32_lt d 0i32) (i32_gt d 255i32))
+                        )
+                )
+        );
+    #if invalid { Result::err FileDescriptor TcpError TcpError::invalid_argument } #else {
+        #let opened <- IO::socket_tcp4 ();
+        #match opened {
+            Result::err _ _ code =>
+                { Result::err FileDescriptor TcpError (TcpError::os TcpStage::socket code 0i32) },
+            Result::ok _ _ fd =>
+                {
+                    #let (fd, status) <- IO::connect_tcp4 fd a b c d port;
+                    #if i32_lt status 0i32 {
+                        #let _ <- close fd;
+                        Result::err
+                            FileDescriptor
+                            TcpError
+                            (TcpError::os TcpStage::connect status 0i32)
+                    } #else { Result::ok FileDescriptor TcpError fd }
+                },
+        }
+    }
+}

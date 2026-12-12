@@ -1,0 +1,16 @@
+#fn meta : (T : Type[0]) -> Type[0] { T }
+#use frontend_metadata::kind;
+#fn kind : Type[0] { meta i32 }
+#fn ignore : (T : Type[0]) -> (n : i32) -> i32 { n }
+#fn peek : (u : ()) -> i32 {
+    #let T = kind;
+    #let a = arrayvl_new T 1i32;
+    array_free a;
+    ignore T 37i32
+}
+#entrypoint main;
+#fn main : () #with IO {
+    #let kind = meta u8;
+    #let n = peek ();
+    #let _ : () <- IO::sys_exit n; ()
+}

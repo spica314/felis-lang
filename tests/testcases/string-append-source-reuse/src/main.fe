@@ -1,0 +1,13 @@
+#use std_core::string::string_from_static;
+#use std_core::string::string_free;
+#use std_core::string::string_append_string;
+#use std_core::string::string_new;
+#entrypoint main;
+#fn main : () {
+    #let source = string_from_static "a";
+    #let (result, returned) = string_append_string (string_new 0i32) source;
+    string_free source;
+    string_free result;
+    string_free returned;
+    ()
+}

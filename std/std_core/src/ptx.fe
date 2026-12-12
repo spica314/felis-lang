@@ -27,3 +27,68 @@
 #pub #use DeviceView;
 #pub #use device_get;
 #pub #use device_set;
+
+// Packed per-lane BF16 MMA fragments. See the book's Owned IO and CUDA/PTX reference.
+#bind_builtin "lane_id" #as lane_id;
+// CTA-local warp index in linear CUDA thread order, uniform within each warp.
+#bind_builtin "warp_index" #as warp_index;
+#bind_builtin "mma_bf16" #as mma_bf16;
+#pub #use lane_id;
+#pub #use warp_index;
+#pub #use mma_bf16;
+
+// CTA-local static storage; declaration lengths must be positive i32 literals.
+#bind_builtin "SharedView" #as SharedView;
+#bind_builtin "shared_i32" #as shared_i32;
+#bind_builtin "shared_f32" #as shared_f32;
+#bind_builtin "shared_get" #as shared_get;
+#bind_builtin "shared_set" #as shared_set;
+#bind_builtin "shared_end" #as shared_end;
+#bind_builtin "block_barrier" #as block_barrier;
+// Copy four consecutive 32-bit words as raw bits from global to shared.
+// Indices count words, must be multiples of four, and must leave four words
+// in bounds. The device base address must be 16-byte aligned.
+#bind_builtin "copy_to_shared_v4" #as copy_to_shared_v4;
+// sm_80 asynchronous 16-byte copy. The CTA must wait before using the tile.
+#bind_builtin "copy_to_shared_v4_async" #as copy_to_shared_v4_async;
+#bind_builtin "block_barrier_wait_async" #as block_barrier_wait_async;
+#pub #use SharedView;
+#pub #use shared_i32;
+#pub #use shared_f32;
+#pub #use shared_get;
+#pub #use shared_set;
+#pub #use shared_end;
+#pub #use block_barrier;
+#pub #use copy_to_shared_v4;
+#pub #use copy_to_shared_v4_async;
+#pub #use block_barrier_wait_async;
+// Warp-cooperative 8×8 tiles of 16-bit data, returned as packed u32 fragments.
+#bind_builtin "shared_ldmatrix_x2" #as shared_ldmatrix_x2;
+#bind_builtin "shared_ldmatrix_x4" #as shared_ldmatrix_x4;
+#pub #use shared_ldmatrix_x2;
+#pub #use shared_ldmatrix_x4;
+
+// Each lane reads the f32 value of the lane obtained by XOR with the low five mask bits.
+// The entire warp participates. See the #compile_ptx warp collective rules.
+#bind_builtin "warp_shuffle_xor_f32" #as warp_shuffle_xor_f32;
+#pub #use warp_shuffle_xor_f32;
+
+// FP16 operands use low/high 16-bit lanes of the same u32 fragments as BF16.
+#bind_builtin "mma_f16" #as mma_f16;
+#bind_builtin "pack_f16x2" #as pack_f16x2;
+#bind_builtin "unpack_f16_low" #as unpack_f16_low;
+#pub #use mma_f16;
+#pub #use pack_f16x2;
+#pub #use unpack_f16_low;
+
+#bind_builtin "device_get_v4" #as device_get_v4;
+#pub #use device_get_v4;
+
+#bind_builtin "device_set_v4" #as device_set_v4;
+#pub #use device_set_v4;
+
+#bind_builtin "exp2_approx_f32" #as exp2_approx_f32;
+#pub #use exp2_approx_f32;
+
+#bind_builtin "div_approx_f32" #as div_approx_f32;
+#pub #use div_approx_f32;

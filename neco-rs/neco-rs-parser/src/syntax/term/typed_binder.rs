@@ -5,6 +5,7 @@ use crate::{Parse, Result, Token};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TypedBinder {
+    pub span: Option<crate::Span>,
     pub name: String,
     pub ty: Box<Term>,
 }
@@ -29,6 +30,7 @@ impl Parse for TypedBinder {
         };
         *i = k;
         Ok(Some(Self {
+            span: Some(name.span),
             name: name.lexeme,
             ty: Box::new(ty),
         }))

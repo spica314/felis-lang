@@ -1,0 +1,151 @@
+#use std_core::primitive::f32::f32_add;
+#use std_core::primitive::f32::f32_mul;
+#use std_core::primitive::f32::f32_sub;
+#use std_core::primitive::f32::f32_gt;
+#use std_core::primitive::f32::f32_lte;
+#use plamo-math::session::greedy_checked;
+#use std_core::io::IO;
+#use std_core::primitive::array::ArrayVL;
+#use std_core::primitive::array::arrayvl_new;
+#use std_core::primitive::array::array_get;
+#use std_core::primitive::array::array_set;
+#use std_core::primitive::array::array_free;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_lt;
+#use std_core::primitive::i32::i32_mod;
+#use std_core::primitive::i32::i32_bits_from_f32;
+#use std_core::primitive::bool::bool_not;
+#use std_core::result::Result;
+#use std_core::path::PathBuf;
+#use std_core::path::pathbuf_new;
+#use std_core::path::pathbuf_push;
+#use std_core::string::string_from_static;
+#use std_core::string::string_free;
+#use plamo-math::Buffer;
+#use plamo-math::download;
+#use plamo-math::free;
+#use plamo-math::ops::require;
+#use plamo-math::session::Session;
+#use plamo-math::session::load_gpu_checked;
+#use plamo-math::session::prefill_checked;
+#use plamo-math::session::prefill_checked_with_output_residual;
+#use plamo-math::session::step_checked;
+#use plamo-math::session::position;
+#use plamo-math::session::reset;
+#use plamo-math::session::session_free;
+
+#fn check : (status : i32) -> () #with IO {
+ #if bool_not (i32_eq status 0i32) { #let _ <- IO::panic "fixture status"; }; ()
+}
+#fn path : (unit : ()) -> PathBuf {
+ #let p = pathbuf_new 64i32;
+ #let text = string_from_static "model.safetensors";
+ #let (p,text) = pathbuf_push p text; string_free text; p
+}
+#fn begin_prefix : (model : Session) -> (offset : i32) -> Session #with IO {
+ #if i32_eq offset 0i32 { model } #else {
+  #let (model,r) <- step_checked model 1i32 0i32;
+  #let b <- require r; #let _ <- free b; model
+ }
+}
+#fn sequence : (model : Session) -> (ids : ArrayVL i32) -> (count : i32) ->
+ (offset : i32) -> (Session,ArrayVL i32,Buffer) #with IO {
+ #let (model,ids,i) <- #loop (model : Session = model) (ids : ArrayVL i32 = ids) (i : i32 = 0i32) {
+  #if i32_eq (i32_add i 1i32) count { #break (model,ids,i); };
+  #let (ids,id) = array_get ids i;
+  #let (model,r) <- step_checked model id (i32_add offset i);
+  #let b <- require r; #let _ <- free b;
+  #continue model ids (i32_add i 1i32);
+ };
+ #let (ids,id) = array_get ids i;
+ #let (model,r) <- step_checked model id (i32_add offset i);
+ #let out <- require r; (model,ids,out)
+}
+#fn abs : (v : f32) -> f32 { #if f32_gt 0.0f32 v { f32_sub 0.0f32 v } #else { v } }
+#fn greedy : (a : ArrayVL f32) -> (ArrayVL f32,i32) #with IO {
+ #let (a,r) = greedy_checked a;
+ #match r { Result::ok _ _ id => (a,id), Result::err _ _ _ => { #let _ <- IO::panic "nonfinite logits"; }, }
+}
+#fn assert_logits : (a : Buffer) -> (b : Buffer) -> (strict : bool) -> () #with IO {
+ #let (a,ha) <- download a; #let _ <- free a;
+ #let (b,hb) <- download b; #let _ <- free b;
+ #let (ha,aid) <- greedy ha;
+ #let (hb,bid) <- greedy hb;
+ #if bool_not (i32_eq aid bid) { #let _ <- IO::panic "chunk prefill argmax differs"; };
+ #let (ha,hb) <- #if strict { #loop (ha : ArrayVL f32 = ha) (hb : ArrayVL f32 = hb) (i : i32 = 0i32) {
+  #if i32_eq i 107520i32 { #break (ha,hb); };
+  #let (ha,v) = array_get ha i; #let (hb,w) = array_get hb i;
+  #if bool_not (f32_lte (abs (f32_sub v w)) (f32_add 0.002f32 (f32_mul 0.001f32 (abs w)))) {
+   #let _ <- IO::panic "chunk prefill logits differ";
+  };
+  #continue ha hb (i32_add i 1i32);
+ } } #else { (ha,hb) };
+ array_free ha; array_free hb; ()
+}
+#fn test_prefix : (model : Session) -> (count : i32) -> (offset : i32) -> (strict : bool) -> Session #with IO {
+ #let ids = #loop (ids : ArrayVL i32 = arrayvl_new i32 count) (i : i32 = 0i32) {
+  #if i32_lt i count { #continue (array_set ids i (i32_add 100i32 (i32_mod i 23i32))) (i32_add i 1i32); }
+  #else { #break ids; };
+ };
+ #let model <- begin_prefix model offset;
+ #let (model,ids,r) <- #if strict { prefill_checked_with_output_residual model ids count true }
+ #else { prefill_checked model ids count };
+ #let batched <- require r;
+ #let (model,pos) = position model;
+ #if bool_not (i32_eq pos (i32_add offset count)) { #let _ <- IO::panic "prefill position differs"; };
+ #let model <- reset model;
+ #let model <- begin_prefix model offset;
+ #let (model,ids,sync) <- sequence model ids count offset;
+ array_free ids;
+ #let _ <- assert_logits batched sync strict;
+ reset model
+}
+#fn test_continuation : (model : Session) -> Session #with IO {
+ #let count = 1024i32;
+ #let ids = #loop (ids : ArrayVL i32 = arrayvl_new i32 count) (i : i32 = 0i32) {
+  #if i32_lt i count { #continue (array_set ids i (i32_add 100i32 (i32_mod i 23i32))) (i32_add i 1i32); }
+  #else { #break ids; };
+ };
+ #let (model,ids,r) <- prefill_checked_with_output_residual model ids count true;
+ #let first <- require r;
+ #let _ <- free first;
+ #let (model,r) <- step_checked model 42i32 count;
+ #let batch_next <- require r;
+ #let model <- reset model;
+ #let (model,ids,first) <- sequence model ids count 0i32;
+ array_free ids;
+ #let _ <- free first;
+ #let (model,r) <- step_checked model 42i32 count;
+ #let sync_next <- require r;
+ #let _ <- assert_logits batch_next sync_next true;
+ reset model
+}
+#entrypoint main;
+#fn main : () #with IO {
+ #let s <- IO::cu_init 0i32; #let _ <- check s;
+ #let (s,device) <- IO::cu_device_get 0i32; #let _ <- check s;
+ #let (s,ctx) <- IO::cu_ctx_create_v2 0i32 device; #let _ <- check s;
+ #let r <- load_gpu_checked (path ()) 2048i32;
+ #let model <- #match r { Result::ok _ _ s => s, Result::err _ _ _ => { #let _ <- IO::panic "fixture model load"; }, };
+ #let model <- test_prefix model 127i32 0i32 true;
+ #let model <- test_prefix model 128i32 0i32 true;
+ #let model <- test_prefix model 129i32 1i32 true;
+ #let model <- test_prefix model 143i32 0i32 true;
+ #let model <- test_prefix model 511i32 0i32 true;
+ #let model <- test_prefix model 512i32 0i32 true;
+ #let model <- test_prefix model 513i32 1i32 true;
+ #let model <- test_prefix model 513i32 0i32 true;
+ #let model <- test_prefix model 514i32 0i32 true;
+ #let model <- test_prefix model 515i32 0i32 true;
+ #let model <- test_prefix model 1023i32 0i32 true;
+ #let model <- test_prefix model 1024i32 0i32 true;
+ #let model <- test_continuation model;
+ #let model <- test_prefix model 1025i32 0i32 true;
+ #let model <- test_prefix model 2048i32 0i32 true;
+ // The default FP16 path rejects nonfinite logits and preserves the argmax
+ // here. The comparisons above enforce the original tolerance with correction.
+ #let model <- test_prefix model 512i32 0i32 false;
+ #let _ <- session_free model;
+ #let s <- IO::cu_ctx_destroy_v2 ctx; #let _ <- check s; ()
+}

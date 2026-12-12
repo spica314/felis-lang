@@ -1,0 +1,4 @@
+#pub #mod contracts;
+#use #package::contracts::Private;
+#entrypoint main;
+#fn main : () #with IO { () }

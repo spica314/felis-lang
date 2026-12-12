@@ -1,0 +1,38 @@
+#use std_core::primitive::rc::Rc;
+#use std_core::primitive::rc::rc_new;
+#use std_core::primitive::rc::rc_read;
+#use std_core::primitive::rc::rc_release;
+
+#type Token : Type[0] {
+    int : i32 -> Token,
+    owned : Rc i32 -> Token,
+}
+
+#fn trap_guard : (n : i32) -> bool { i32_eq (i32_div n 0i32) 0i32 }
+#fn positive : (n : i32) -> bool { i32_lt 0i32 n }
+#fn choose : (token : Token) -> i32 {
+    #match token {
+        Token::int n #if i32_eq n 0i32 => 0i32,
+        Token::int n #if positive n => n,
+        Token::int n #if trap_guard n => 99i32,
+        Token::int n => n,
+        Token::owned r =>
+            {
+                #let (r, n) = rc_read i32 r;
+                rc_release i32 r;
+                n
+            },
+    }
+}
+
+#entrypoint main;
+#fn main : () #with IO {
+    #let keep = rc_new i32 2i32;
+    #let a = choose (Token::int 0i32);
+    #let b = choose (Token::int 30i32);
+    #let c = choose (Token::owned (rc_new i32 5i32));
+    #let (keep, d) = rc_read i32 keep;
+    rc_release i32 keep;
+    #let _ : () <- IO::sys_exit (i32_add (i32_add a b) (i32_add c d));
+    ()
+}

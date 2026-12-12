@@ -1,0 +1,4 @@
+{
+  "name": "import-aliases",
+  "felis-bin-entrypoints": ["src/main.fe"]
+}

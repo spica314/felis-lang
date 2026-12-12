@@ -1,0 +1,6 @@
+{
+  "name": "book-reject-branch",
+  "felis-bin-entrypoints": [
+    "src/main.fe"
+  ]
+}

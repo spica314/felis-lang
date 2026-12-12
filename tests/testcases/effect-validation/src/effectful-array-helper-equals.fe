@@ -5,9 +5,7 @@
 
 #entrypoint main;
 
-#fn read_first : (array : ArrayVL i32) -> i32 #with IO {
-    array_get array 0i32
-}
+#fn read_first : (array : ArrayVL i32) -> i32 #with IO { array_get array 0i32 }
 
 #fn main : () #with IO {
     #let array : ArrayVL i32 = arrayvl_new i32 1i32;

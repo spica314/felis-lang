@@ -1,0 +1,47 @@
+#use std_core::collections::hash_map::HashMap;
+#use std_core::collections::hash_map::hash_map_new;
+#use std_core::collections::hash_map::hash_map_with_capacity;
+#use std_core::collections::hash_map::hash_map_len;
+#use std_core::collections::hash_map::hash_map_capacity;
+#use std_core::collections::hash_map::hash_map_insert;
+#use std_core::collections::hash_map::hash_map_remove;
+#use std_core::collections::hash_map::hash_map_contains_key;
+#use std_core::collections::hash_map::hash_map_pop_entry;
+#use std_core::collections::hash_map::hash_map_free_empty;
+#use std_core::option::Option;
+#use std_core::io::IO;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_lt;
+#use std_core::primitive::bool::bool;
+#use std_core::primitive::bool::bool_and;
+#use std_core::primitive::bool::true;
+#use std_core::primitive::bool::false;
+#use std_core::collections::hash_map::hash_map_get_clone;
+#use std_core::collections::hash_map::hash_map_clear;
+#use std_core::collections::hash_map::hash_map_free;
+#use std_core::finish::Finish;
+#use std_core::string::String;
+#use std_core::string::string_from_static;
+#use std_core::string::string_free;
+#use std_core::string::string_eq;
+#use std_core::primitive::rc::Rc;
+#use std_core::primitive::rc::rc_new;
+#use std_core::primitive::rc::rc_read_shared;
+#use std_core::primitive::rc::rc_release;
+#fn dispose : (pair : Option (i32,Rc i32)) -> () {
+ #match pair { Option::none _ => (), Option::some _ pair => { #let (k,v) = pair; rc_release i32 v; }, }
+}
+#entrypoint main;
+#fn main : () #with IO {
+ #let m = hash_map_new i32 (Rc i32) ();
+ #let (m,p) = hash_map_insert i32 (Rc i32) m 1i32 (rc_new i32 37i32); dispose p;
+ #let (m,q,p) = hash_map_get_clone i32 (Rc i32) m 999i32;
+ #let miss = #match p { Option::none _ => true, Option::some _ r => { rc_release i32 r; false }, };
+ #let (m,q,copy) = hash_map_get_clone i32 (Rc i32) m 1i32;
+ hash_map_free i32 (Rc i32) m;
+ #let good = #match copy { Option::none _ => false, Option::some _ r => {
+  #let (r,n) = rc_read_shared i32 r; rc_release i32 r; i32_eq n 37i32
+ }, };
+ #let _ <- IO::sys_exit (#if bool_and miss good {37i32} #else {99i32}); ()
+}

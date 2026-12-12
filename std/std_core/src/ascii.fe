@@ -1,0 +1,53 @@
+#use std_core::primitive::u8::u8;
+#use std_core::primitive::u8::u8_gte;
+#use std_core::primitive::u8::u8_lte;
+#use std_core::primitive::u8::u8_eq;
+#use std_core::primitive::u8::u8_add;
+#use std_core::primitive::u8::u8_sub;
+#use std_core::primitive::bool::bool;
+#use std_core::primitive::bool::bool_and;
+#use std_core::primitive::bool::bool_or;
+#use std_core::primitive::i32::i32;
+#use std_core::primitive::i32::i32_from_u8;
+#use std_core::primitive::i32::i32_sub;
+#use std_core::option::Option;
+
+#fn ascii_is_digit : (byte : u8) -> bool { bool_and (u8_gte byte 48u8) (u8_lte byte 57u8) }
+
+#fn ascii_is_alpha : (byte : u8) -> bool {
+    bool_or
+        (bool_and (u8_gte byte 65u8) (u8_lte byte 90u8))
+        (bool_and (u8_gte byte 97u8) (u8_lte byte 122u8))
+}
+
+#fn ascii_is_alphanumeric : (byte : u8) -> bool {
+    #let digit = ascii_is_digit byte;
+    #let alpha = ascii_is_alpha byte;
+    bool_or digit alpha
+}
+
+#fn ascii_is_whitespace : (byte : u8) -> bool {
+    bool_or (bool_and (u8_gte byte 9u8) (u8_lte byte 13u8)) (u8_eq byte 32u8)
+}
+
+#fn ascii_to_lower : (byte : u8) -> u8 {
+    #if bool_and (u8_gte byte 65u8) (u8_lte byte 90u8) { u8_add byte 32u8 } #else { byte }
+}
+
+#fn ascii_to_upper : (byte : u8) -> u8 {
+    #if bool_and (u8_gte byte 97u8) (u8_lte byte 122u8) { u8_sub byte 32u8 } #else { byte }
+}
+
+#fn ascii_decimal_value : (byte : u8) -> Option i32 {
+    #if ascii_is_digit byte { Option::some i32 (i32_sub (i32_from_u8 byte) 48i32) } #else {
+        Option::none i32
+    }
+}
+
+#pub #use ascii_is_digit;
+#pub #use ascii_is_alpha;
+#pub #use ascii_is_alphanumeric;
+#pub #use ascii_is_whitespace;
+#pub #use ascii_to_lower;
+#pub #use ascii_to_upper;
+#pub #use ascii_decimal_value;

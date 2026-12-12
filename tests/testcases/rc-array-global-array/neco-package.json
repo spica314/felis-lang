@@ -1,0 +1,6 @@
+{
+    "name": "rc-array-global-array",
+    "felis-bin-entrypoints": [
+        "src/rc-array-global-array.fe"
+    ]
+}

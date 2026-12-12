@@ -1,0 +1,75 @@
+#use std_core::io::IO;
+#use std_core::primitive::i32::i32;
+#use std_core::primitive::i64::i64;
+#use std_core::primitive::u8::u8;
+#use std_core::primitive::array::ArrayVL;
+#use std_core::primitive::array::arrayvl_new;
+#use std_core::primitive::array::array_get;
+#use std_core::primitive::array::array_set;
+#use std_core::primitive::array::array_free;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_mul;
+#use std_core::primitive::i32::i32_div;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_lt;
+#use std_core::primitive::i64::i64_add;
+#use std_core::primitive::i64::i64_mul;
+#use std_core::primitive::i64::i64_eq;
+#use std_core::primitive::i64::i64_from_u8;
+#use std_core::primitive::i64::i64_xor;
+#use std_core::primitive::i64::i64_shl;
+#use std_core::primitive::i64::i64_shr;
+#fn decode : (bytes : ArrayVL u8) -> (offset : i32) -> (ArrayVL u8, i64) {
+    #loop (bytes : ArrayVL u8 = bytes) (j : i32 = 0i32) (value : i64 = 0i64) {
+        #if i32_eq j 8i32 {
+            #break (bytes, value);
+        };
+        #let (bytes, byte) = array_get bytes (i32_add offset j);
+        #continue bytes (i32_add j 1i32) (i64_add (i64_mul value 256i64) (i64_from_u8 byte));
+    }
+}
+#fn constant_checks : () { () }
+#entrypoint main;
+#fn main : () #with IO {
+    constant_checks;
+    #let bytes = arrayvl_new u8 8192i32;
+    #let stdin <- IO::stdin;
+    #let (bytes, len) <- IO::sys_read stdin bytes 8192i32;
+    #let n = i32_div len 8i32;
+    #let values = arrayvl_new i64 n;
+    #let (bytes, values) = #loop
+        (bytes : ArrayVL u8 = bytes)
+        (values : ArrayVL i64 = values)
+        (i : i32 = 0i32)
+    {
+        #if i32_eq i n {
+            #break (bytes, values);
+        };
+        #let (bytes, value) = decode bytes (i32_mul i 8i32);
+        #continue bytes (array_set values i value) (i32_add i 1i32);
+    };
+    array_free bytes;
+
+    #let values <- #loop (values : ArrayVL i64 = values) (i : i32 = 0i32) {
+        #if i32_eq i n {
+            #break values;
+        };
+        #let (values, x) = array_get values i;
+        #let (values, y) = array_get values (i32_add i 1i32);
+        #let (values, a) = array_get values (i32_add i 2i32);
+        #let (values, b) = array_get values (i32_add i 3i32);
+        #let (values, c) = array_get values (i32_add i 4i32);
+        #if i64_eq (i64_xor x y) a {} #else {
+            #let _ <- IO::sys_exit 1i32;
+        };
+        #if i64_eq (i64_shl x y) b {} #else {
+            #let _ <- IO::sys_exit 2i32;
+        };
+        #if i64_eq (i64_shr x y) c {} #else {
+            #let _ <- IO::sys_exit 3i32;
+        };
+        #continue values (i32_add i 5i32);
+    };
+    array_free values;
+    ()
+}

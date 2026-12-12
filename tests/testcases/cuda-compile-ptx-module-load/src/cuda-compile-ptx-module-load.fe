@@ -23,14 +23,30 @@
     #let (ctx_result, ctx) <- IO::cu_ctx_create_v2 0i32 device_value;
     #let _ <- IO::cu_ctx_synchronize;
     #let (module_result, module_value) <- IO::cu_module_load_data empty_kernel_ptx;
-    #let (function_result, function_value) <- IO::cu_module_get_function module_value "empty_kernel";
+    #let (function_result, function_value) <- IO::cu_module_get_function
+        module_value
+        "empty_kernel";
     #let host_array = arrayvl_new i32 2i32;
     #let host_array = array_set host_array 0i32 7i32;
     #let host_array = array_set host_array 1i32 0i32;
     #let (array_status, device_array) <- IO::arrayvlptx_new i32 2i32;
-    #let (host_array, device_array, copy_to_result) <- IO::arrayvl_to_ptx host_array device_array 2i32;
-    #let (device_array, launch_result) <- IO::cu_launch_kernel function_value device_array 1i32 1i32 1i32 1i32 1i32 1i32;
-    #let (device_array, host_array, copy_from_result) <- IO::arrayvl_from_ptx device_array host_array 2i32;
+    #let (host_array, device_array, copy_to_result) <- IO::arrayvl_to_ptx
+        host_array
+        device_array
+        2i32;
+    #let (device_array, launch_result) <- IO::cu_launch_kernel
+        function_value
+        device_array
+        1i32
+        1i32
+        1i32
+        1i32
+        1i32
+        1i32;
+    #let (device_array, host_array, copy_from_result) <- IO::arrayvl_from_ptx
+        device_array
+        host_array
+        2i32;
     #let _ <- IO::device_free device_array;
     #let (host_array, result) = array_get host_array 1i32;
     array_free host_array;

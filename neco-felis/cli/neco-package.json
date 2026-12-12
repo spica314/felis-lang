@@ -1,0 +1,7 @@
+{
+    "name": "neco-felis-cli",
+    "dependencies": {
+        "neco-felis-compiler": { "workspace": true }
+    },
+    "felis-bin-entrypoints": ["src/neco-felis.fe"]
+}

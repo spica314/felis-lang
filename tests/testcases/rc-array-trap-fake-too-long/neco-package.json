@@ -1,0 +1,6 @@
+{
+    "name": "rc-array-trap-fake-too-long",
+    "felis-bin-entrypoints": [
+        "src/rc-array-trap-fake-too-long.fe"
+    ]
+}

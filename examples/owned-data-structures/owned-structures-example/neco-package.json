@@ -1,0 +1,11 @@
+{
+    "name": "owned-structures-example",
+    "dependencies": {
+        "owned-structures": {
+            "workspace": true
+        }
+    },
+    "felis-bin-entrypoints": [
+        "src/main.fe"
+    ]
+}

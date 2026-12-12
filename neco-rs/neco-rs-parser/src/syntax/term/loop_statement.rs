@@ -11,6 +11,8 @@ pub struct LoopParameter {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoopStatement {
+    /// Exact parser range; None for generated syntax.
+    pub span: Option<crate::Span>,
     pub parameters: Vec<LoopParameter>,
     pub body: Block,
 }
@@ -19,6 +21,13 @@ impl Parse for LoopStatement {
     type ParseOption = ();
 
     fn parse_with_option(tokens: &[Token], i: &mut usize, _: Option<()>) -> Result<Option<Self>> {
+        let start = if *i > 0
+            && matches!(&tokens[*i - 1], Token::Keyword(t) if t.kind == crate::TokenKeywordKind::Loop)
+        {
+            *i - 1
+        } else {
+            *i
+        };
         let mut k = *i;
         let mut parameters = Vec::new();
         while TokenLeftParen::parse(tokens, &mut k)?.is_some() {
@@ -38,6 +47,13 @@ impl Parse for LoopStatement {
             return Err(expected("loop body"));
         };
         *i = k;
-        Ok(Some(Self { parameters, body }))
+        Ok(Some(Self {
+            span: Some(crate::Span {
+                start: tokens[start].span().start,
+                end: tokens[k - 1].span().end,
+            }),
+            parameters,
+            body,
+        }))
     }
 }

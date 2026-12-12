@@ -1,0 +1,158 @@
+// Stable, typed CPU graph IDs. Edges never own their destination nodes.
+#use std_core::owned_vec::OwnedVec;
+#use std_core::owned_vec::owned_vec_new;
+#use std_core::owned_vec::owned_vec_len;
+#use std_core::owned_vec::owned_vec_push;
+#use std_core::owned_vec::owned_vec_pop;
+#use std_core::owned_vec::owned_vec_replace;
+#use std_core::owned_vec::owned_vec_free_empty;
+#use std_core::option::Option;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_lt;
+#use std_core::primitive::i32::i32_gt;
+#use std_core::primitive::i32::i32_gte;
+#use std_core::primitive::u64::u64_eq;
+#bind_builtin "arena_fresh_identity" #as fresh_identity;
+
+#pub #type ArenaId : (t : Type[0]) -> Type[0] {
+    id : (t : Type[0]) -> u64 -> i32 -> ArenaId t,
+}
+#pub #type Arena : (t : Type[0]) -> Type[0] {
+    arena : (t : Type[0]) -> u64 -> OwnedVec (Option t) -> Arena t,
+}
+#pub #fn arena_new : (t : Type[0]) -> (capacity : i32) -> Arena t {
+    #let identity = fresh_identity ();
+    Arena::arena t identity (owned_vec_new (Option t) capacity)
+}
+// len is the number of allocated IDs, including temporarily empty slots.
+#pub #fn arena_len : (t : Type[0]) -> (a : Arena t) -> (Arena t, i32) {
+    #match a {
+        Arena::arena _ identity slots =>
+            {
+                #let (slots, len) = owned_vec_len (Option t) slots;
+                (Arena::arena t identity slots, len)
+            },
+    }
+}
+#pub #fn arena_insert : (t : Type[0]) -> (a : Arena t) -> (value : t) -> (Arena t, ArenaId t) {
+    #match a {
+        Arena::arena _ identity slots =>
+            {
+                #let (slots, index) = owned_vec_len (Option t) slots;
+                #let slots = owned_vec_push (Option t) slots (Option::some t value);
+                (Arena::arena t identity slots, ArenaId::id t identity index)
+            },
+    }
+}
+#fn checked_index : (t : Type[0]) -> (identity : u64) -> (id : ArenaId t) -> i32 {
+    #match id {
+        ArenaId::id _ other index => { #if u64_eq identity other { index } #else { -1i32 } },
+    }
+}
+#pub #fn arena_take : (t : Type[0]) -> (a : Arena t) -> (id : ArenaId t) -> (Arena t, Option t) {
+    #match a {
+        Arena::arena _ identity slots =>
+            {
+                #let index = checked_index t identity id;
+                #let (slots, value) = owned_vec_replace (Option t) slots index (Option::none t);
+                (Arena::arena t identity slots, value)
+            },
+    }
+}
+// Use the existing checked allocation trap, without a new failure/cleanup ABI.
+#fn trap : () {
+    #let invalid = owned_vec_new i32 -1i32;
+    owned_vec_free_empty i32 invalid
+}
+// A full temporary storage deliberately reaches free_empty's occupancy trap.
+// Keeping the value owned also makes the rejected path type/ownership checked.
+#fn reject_value : (t : Type[0]) -> (value : t) -> () {
+    #let full = owned_vec_new t 1i32;
+    #let full = owned_vec_push t full value;
+    owned_vec_free_empty t full
+}
+#pub #fn arena_put : (t : Type[0]) -> (a : Arena t) -> (id : ArenaId t) -> (value : t) -> Arena t {
+    #match a {
+        Arena::arena _ identity slots =>
+            {
+                #let index = checked_index t identity id;
+                #let (slots, previous) = owned_vec_replace
+                    (Option t)
+                    slots
+                    index
+                    (Option::some t value);
+                #match previous {
+                    Option::none _ => (),
+                    Option::some _ previous => reject_value t previous,
+                };
+                Arena::arena t identity slots
+            },
+    }
+}
+#pub #fn arena_drain_next : (t : Type[0]) ->
+    (a : Arena t) ->
+    (cursor : i32) ->
+    (Arena t, i32, Option t) {
+    #let (a, len) = arena_len t a;
+    #let cursor = #if i32_lt cursor 0i32 {
+        trap;
+        0i32
+    } #else #if i32_gt cursor len {
+        trap;
+        0i32
+    } #else { cursor };
+    #match a {
+        Arena::arena _ identity slots =>
+            {
+                #let (slots, next, value) = #loop
+                    (slots : OwnedVec (Option t) = slots)
+                    (i : i32 = cursor)
+                {
+                    #if i32_gte i len {
+                        #break (slots, len, Option::none t);
+                    };
+                    #let (slots, value) = owned_vec_replace (Option t) slots i (Option::none t);
+                    #let next = i32_add i 1i32;
+                    #match value {
+                        Option::none _ =>
+                            {
+                                #continue slots next;
+                            },
+                        Option::some _ value =>
+                            {
+                                #break (slots, next, Option::some t value);
+                            },
+                    }
+                };
+                (Arena::arena t identity slots, next, value)
+            },
+    }
+}
+#pub #fn arena_free_empty : (t : Type[0]) -> (a : Arena t) -> () {
+    #match a {
+        Arena::arena _ _ slots =>
+            {
+                #let slots = #loop (slots : OwnedVec (Option t) = slots) {
+                    #let (slots, value) = owned_vec_pop (Option t) slots;
+                    #match value {
+                        Option::none _ =>
+                            {
+                                #break slots;
+                            },
+                        Option::some _ value =>
+                            {
+                                #match value {
+                                    Option::none _ => (),
+                                    Option::some _ value =>
+                                        {
+                                            reject_value t value;
+                                        },
+                                };
+                                #continue slots;
+                            },
+                    }
+                };
+                owned_vec_free_empty (Option t) slots
+            },
+    }
+}

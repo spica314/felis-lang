@@ -1,0 +1,60 @@
+// 宣言とコメント https://example.invalid/a?q=1
+#mod child;
+#use package::child #as alias;
+#bind_builtin "i32_add" #as add;
+#entrypoint main;
+
+#pub #type_alias Pair = (i32, i32);
+#pub #type (copy) Color : Type[0] {
+    red : Color,
+    blue : Color,
+}
+#pub #struct (linear) Box : (t : Type[0]) -> Type[0] {
+    #pub value : t,
+}
+#pub #trait Duplicate : (t : Type[0]) -> Type[0] {
+    duplicate : t -> (t, t),
+}
+#impl (t : Type[0]) : Duplicate (Box t) #requires Copy t {
+    #fn duplicate : (x : Box t) -> (Box t, Box t) { (x, x) }
+}
+#prop True : Prop {
+    intro : True,
+}
+#theorem identity : #forall p : Prop, p -> p {
+    #return proof;
+}
+#compile_ptx kernel #to blob #with sm_80;
+
+/* literals stay opaque: " // 猫 */
+#fn main : () #with IO {
+    #let text = "猫 // /* \\ \n"; // keep trailing comment
+    #let c = '\n';
+    #let signed = -0X0Fi32;
+    #let unsigned = 0xffu64;
+    #let float = 1.25f32;
+    #let ((x), (_, y)) = (1i32, ((), 2i32));
+    #let point = Point {
+        x = x,
+        y = y,
+    };
+    #let value = point.x;
+    #let other = point.>method;
+    #let result = #if same x y {
+        #match x {
+            Color::red #if test x => 1i32,
+            _ => 2i32,
+        }
+    } #else #if other { 3i32 } #else { 4i32 };
+    #loop (state : Pair = (x, y)) {
+        #if done state {
+            #break state;
+        };
+        #continue (advance state);
+    };
+    ()
+}
+#fn long_function : (first_parameter : SomeQuiteLongTypeName) ->
+    (second_parameter : AnotherQuiteLongTypeName) ->
+    (third_parameter : ThirdQuiteLongTypeName) ->
+    FinalResultType { call first_parameter second_parameter third_parameter }

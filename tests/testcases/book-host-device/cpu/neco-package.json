@@ -1,0 +1,6 @@
+{
+  "name": "book-host-device-cpu",
+  "felis-bin-entrypoints": [
+    "src/main.fe"
+  ]
+}

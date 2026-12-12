@@ -33,3 +33,40 @@
 #pub #use i32_from_u8;
 #pub #use i32_from_i64;
 #pub #use i32_from_f32;
+
+// CPU and PTX bit observation, including NaN payloads and signed zero.
+#bind_builtin "i32_bits_from_f32" #as i32_bits_from_f32;
+#pub #use i32_bits_from_f32;
+
+#bind_builtin "i32_from_u32" #as i32_from_u32;
+#pub #use i32_from_u32;
+
+#bind_builtin "i32_from_u64" #as i32_from_u64;
+#pub #use i32_from_u64;
+
+#use std_core::option::Option;
+#use std_core::primitive::i64::i64;
+#use std_core::primitive::i64::i64_from_i32;
+#use std_core::primitive::i64::i64_add;
+#use std_core::primitive::i64::i64_mul;
+#use std_core::primitive::i64::i64_lt;
+#use std_core::primitive::i64::i64_gt;
+
+// Both i32 operands are widened before arithmetic. Every i32 sum/product
+// fits in i64; narrow only on the in-range branch.
+#fn i32_checked_narrow : (wide : i64) -> Option i32 {
+    #if i64_lt wide -2147483648i64 { Option::none i32 } #else #if i64_gt wide 2147483647i64 {
+        Option::none i32
+    } #else { Option::some i32 (i32_from_i64 wide) }
+}
+
+#fn i32_checked_add : (a : i32) -> (b : i32) -> Option i32 {
+    i32_checked_narrow (i64_add (i64_from_i32 a) (i64_from_i32 b))
+}
+
+#fn i32_checked_mul : (a : i32) -> (b : i32) -> Option i32 {
+    i32_checked_narrow (i64_mul (i64_from_i32 a) (i64_from_i32 b))
+}
+
+#pub #use i32_checked_add;
+#pub #use i32_checked_mul;

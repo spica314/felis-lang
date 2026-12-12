@@ -1,0 +1,625 @@
+{
+  "provenance": {
+    "upstream_revision": "8b4d42855622093e610ba9b90c2d2b59f8d5c15d",
+    "reference_environment_sha256": "dc7a3d903050a351fa19753dbf5e0d07ada636ad2c9a02c48d313d93770e9aba",
+    "source_manifest_sha256": "794d7860f97fd8a2983039155b46fa40769540e76a98ef180e190be9d10519c3",
+    "generator": "fixtures/verify_reference.py; upstream Plamo3Tokenizer, official Jinja and independent trie/DP oracle all agree",
+    "python": "3.12.14",
+    "tokenizer_cases_verified": 198,
+    "individual_decodes_verified": 107520,
+    "vocabulary_piece_encodes_verified": 107520,
+    "shared_rejection_checks": 10
+  },
+  "tokenizer": [
+    {
+      "text": "",
+      "ids": [],
+      "decoded": ""
+    },
+    {
+      "text": "Hello world!",
+      "ids": [
+        7272,
+        1675,
+        33
+      ],
+      "decoded": "Hello world!"
+    },
+    {
+      "text": "日本語から英語への翻訳。",
+      "ids": [
+        51928,
+        50118,
+        51039,
+        50203,
+        56096,
+        50102
+      ],
+      "decoded": "日本語から英語への翻訳。"
+    },
+    {
+      "text": "English to Japanese.",
+      "ids": [
+        15582,
+        1089,
+        10029,
+        46
+      ],
+      "decoded": "English to Japanese."
+    },
+    {
+      "text": "café é 中文 한국어 العربية Ελληνικά",
+      "ids": [
+        35334,
+        1151,
+        357,
+        52274,
+        32,
+        100251,
+        32,
+        101705,
+        103000,
+        107431,
+        103022,
+        105610,
+        3354,
+        3354,
+        105674,
+        2724,
+        3023,
+        105571
+      ],
+      "decoded": "café é 中文 한국어 العربية Ελληνικά"
+    },
+    {
+      "text": "😀👩‍💻🚀",
+      "ids": [
+        570,
+        657,
+        226,
+        128,
+        141,
+        240,
+        159,
+        146,
+        187,
+        240,
+        159,
+        154,
+        128
+      ],
+      "decoded": "😀👩‍💻🚀"
+    },
+    {
+      "text": "\r\n\n a\t b\n",
+      "ids": [
+        522,
+        10,
+        353,
+        9,
+        354,
+        10
+      ],
+      "decoded": "\r\n\n a\t b\n"
+    },
+    {
+      "text": " a  b   c    ",
+      "ids": [
+        353,
+        288,
+        98,
+        524,
+        99,
+        525
+      ],
+      "decoded": " a  b   c    "
+    },
+    {
+      "text": "aaa aaaa aaaaa bbbbbb",
+      "ids": [
+        20392,
+        32,
+        33152,
+        32,
+        42874,
+        32,
+        49656,
+        49656
+      ],
+      "decoded": "aaa aaaa aaaaa bbbbbb"
+    },
+    {
+      "text": "\u0000\u0001\u0004\u0007\u001b",
+      "ids": [
+        384,
+        385,
+        388,
+        7,
+        411
+      ],
+      "decoded": "\u0000\u0001\u0004\u0007\u001b"
+    },
+    {
+      "text": "<|plamo:bos|>",
+      "ids": [
+        1
+      ],
+      "decoded": "<|plamo:bos|>"
+    },
+    {
+      "text": "x<|plamo:tag|>y",
+      "ids": [
+        120,
+        16,
+        121
+      ],
+      "decoded": "x<|plamo:tag|>y"
+    },
+    {
+      "text": "<|plamo:eos|>",
+      "ids": [
+        2
+      ],
+      "decoded": "<|plamo:eos|>"
+    },
+    {
+      "text": "<|plamo:unknown|>",
+      "ids": [
+        60,
+        124,
+        112,
+        42029,
+        58,
+        17802,
+        124,
+        62
+      ],
+      "decoded": "<|plamo:unknown|>"
+    },
+    {
+      "text": "",
+      "ids": [],
+      "decoded": ""
+    },
+    {
+      "text": "AB",
+      "ids": [
+        65,
+        66
+      ],
+      "decoded": "AB"
+    },
+    {
+      "text": "𠀀􏿿",
+      "ids": [
+        240,
+        160,
+        128,
+        128,
+        244,
+        143,
+        191,
+        191
+      ],
+      "decoded": "𠀀􏿿"
+    },
+    {
+      "text": "1234567890 ²³Ⅳ¼१२३",
+      "ids": [
+        49,
+        50,
+        51,
+        52,
+        53,
+        54,
+        55,
+        56,
+        57,
+        48,
+        32,
+        794,
+        826,
+        903,
+        827,
+        224,
+        165,
+        167,
+        224,
+        165,
+        168,
+        224,
+        165,
+        169
+      ],
+      "decoded": "1234567890 ²³Ⅳ¼१२३"
+    },
+    {
+      "text": "à֮̕",
+      "ids": [
+        97,
+        204,
+        149,
+        73930,
+        214,
+        174
+      ],
+      "decoded": "à֮̕"
+    }
+  ],
+  "pfml3": [
+    {
+      "source": "今日は良い天気です。",
+      "target_lang": "en",
+      "prompt": "<|plamo:bos|><|plamo:tag|>dataset<|plamo:msg|>translation<|plamo:tag|>input<|plamo:msg|>今日は良い天気です。<|plamo:tag|>output<|plamo:key|>lang<|plamo:val|>en<|plamo:msg|>",
+      "ids": [
+        1,
+        16,
+        48472,
+        19,
+        22125,
+        16,
+        2225,
+        19,
+        50672,
+        50426,
+        52854,
+        50111,
+        16,
+        4160,
+        17,
+        1943,
+        18,
+        1109,
+        19
+      ]
+    },
+    {
+      "source": "The quick brown fox jumps over the lazy dog.",
+      "target_lang": "ja",
+      "source_lang": "en",
+      "prompt": "<|plamo:bos|><|plamo:tag|>dataset<|plamo:msg|>translation<|plamo:tag|>input<|plamo:key|>lang<|plamo:val|>en<|plamo:msg|>The quick brown fox jumps over the lazy dog.<|plamo:tag|>output<|plamo:key|>lang<|plamo:val|>ja<|plamo:msg|>",
+      "ids": [
+        1,
+        16,
+        48472,
+        19,
+        22125,
+        16,
+        2225,
+        17,
+        1943,
+        18,
+        1109,
+        19,
+        1100,
+        4440,
+        7340,
+        36675,
+        31367,
+        47672,
+        19252,
+        5507,
+        46,
+        16,
+        4160,
+        17,
+        1943,
+        18,
+        1385,
+        19
+      ]
+    },
+    {
+      "source": "  猫です。\n次の行。  ",
+      "target_lang": "en",
+      "source_lang": "ja",
+      "prompt": "<|plamo:bos|><|plamo:tag|>dataset<|plamo:msg|>translation<|plamo:tag|>input<|plamo:key|>lang<|plamo:val|>ja<|plamo:msg|>  猫です。\n次の行。  <|plamo:tag|>output<|plamo:key|>lang<|plamo:val|>en<|plamo:msg|>",
+      "ids": [
+        1,
+        16,
+        48472,
+        19,
+        22125,
+        16,
+        2225,
+        17,
+        1943,
+        18,
+        1385,
+        19,
+        288,
+        51778,
+        50111,
+        10,
+        50975,
+        50432,
+        50102,
+        288,
+        16,
+        4160,
+        17,
+        1943,
+        18,
+        1109,
+        19
+      ]
+    },
+    {
+      "source": "Hello, world!",
+      "target_lang": "ja(easy)",
+      "prompt": "<|plamo:bos|><|plamo:tag|>dataset<|plamo:msg|>translation<|plamo:tag|>input<|plamo:msg|>Hello, world!<|plamo:tag|>output<|plamo:key|>lang<|plamo:val|>ja-easy<|plamo:msg|>",
+      "ids": [
+        1,
+        16,
+        48472,
+        19,
+        22125,
+        16,
+        2225,
+        19,
+        7272,
+        44,
+        1675,
+        33,
+        16,
+        4160,
+        17,
+        1943,
+        18,
+        1385,
+        45,
+        16201,
+        19
+      ]
+    },
+    {
+      "source": "你好。",
+      "target_lang": "zh-hant",
+      "source_lang": "zh-hans",
+      "prompt": "<|plamo:bos|><|plamo:tag|>dataset<|plamo:msg|>translation<|plamo:tag|>input<|plamo:key|>lang<|plamo:val|>zh-hans<|plamo:msg|>你好。<|plamo:tag|>output<|plamo:key|>lang<|plamo:val|>zh-hant<|plamo:msg|>",
+      "ids": [
+        1,
+        16,
+        48472,
+        19,
+        22125,
+        16,
+        2225,
+        17,
+        1943,
+        18,
+        5212,
+        45,
+        41383,
+        19,
+        53901,
+        51145,
+        50102,
+        16,
+        4160,
+        17,
+        1943,
+        18,
+        5212,
+        45,
+        30400,
+        19
+      ]
+    },
+    {
+      "source": "simple",
+      "target_lang": "abc-defg",
+      "source_lang": "ja-easy",
+      "prompt": "<|plamo:bos|><|plamo:tag|>dataset<|plamo:msg|>translation<|plamo:tag|>input<|plamo:key|>lang<|plamo:val|>ja-easy<|plamo:msg|>simple<|plamo:tag|>output<|plamo:key|>lang<|plamo:val|>abc-defg<|plamo:msg|>",
+      "ids": [
+        1,
+        16,
+        48472,
+        19,
+        22125,
+        16,
+        2225,
+        17,
+        1943,
+        18,
+        1385,
+        45,
+        16201,
+        19,
+        9256,
+        16,
+        4160,
+        17,
+        1943,
+        18,
+        48417,
+        45,
+        1396,
+        103,
+        19
+      ]
+    }
+  ],
+  "numerical_smoke": [
+    {
+      "revision": "8b4d42855622093e610ba9b90c2d2b59f8d5c15d",
+      "synthetic": true,
+      "device": "cpu",
+      "checkpoint_dtype": "synthetic F32",
+      "compute_dtype": "F32",
+      "threads": 1,
+      "input_ids": [
+        1,
+        9,
+        10,
+        4,
+        6,
+        8,
+        12,
+        15,
+        17,
+        19,
+        24,
+        32
+      ],
+      "tolerance_max_absolute": 0.0005,
+      "max_absolute_error": 1.7881393432617188e-07,
+      "positions": [
+        {
+          "position": 0,
+          "max_absolute_error": 8.940696716308594e-08,
+          "argmax_id": 63
+        },
+        {
+          "position": 1,
+          "max_absolute_error": 1.043081283569336e-07,
+          "argmax_id": 63
+        },
+        {
+          "position": 2,
+          "max_absolute_error": 1.1920928955078125e-07,
+          "argmax_id": 31
+        },
+        {
+          "position": 3,
+          "max_absolute_error": 1.7881393432617188e-07,
+          "argmax_id": 31
+        },
+        {
+          "position": 4,
+          "max_absolute_error": 1.1920928955078125e-07,
+          "argmax_id": 31
+        },
+        {
+          "position": 5,
+          "max_absolute_error": 7.450580596923828e-08,
+          "argmax_id": 9
+        },
+        {
+          "position": 6,
+          "max_absolute_error": 8.940696716308594e-08,
+          "argmax_id": 5
+        },
+        {
+          "position": 7,
+          "max_absolute_error": 1.043081283569336e-07,
+          "argmax_id": 9
+        },
+        {
+          "position": 8,
+          "max_absolute_error": 1.043081283569336e-07,
+          "argmax_id": 8
+        },
+        {
+          "position": 9,
+          "max_absolute_error": 9.313225746154785e-08,
+          "argmax_id": 63
+        },
+        {
+          "position": 10,
+          "max_absolute_error": 1.1920928955078125e-07,
+          "argmax_id": 8
+        },
+        {
+          "position": 11,
+          "max_absolute_error": 1.4156103134155273e-07,
+          "argmax_id": 63
+        }
+      ],
+      "last_top5_ids": [
+        63,
+        45,
+        8,
+        23,
+        28
+      ],
+      "last_top5_logits": [
+        0.3307066559791565,
+        0.3139616847038269,
+        0.3086339235305786,
+        0.2014729380607605,
+        0.2005634605884552
+      ],
+      "hidden_state_count": 3,
+      "scope": "upstream CPU smoke only; no Felis numerical or translation validation"
+    },
+    {
+      "revision": "8b4d42855622093e610ba9b90c2d2b59f8d5c15d",
+      "synthetic": false,
+      "device": "cpu",
+      "checkpoint_dtype": "BF16",
+      "compute_dtype": "F32",
+      "threads": 1,
+      "input_ids": [
+        1,
+        16,
+        4355,
+        19,
+        122,
+        116,
+        105,
+        100
+      ],
+      "tolerance_max_absolute": 0.0005,
+      "max_absolute_error": 4.291534423828125e-05,
+      "positions": [
+        {
+          "position": 0,
+          "max_absolute_error": 2.1979212760925293e-06,
+          "argmax_id": 49
+        },
+        {
+          "position": 1,
+          "max_absolute_error": 1.430511474609375e-06,
+          "argmax_id": 32
+        },
+        {
+          "position": 2,
+          "max_absolute_error": 2.0265579223632812e-05,
+          "argmax_id": 41166
+        },
+        {
+          "position": 3,
+          "max_absolute_error": 1.6689300537109375e-05,
+          "argmax_id": 27698
+        },
+        {
+          "position": 4,
+          "max_absolute_error": 3.910064697265625e-05,
+          "argmax_id": 1278
+        },
+        {
+          "position": 5,
+          "max_absolute_error": 4.00543212890625e-05,
+          "argmax_id": 2186
+        },
+        {
+          "position": 6,
+          "max_absolute_error": 2.8967857360839844e-05,
+          "argmax_id": 1758
+        },
+        {
+          "position": 7,
+          "max_absolute_error": 4.291534423828125e-05,
+          "argmax_id": 32
+        }
+      ],
+      "last_top5_ids": [
+        32,
+        44,
+        1528,
+        374,
+        107148
+      ],
+      "last_top5_logits": [
+        15.944025993347168,
+        15.005443572998047,
+        14.245437622070312,
+        13.816012382507324,
+        13.541827201843262
+      ],
+      "hidden_state_count": 17,
+      "scope": "upstream CPU smoke only; no Felis numerical or translation validation"
+    }
+  ]
+}

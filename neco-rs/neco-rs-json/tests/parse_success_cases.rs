@@ -1,4 +1,14 @@
-use neco_rs_json::{JsonValue, TokenKind, parse};
+use neco_rs_json::{JsonValue, Span, TokenKind, parse, parse_value};
+
+#[test]
+fn value_only_parsing_preserves_values_and_legacy_lexemes() {
+    let source = r#"{"α":"\uD834\uDD1E","items":[-1.50e+2,true,null]}"#;
+    let (tokens, value) = parse(source).unwrap();
+    assert_eq!(parse_value(source).unwrap(), value);
+    assert_eq!(tokens[3].lexeme, r#""\uD834\uDD1E""#);
+    assert_eq!(tokens[3].span, Span { start: 5, end: 19 });
+    assert!(matches!(&tokens[3].kind, TokenKind::String(text) if text == "𝄞"));
+}
 
 #[test]
 fn parses_nested_document() {

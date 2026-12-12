@@ -17,7 +17,14 @@
     #let clause_ends = array_set clause_ends 0i32 1i32;
     #let clause_starts = array_set clause_starts 1i32 1i32;
     #let clause_ends = array_set clause_ends 1i32 2i32;
-    #let (assignments, lit_vars, lit_negated, clause_starts, clause_ends, found) = solve assignments lit_vars lit_negated clause_starts clause_ends 1i32 2i32;
+    #let (assignments, lit_vars, lit_negated, clause_starts, clause_ends, found) = solve
+        assignments
+        lit_vars
+        lit_negated
+        clause_starts
+        clause_ends
+        1i32
+        2i32;
     array_free assignments;
     array_free lit_vars;
     array_free lit_negated;

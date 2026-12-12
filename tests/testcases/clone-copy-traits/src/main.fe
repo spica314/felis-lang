@@ -1,0 +1,299 @@
+#use std_core::Clone;
+#use std_core::Copy;
+#use std_core::primitive::i32::i32;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_sub;
+#use std_core::primitive::i64::i64;
+#use std_core::primitive::u8::u8;
+#use std_core::primitive::f32::f32;
+#use std_core::primitive::bool::bool;
+#use std_core::primitive::array::Array;
+#use std_core::primitive::array::ArrayVL;
+#use std_core::primitive::array::array_new;
+#use std_core::primitive::array::arrayvl_new;
+#use std_core::primitive::array::array_set;
+#use std_core::primitive::array::array_get;
+#use std_core::primitive::array::array_free;
+#use std_core::primitive::array::array_len;
+#use std_core::primitive::vec::Vec;
+#use std_core::primitive::vec::vec_new;
+#use std_core::primitive::vec::vec_push;
+#use std_core::primitive::vec::vec_set;
+#use std_core::primitive::vec::vec_get;
+#use std_core::primitive::vec::vec_len;
+#use std_core::primitive::vec::vec_capacity;
+#use std_core::primitive::vec::vec_free;
+#use std_core::primitive::rc::Rc;
+#use std_core::primitive::rc::rc_new;
+#use std_core::primitive::rc::rc_read;
+#use std_core::primitive::rc::rc_release;
+#use std_core::primitive::leak_box::LeakBox;
+#use std_core::primitive::leak_box::leak_box_new;
+#use std_core::primitive::leak_box::leak_box_read;
+#use std_core::string::String;
+#use std_core::string::string_new;
+#use std_core::string::string_push_u8;
+#use std_core::string::string_get_u8;
+#use std_core::string::string_set_u8;
+#use std_core::string::string_len;
+#use std_core::string::string_capacity;
+#use std_core::string::string_free;
+#fn duplicate : (t : Type[0]) -> (x : t) -> (t, t) #requires Copy t { (x, x) }
+#fn forward : (t : Type[0]) -> (x : t) -> (t, t) #requires Copy t { Clone::clone t x }
+#fn clone_owned : (t : Type[0]) -> (x : t) -> (t, t) #requires Clone t { Clone::clone t x }
+#struct Word : Type[0] {
+    value : i32,
+}
+#impl Copy Word {}
+#type Maybe : (t : Type[0]) -> Type[0] {
+    some : (t : Type[0]) -> t -> Maybe t,
+    none : (t : Type[0]) -> Maybe t,
+}
+#fn constrained_aggregate : (t : Type[0]) -> (x : Maybe t) -> (Maybe t, Maybe t)
+    #requires Copy (Maybe t)
+{ Clone::clone (Maybe t) x }
+#fn aggregate : (t : Type[0]) -> (x : Maybe t) -> (Maybe t, Maybe t) #requires Copy t {
+    duplicate (Maybe t) x
+}
+#struct Owned : Type[0] {
+    bytes : ArrayVL u8,
+}
+#impl Clone Owned {
+    #fn clone : (x : Owned) -> (Owned, Owned) {
+        #let (a, b) = Clone::clone (ArrayVL u8) x.bytes;
+        (
+            Owned {
+                bytes = a
+            },
+            Owned {
+                bytes = b
+            }
+        )
+    }
+}
+#fn fill_two : (t : Type[0]) -> (a : ArrayVL t) -> (x : t) -> ArrayVL t #requires Copy t {
+    #let a = array_set a 0i32 x;
+    array_set a 1i32 x
+}
+#fn gpu_clone : (view : DeviceView i32) -> DeviceView i32 #with PTX {
+    #let (view, x) <- device_get view 0i32;
+    #let (a, b) = Clone::clone i32 (i32_add x 1i32);
+    #let (one, other_one) = Clone::clone i32 1i32;
+    #let (half, other_half) = Clone::clone f32 0.5f32;
+    #let view <- device_set view 0i32 (i32_add (i32_add a b) (i32_add one other_one));
+    view
+}
+#compile_ptx gpu_clone #to gpu_clone_ptx;
+#fn scalar_owned_instances : i32 {
+    #let (original, copy) = Clone::clone (Vec i32) (vec_push i32 (vec_new i32 2i32) 17i32);
+    #let (original, left) = vec_get i32 original 0i32;
+    #let (copy, right) = vec_get i32 copy 0i32;
+    #let _ = vec_free i32 original;
+    #let _ = vec_free i32 copy;
+    #let vec_ok_i32 = #if std_core::primitive::i32::i32_eq left 17i32 {
+        #if std_core::primitive::i32::i32_eq right 17i32 { 0i32 } #else { 1i32 }
+    } #else { 1i32 };
+    #let (original, copy) = Clone::clone
+        (Array i32 1i32)
+        (array_set (array_new i32 1i32) 0i32 17i32);
+    #let (original, left) = array_get original 0i32;
+    #let (copy, right) = array_get copy 0i32;
+    #let _ = array_free original;
+    #let _ = array_free copy;
+    #let array_ok_i32 = #if std_core::primitive::i32::i32_eq left 17i32 {
+        #if std_core::primitive::i32::i32_eq right 17i32 { 0i32 } #else { 1i32 }
+    } #else { 1i32 };
+    #let (original, copy) = Clone::clone (Rc i32) (rc_new i32 17i32);
+    #let _ = rc_release i32 original;
+    #let (copy, result) = rc_read i32 copy;
+    #let _ = rc_release i32 copy;
+    #let rc_ok_i32 = #if std_core::primitive::i32::i32_eq result 17i32 { 0i32 } #else { 1i32 };
+    #let (original, copy) = Clone::clone
+        (Vec i64)
+        (vec_push i64 (vec_new i64 2i32) 9223372036854775807i64);
+    #let (original, left) = vec_get i64 original 0i32;
+    #let (copy, right) = vec_get i64 copy 0i32;
+    #let _ = vec_free i64 original;
+    #let _ = vec_free i64 copy;
+    #let vec_ok_i64 = #if std_core::primitive::i64::i64_eq left 9223372036854775807i64 {
+        #if std_core::primitive::i64::i64_eq right 9223372036854775807i64 { 0i32 } #else { 1i32 }
+    } #else { 1i32 };
+    #let (original, copy) = Clone::clone
+        (Array i64 1i32)
+        (array_set (array_new i64 1i32) 0i32 9223372036854775807i64);
+    #let (original, left) = array_get original 0i32;
+    #let (copy, right) = array_get copy 0i32;
+    #let _ = array_free original;
+    #let _ = array_free copy;
+    #let array_ok_i64 = #if std_core::primitive::i64::i64_eq left 9223372036854775807i64 {
+        #if std_core::primitive::i64::i64_eq right 9223372036854775807i64 { 0i32 } #else { 1i32 }
+    } #else { 1i32 };
+    #let (original, copy) = Clone::clone (Rc i64) (rc_new i64 9223372036854775807i64);
+    #let _ = rc_release i64 original;
+    #let (copy, result) = rc_read i64 copy;
+    #let _ = rc_release i64 copy;
+    #let rc_ok_i64 = #if std_core::primitive::i64::i64_eq result 9223372036854775807i64 { 0i32 }
+        #else { 1i32 };
+    #let (original, copy) = Clone::clone (Vec f32) (vec_push f32 (vec_new f32 2i32) 1.5f32);
+    #let (original, left) = vec_get f32 original 0i32;
+    #let (copy, right) = vec_get f32 copy 0i32;
+    #let _ = vec_free f32 original;
+    #let _ = vec_free f32 copy;
+    #let vec_ok_f32 = #if std_core::primitive::f32::f32_eq left 1.5f32 {
+        #if std_core::primitive::f32::f32_eq right 1.5f32 { 0i32 } #else { 1i32 }
+    } #else { 1i32 };
+    #let (original, copy) = Clone::clone
+        (Array f32 1i32)
+        (array_set (array_new f32 1i32) 0i32 1.5f32);
+    #let (original, left) = array_get original 0i32;
+    #let (copy, right) = array_get copy 0i32;
+    #let _ = array_free original;
+    #let _ = array_free copy;
+    #let array_ok_f32 = #if std_core::primitive::f32::f32_eq left 1.5f32 {
+        #if std_core::primitive::f32::f32_eq right 1.5f32 { 0i32 } #else { 1i32 }
+    } #else { 1i32 };
+    #let (original, copy) = Clone::clone (Rc f32) (rc_new f32 1.5f32);
+    #let _ = rc_release f32 original;
+    #let (copy, result) = rc_read f32 copy;
+    #let _ = rc_release f32 copy;
+    #let rc_ok_f32 = #if std_core::primitive::f32::f32_eq result 1.5f32 { 0i32 } #else { 1i32 };
+    #let (original, copy) = Clone::clone (Vec u8) (vec_push u8 (vec_new u8 2i32) 255u8);
+    #let (original, left) = vec_get u8 original 0i32;
+    #let (copy, right) = vec_get u8 copy 0i32;
+    #let _ = vec_free u8 original;
+    #let _ = vec_free u8 copy;
+    #let vec_ok_u8 = #if std_core::primitive::u8::u8_eq left 255u8 {
+        #if std_core::primitive::u8::u8_eq right 255u8 { 0i32 } #else { 1i32 }
+    } #else { 1i32 };
+    #let (original, copy) = Clone::clone (Array u8 1i32) (array_set (array_new u8 1i32) 0i32 255u8);
+    #let (original, left) = array_get original 0i32;
+    #let (copy, right) = array_get copy 0i32;
+    #let _ = array_free original;
+    #let _ = array_free copy;
+    #let array_ok_u8 = #if std_core::primitive::u8::u8_eq left 255u8 {
+        #if std_core::primitive::u8::u8_eq right 255u8 { 0i32 } #else { 1i32 }
+    } #else { 1i32 };
+    #let (original, copy) = Clone::clone (Rc u8) (rc_new u8 255u8);
+    #let _ = rc_release u8 original;
+    #let (copy, result) = rc_read u8 copy;
+    #let _ = rc_release u8 copy;
+    #let rc_ok_u8 = #if std_core::primitive::u8::u8_eq result 255u8 { 0i32 } #else { 1i32 };
+    #let (original, copy) = Clone::clone (Rc bool) (rc_new bool true);
+    #let _ = rc_release bool original;
+    #let (copy, result) = rc_read bool copy;
+    #let _ = rc_release bool copy;
+    #let rc_ok_bool = #if result { 0i32 } #else { 1i32 };
+    i32_add
+        rc_ok_bool
+        (
+            i32_add
+                rc_ok_u8
+                (
+                    i32_add
+                        array_ok_u8
+                        (
+                            i32_add
+                                vec_ok_u8
+                                (
+                                    i32_add
+                                        rc_ok_f32
+                                        (
+                                            i32_add
+                                                array_ok_f32
+                                                (
+                                                    i32_add
+                                                        vec_ok_f32
+                                                        (
+                                                            i32_add
+                                                                rc_ok_i64
+                                                                (
+                                                                    i32_add
+                                                                        array_ok_i64
+                                                                        (
+                                                                            i32_add
+                                                                                vec_ok_i64
+                                                                                (
+                                                                                    i32_add
+                                                                                        rc_ok_i32
+                                                                                        (
+                                                                                            i32_add
+                                                                                                array_ok_i32
+                                                                                                (
+                                                                                                    i32_add
+                                                                                                        vec_ok_i32
+                                                                                                        (
+                                                                                                            0i32
+                                                                                                        )
+                                                                                                )
+                                                                                        )
+                                                                                )
+                                                                        )
+                                                                )
+                                                        )
+                                                )
+                                        )
+                                )
+                        )
+                )
+        )
+}
+#entrypoint main;
+#fn check : i32 {
+    #let (unit, other) = forward () ();
+    #let (flag, _) = duplicate bool true;
+    #let (wide, _) = forward i64 42i64;
+    #let (float, _) = forward f32 1.5f32;
+    #let (byte, _) = forward u8 255u8;
+    #let (word, copy) = forward
+        Word
+        (
+            Word {
+                value = 37i32
+            }
+        );
+    #let (a, b) = constrained_aggregate i32 (Maybe::some i32 word.value);
+    #let a = #match a {
+        Maybe::some _ v => v,
+        Maybe::none _ => 0i32,
+    };
+    #let b = #match b {
+        Maybe::some _ v => v,
+        Maybe::none _ => 0i32,
+    };
+    #let handle = leak_box_new i32 copy.value;
+    #let (original, copied) = Clone::clone (LeakBox i32) handle;
+    #let shallow = i32_sub (leak_box_read i32 original) (leak_box_read i32 copied);
+    #let array = array_new (LeakBox i32) 1i32;
+    #let array = array_set array 0i32 handle;
+    #let (array, copy) = Clone::clone (Array (LeakBox i32) 1i32) array;
+    #let (copy, other_handle) = array_get copy 0i32;
+    #let _ = array_free array;
+    #let _ = array_free copy;
+    #let (fixed, copy) = clone_owned (Array i32 1i32) (array_set (array_new i32 1i32) 0i32 7i32);
+    #let copy = array_set copy 0i32 9i32;
+    #let (fixed, left) = array_get fixed 0i32;
+    #let (copy, right) = array_get copy 0i32;
+    #let _ = array_free fixed;
+    #let _ = array_free copy;
+    #let filled = fill_two i32 (arrayvl_new i32 2i32) 37i32;
+    #let (filled, filled_value) = array_get filled 1i32;
+    #let _ = array_free filled;
+    #let owned = Owned {
+        bytes = arrayvl_new u8 0i32
+    };
+    #let (owned, copy) = clone_owned Owned owned;
+    #let _ = array_free owned.bytes;
+    #let _ = array_free copy.bytes;
+    #if i32_eq (i32_add (i32_add a b) filled_value) 111i32 {
+        #if i32_eq (i32_add shallow (leak_box_read i32 other_handle)) 37i32 {
+            #if i32_eq left 7i32 { #if i32_eq right 9i32 { 0i32 } #else { 4i32 } } #else { 3i32 }
+        } #else { 2i32 }
+    } #else { 1i32 }
+}
+
+#use std_core::io::IO;
+#fn main : () #with IO {
+    #let _ <- IO::sys_exit (i32_add (check) (scalar_owned_instances));
+    ()
+}

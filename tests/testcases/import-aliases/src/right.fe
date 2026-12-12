@@ -1,0 +1,4 @@
+#pub #type Number : Type[0] {
+    #pub number : i32 -> Number,
+}
+#pub #fn score : (x : i32) -> i32 { i32_add x 7i32 }

@@ -1,0 +1,210 @@
+// Private representation; public operations validate even externally forged values.
+#use std_core::primitive::i32::i32;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_sub;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_lt;
+#use std_core::primitive::i32::i32_gt;
+#use std_core::primitive::i32::i32_gte;
+#use std_core::primitive::array::ArrayVL;
+#use std_core::primitive::array::arrayvl_new;
+#use std_core::primitive::array::array_len;
+#use std_core::primitive::array::array_get;
+#use std_core::primitive::array::array_set;
+#use std_core::primitive::array::array_free;
+#bind_builtin "array_validate_prefix" #as structures_prefix_check;
+#use std_core::primitive::bool::bool;
+#use std_core::primitive::bool::true;
+#use std_core::primitive::bool::false;
+#use std_core::primitive::bool::bool_and;
+#use std_core::option::Option;
+#use std_core::result::Result;
+
+#pub #type CapacityError : Type[0] {
+    #pub invalid_capacity : CapacityError,
+    #pub full : CapacityError,
+}
+#pub #type StackI32 : Type[0] {
+    #pub stack : ArrayVL i32 -> i32 -> i32 -> StackI32,
+}
+#pub #type QueueI32 : Type[0] {
+    #pub queue : ArrayVL i32 -> i32 -> i32 -> i32 -> i32 -> QueueI32,
+}
+
+#fn initialized : (capacity : i32) -> ArrayVL i32 {
+    #let array = arrayvl_new i32 capacity;
+    #loop (array : ArrayVL i32 = array) (index : i32 = 0i32) {
+        #if i32_eq index capacity {
+            #break array;
+        };
+        #let array = array_set array index 0i32;
+        #continue array (i32_add index 1i32);
+    }
+}
+
+// Validate metadata and prefix bounds against physical capacity.
+// Public constructors initialize every slot; scalar arrays have no initialization bitmap.
+// The existing prefix trap is IO-free and nonreturning for -1.
+#fn checked : (array : ArrayVL i32) ->
+    (capacity : i32) ->
+    (len : i32) ->
+    (extra : bool) ->
+    ArrayVL i32 {
+    #let (array, actual) = array_len array;
+    #let valid = bool_and
+        extra
+        (bool_and (i32_eq capacity actual) (bool_and (i32_gte len 0i32) (i32_gte capacity len)));
+    structures_prefix_check array (#if valid { capacity } #else { -1i32 })
+}
+
+#fn advance : (index : i32) -> (capacity : i32) -> i32 {
+    #if i32_eq index (i32_sub capacity 1i32) { 0i32 } #else { i32_add index 1i32 }
+}
+
+#fn queue_valid : (capacity : i32) -> (len : i32) -> (head : i32) -> (tail : i32) -> bool {
+    #if i32_lt capacity 0i32 { false } #else #if i32_lt len 0i32 { false } #else #if i32_gt
+        len
+        capacity { false } #else #if i32_eq capacity 0i32 {
+        bool_and (i32_eq head 0i32) (i32_eq tail 0i32)
+    } #else #if i32_lt head 0i32 { false } #else #if i32_gte head capacity { false } #else #if
+        i32_lt tail 0i32 { false } #else #if i32_gte tail capacity { false } #else {
+        // Avoid head+len overflow, including at i32::MAX capacity.
+        #let remaining = i32_sub capacity head;
+        #let expected = #if i32_gte len remaining { i32_sub len remaining } #else {
+            i32_add head len
+        };
+        i32_eq tail expected
+    }
+}
+
+#pub #fn stack_new : (capacity : i32) -> Result StackI32 CapacityError {
+    #if i32_lt capacity 0i32 { Result::err StackI32 CapacityError CapacityError::invalid_capacity }
+        #else {
+        Result::ok StackI32 CapacityError (StackI32::stack (initialized capacity) capacity 0i32)
+    }
+}
+#pub #fn stack_len : (value : StackI32) -> (StackI32, i32) {
+    #match value {
+        StackI32::stack array capacity len =>
+            {
+                #let array = checked array capacity len true;
+                (StackI32::stack array capacity len, len)
+            },
+    }
+}
+#pub #fn stack_free : (value : StackI32) -> () {
+    #match value {
+        StackI32::stack array capacity len =>
+            {
+                #let array = checked array capacity len true;
+                array_free array
+            },
+    }
+}
+#pub #fn stack_push : (value : StackI32) -> (item : i32) -> (StackI32, Result () CapacityError) {
+    #match value {
+        StackI32::stack array capacity len =>
+            {
+                #let array = checked array capacity len true;
+                #if i32_eq len capacity {
+                    (
+                        StackI32::stack array capacity len,
+                        Result::err () CapacityError CapacityError::full
+                    )
+                } #else {
+                    #let array = array_set array len item;
+                    (
+                        StackI32::stack array capacity (i32_add len 1i32),
+                        Result::ok () CapacityError ()
+                    )
+                }
+            },
+    }
+}
+#pub #fn stack_pop : (value : StackI32) -> (StackI32, Option i32) {
+    #match value {
+        StackI32::stack array capacity len =>
+            {
+                #let array = checked array capacity len true;
+                #if i32_eq len 0i32 { (StackI32::stack array capacity len, Option::none i32) } #else {
+                    #let (array, item) = array_get array (i32_sub len 1i32);
+                    (StackI32::stack array capacity (i32_sub len 1i32), Option::some i32 item)
+                }
+            },
+    }
+}
+
+#pub #fn queue_new : (capacity : i32) -> Result QueueI32 CapacityError {
+    #if i32_lt capacity 0i32 { Result::err QueueI32 CapacityError CapacityError::invalid_capacity }
+        #else {
+        Result::ok
+            QueueI32
+            CapacityError
+            (QueueI32::queue (initialized capacity) capacity 0i32 0i32 0i32)
+    }
+}
+#pub #fn queue_len : (value : QueueI32) -> (QueueI32, i32) {
+    #match value {
+        QueueI32::queue array capacity head tail len =>
+            {
+                #let array = checked array capacity len (queue_valid capacity len head tail);
+                (QueueI32::queue array capacity head tail len, len)
+            },
+    }
+}
+#pub #fn queue_free : (value : QueueI32) -> () {
+    #match value {
+        QueueI32::queue array capacity head tail len =>
+            {
+                #let array = checked array capacity len (queue_valid capacity len head tail);
+                array_free array
+            },
+    }
+}
+#pub #fn queue_push : (value : QueueI32) -> (item : i32) -> (QueueI32, Result () CapacityError) {
+    #match value {
+        QueueI32::queue array capacity head tail len =>
+            {
+                #let array = checked array capacity len (queue_valid capacity len head tail);
+                #if i32_eq len capacity {
+                    (
+                        QueueI32::queue array capacity head tail len,
+                        Result::err () CapacityError CapacityError::full
+                    )
+                } #else {
+                    #let array = array_set array tail item;
+                    (
+                        QueueI32::queue
+                            array
+                            capacity
+                            head
+                            (advance tail capacity)
+                            (i32_add len 1i32),
+                        Result::ok () CapacityError ()
+                    )
+                }
+            },
+    }
+}
+#pub #fn queue_pop : (value : QueueI32) -> (QueueI32, Option i32) {
+    #match value {
+        QueueI32::queue array capacity head tail len =>
+            {
+                #let array = checked array capacity len (queue_valid capacity len head tail);
+                #if i32_eq len 0i32 {
+                    (QueueI32::queue array capacity head tail len, Option::none i32)
+                } #else {
+                    #let (array, item) = array_get array head;
+                    (
+                        QueueI32::queue
+                            array
+                            capacity
+                            (advance head capacity)
+                            tail
+                            (i32_sub len 1i32),
+                        Option::some i32 item
+                    )
+                }
+            },
+    }
+}

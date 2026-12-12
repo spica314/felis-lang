@@ -1,0 +1,135 @@
+#use std_core::io::IO;
+#use std_core::result::Result;
+#use std_core::net::TcpError;
+#use std_core::net::TcpStage;
+#use std_core::string::String;
+#use std_core::string::string_free;
+#use std_core::string::string_len;
+#use std_core::string::string_get_u8;
+#use std_core::string::string_from_static;
+#use std_core::integer_text::parse_i32_decimal;
+#use std_core::primitive::array::ArrayVL;
+#use std_core::primitive::array::array_get;
+#use std_core::primitive::array::array_free;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_from_u8;
+#use std_core::primitive::bool::bool_and;
+#use std_http::HttpError;
+#fn number : (i : i32) -> i32 #with IO {
+    #let s <- IO::arg i;
+    #let (s, n) = string_len s;
+    #let (s, parsed) = parse_i32_decimal s 0i32 n;
+    string_free s;
+    #match parsed {
+        Result::ok _ _ v => v,
+        Result::err _ _ e => -1i32,
+    }
+}
+#fn equal : (a : ArrayVL u8) -> (n : i32) -> (text : String) -> (ArrayVL u8, bool) {
+    #let (text, tn) = string_len text;
+    #let (a, text, ok) = #loop
+        (a : ArrayVL u8 = a)
+        (text : String = text)
+        (i : i32 = 0i32)
+        (ok : bool = i32_eq n tn)
+    {
+        #if i32_eq i n {
+            #break (a, text, ok);
+        };
+        #if i32_eq i tn {
+            #break (a, text, false);
+        };
+        #let (a, b) = array_get a i;
+        #let (text, c) = string_get_u8 text i;
+        #continue a text (i32_add i 1i32) (bool_and ok (i32_eq (i32_from_u8 b) (i32_from_u8 c)));
+    };
+    string_free text;
+    (a, ok)
+}
+#entrypoint main;
+#fn main : () #with IO {
+    #let argc <- IO::argc ();
+    #if i32_eq argc 1i32 {
+        #let _ <- IO::sys_exit 0i32;
+    };
+    #let port <- number 1i32;
+    #let mh <- number 2i32;
+    #let mb <- number 3i32;
+    #let host <- IO::arg 4i32;
+    #let target <- IO::arg 5i32;
+    #let sample <- number 6i32;
+    #let expected_status <- #if i32_eq argc 8i32 { number 7i32 } #else { 0i32 };
+    #let (host, target, result) <- std_http::get 127i32 0i32 0i32 1i32 port host target mh mb;
+    string_free host;
+    string_free target;
+    #let code <- #match result {
+        Result::err _ _ e =>
+            #match e {
+                HttpError::invalid_argument => 10i32,
+                HttpError::tcp e =>
+                    #match e {
+                        TcpError::invalid_argument => 11i32,
+                        TcpError::os stage errno sent =>
+                            #match stage {
+                                TcpStage::socket =>
+                                    #if i32_eq errno -24i32 { 12i32 } #else { 30i32 },
+                                TcpStage::connect =>
+                                    #if i32_eq errno -4i32 { 13i32 } #else {
+                                        #if i32_eq errno -111i32 { 13i32 } #else { 30i32 }
+                                    },
+                                TcpStage::send =>
+                                    #if bool_and (i32_eq errno -32i32) (i32_eq sent 1i32) { 14i32 }
+                                        #else { 30i32 },
+                                _ => 30i32,
+                            },
+                        TcpError::zero_progress sent =>
+                            #if i32_eq sent 1i32 { 15i32 } #else { 30i32 },
+                    },
+                HttpError::read errno => #if i32_eq errno -5i32 { 16i32 } #else { 30i32 },
+                HttpError::invalid_response => 17i32,
+                HttpError::unsupported_framing => 18i32,
+                HttpError::limit_exceeded => 19i32,
+                HttpError::premature_eof => 20i32,
+            },
+        Result::ok _ _ response =>
+            #if i32_eq sample 2i32 {
+                std_http::free response;
+                0i32
+            } #else {
+                #let (response, status) = std_http::status response;
+                #let (status2, header, hn, body, bn) = std_http::into_parts response;
+                #let (header, body, ok) = #if i32_eq sample 1i32 {
+                    #let (header, h) = equal
+                        header
+                        hn
+                        (
+                            string_from_static
+                                "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 13\r\nConnection: close\r\n\r\n"
+                        );
+                    #let (body, b) = equal body bn (string_from_static "hello, world\n");
+                    (
+                        header,
+                        body,
+                        bool_and
+                            (bool_and h b)
+                            (bool_and (i32_eq status 200i32) (i32_eq status status2))
+                    )
+                } #else { (header, body, true) };
+                #let fd <- IO::stdout;
+                #let (header, count) <- IO::sys_write fd header hn;
+                #let (body, count) <- IO::sys_write fd body bn;
+                array_free header;
+                array_free body;
+                #if bool_and
+                    ok
+                    (
+                        #if i32_eq expected_status 0i32 { true } #else {
+                            i32_eq status expected_status
+                        }
+                    ) { 0i32 } #else { 21i32 }
+            },
+    };
+    #let _ <- IO::sys_exit code;
+    ()
+}

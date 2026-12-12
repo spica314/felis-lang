@@ -1,0 +1,127 @@
+#use std_core::owned_slots::OwnedSlots;
+#use std_core::owned_slots::owned_slots_new;
+#use std_core::owned_slots::owned_slots_len;
+#use std_core::owned_slots::owned_slots_free_empty;
+#bind_builtin "owned_slots_take_full" #as take_full;
+#bind_builtin "owned_slots_put_empty" #as put_empty;
+#use std_core::option::Option;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_sub;
+#use std_core::primitive::i32::i32_mul;
+#use std_core::primitive::i32::i32_lt;
+#use std_core::primitive::i32::i32_gt;
+#use std_core::primitive::i32::i32_gte;
+
+#pub #type OwnedVec : (t : Type[0]) -> Type[0] {
+    vec : (t : Type[0]) -> OwnedSlots t -> i32 -> OwnedVec t,
+}
+#pub #fn owned_vec_new : (t : Type[0]) -> (capacity : i32) -> OwnedVec t {
+    OwnedVec::vec t (owned_slots_new t capacity) 0i32
+}
+#pub #fn owned_vec_len : (t : Type[0]) -> (v : OwnedVec t) -> (OwnedVec t, i32) {
+    #match v {
+        OwnedVec::vec _ slots len => (OwnedVec::vec t slots len, len),
+    }
+}
+// Negative and overflowing requests reach the existing checked allocation trap.
+#fn growth : (len : i32) -> (capacity : i32) -> (additional : i32) -> i32 {
+    #if i32_lt additional 0i32 { -1i32 } #else #if i32_gt additional (i32_sub 2147483647i32 len) {
+        -1i32
+    } #else {
+        #let required = i32_add len additional;
+        #if i32_gte capacity required { capacity } #else {
+            #let doubled = #if i32_gt capacity 1073741823i32 { -1i32 } #else {
+                i32_mul capacity 2i32
+            };
+            #if i32_lt doubled 0i32 { -1i32 } #else #if i32_gt doubled required { doubled } #else {
+                required
+            }
+        }
+    }
+}
+#pub #fn owned_vec_reserve : (t : Type[0]) -> (v : OwnedVec t) -> (additional : i32) -> OwnedVec t {
+    #match v {
+        OwnedVec::vec _ slots len =>
+            {
+                #let (slots, capacity) = owned_slots_len slots;
+                #let next = growth len capacity additional;
+                #if std_core::primitive::i32::i32_eq next capacity { OwnedVec::vec t slots len }
+                    #else {
+                    #let destination = owned_slots_new t next;
+                    #let (slots, destination) = #loop
+                        (slots : OwnedSlots t = slots)
+                        (destination : OwnedSlots t = destination)
+                        (index : i32 = 0i32)
+                    {
+                        #if i32_gte index len {
+                            #break (slots, destination);
+                        };
+                        #let (slots, value) = take_full slots index;
+                        #let destination = put_empty destination index value;
+                        #continue slots destination (i32_add index 1i32);
+                    };
+                    owned_slots_free_empty slots;
+                    OwnedVec::vec t destination len
+                }
+            },
+    }
+}
+#pub #fn owned_vec_push : (t : Type[0]) -> (v : OwnedVec t) -> (value : t) -> OwnedVec t {
+    #let v = owned_vec_reserve t v 1i32;
+    #match v {
+        OwnedVec::vec _ slots len => OwnedVec::vec t (put_empty slots len value) (i32_add len 1i32),
+    }
+}
+#pub #fn owned_vec_pop : (t : Type[0]) -> (v : OwnedVec t) -> (OwnedVec t, Option t) {
+    #match v {
+        OwnedVec::vec _ slots len =>
+            {
+                #if i32_gt len 0i32 {
+                    #let index = i32_sub len 1i32;
+                    #let (slots, value) = take_full slots index;
+                    (OwnedVec::vec t slots index, Option::some t value)
+                } #else { (OwnedVec::vec t slots len, Option::none t) }
+            },
+    }
+}
+#pub #fn owned_vec_replace : (t : Type[0]) ->
+    (v : OwnedVec t) ->
+    (index : i32) ->
+    (value : t) ->
+    (OwnedVec t, t) {
+    #match v {
+        OwnedVec::vec _ slots len =>
+            {
+                #let index = #if i32_gte index len { -1i32 } #else { index };
+                #let (slots, previous) = take_full slots index;
+                (OwnedVec::vec t (put_empty slots index value) len, previous)
+            },
+    }
+}
+#pub #fn owned_vec_free_empty : (t : Type[0]) -> (v : OwnedVec t) -> () {
+    #match v {
+        OwnedVec::vec _ slots len => owned_slots_free_empty slots,
+    }
+}
+
+#use std_core::Finish;
+#pub #fn owned_vec_finish : (t : Type[0]) -> (v : OwnedVec t) -> () #requires Finish t {
+    #let v = #loop (v : OwnedVec t = v) {
+        #let (v, value) = owned_vec_pop t v;
+        #match value {
+            Option::none _ =>
+                {
+                    #break v;
+                },
+            Option::some _ value =>
+                {
+                    Finish::finish t value;
+                    #continue v;
+                },
+        };
+    };
+    owned_vec_free_empty t v
+}
+#impl (t : Type[0]) : Finish (OwnedVec t) #requires Finish t {
+    #fn finish : (v : OwnedVec t) -> () { owned_vec_finish t v }
+}

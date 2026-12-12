@@ -1,3 +1,7 @@
+mod dynamic;
+
+pub use dynamic::{DynamicElf64Executable, DynamicError, DynamicLayout, DynamicLoadSegment};
+
 use std::fmt;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,11 +62,15 @@ pub struct Elf64Executable {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
     InvalidFirstLoadSegmentAlignment { alignment: u64 },
+    LayoutOverflow,
+    AllocationFailed,
 }
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::LayoutOverflow => write!(f, "ELF size, address or file offset overflow"),
+            Self::AllocationFailed => write!(f, "ELF allocation failed"),
             Self::InvalidFirstLoadSegmentAlignment { alignment } => write!(
                 f,
                 "the first load segment alignment must be 0, found {alignment}"
@@ -111,23 +119,39 @@ impl Elf64Executable {
             });
         }
 
+        u16::try_from(self.load_segments.len()).map_err(|_| Error::LayoutOverflow)?;
         let phoff = ELF_HEADER_SIZE;
-        let header_region_size = ELF_HEADER_SIZE + PROGRAM_HEADER_SIZE * self.load_segments.len();
+        let header_region_size = checked_add(
+            ELF_HEADER_SIZE,
+            PROGRAM_HEADER_SIZE
+                .checked_mul(self.load_segments.len())
+                .ok_or(Error::LayoutOverflow)?,
+        )?;
 
         let mut segment_offsets = Vec::with_capacity(self.load_segments.len());
         let mut file_size = header_region_size;
 
         for (index, segment) in self.load_segments.iter().enumerate() {
             file_size = if index == 0 {
-                align_first_load_segment_offset(file_size, segment.virtual_address)
+                align_first_load_segment_offset(file_size, segment.virtual_address)?
             } else {
-                align_usize(file_size, segment.alignment as usize)
+                align_usize(
+                    file_size,
+                    usize::try_from(segment.alignment).map_err(|_| Error::LayoutOverflow)?,
+                )?
             };
             segment_offsets.push(file_size);
-            file_size += segment.data.len();
+            file_size = checked_add(file_size, segment.data.len())?;
+            segment
+                .virtual_address
+                .checked_add(segment.data.len() as u64)
+                .ok_or(Error::LayoutOverflow)?;
         }
 
-        let mut elf = vec![0_u8; file_size];
+        let mut elf = Vec::new();
+        elf.try_reserve_exact(file_size)
+            .map_err(|_| Error::AllocationFailed)?;
+        elf.resize(file_size, 0);
 
         /* ELF Header (Elf64_Ehdr) (64 bytes) */
         // e_ident (16 bytes)
@@ -210,33 +234,30 @@ impl Elf64Executable {
     }
 }
 
-fn align_usize(value: usize, alignment: usize) -> usize {
+fn checked_add(value: usize, increment: usize) -> Result<usize, Error> {
+    value.checked_add(increment).ok_or(Error::LayoutOverflow)
+}
+fn align_usize(value: usize, alignment: usize) -> Result<usize, Error> {
     if alignment <= 1 {
-        return value;
+        return Ok(value);
     }
     let remainder = value % alignment;
-    if remainder == 0 {
-        value
-    } else {
-        value + (alignment - remainder)
-    }
+    checked_add(
+        value,
+        if remainder == 0 {
+            0
+        } else {
+            alignment - remainder
+        },
+    )
 }
-
-fn align_first_load_segment_offset(value: usize, virtual_address: u64) -> usize {
-    // This crate emits only Linux x86_64 ELF images, so PT_LOAD file offsets need to
-    // stay congruent with virtual addresses modulo the 4 KiB page size even when
-    // p_align is 0 for the first segment.
-    const PAGE_SIZE: usize = 0x1000;
-
-    let required_remainder = virtual_address as usize % PAGE_SIZE;
-    let value_remainder = value % PAGE_SIZE;
-    if value_remainder == required_remainder {
-        value
-    } else if value_remainder < required_remainder {
-        value + (required_remainder - value_remainder)
-    } else {
-        value + (PAGE_SIZE - (value_remainder - required_remainder))
-    }
+fn align_first_load_segment_offset(value: usize, virtual_address: u64) -> Result<usize, Error> {
+    // Linux maps PT_LOAD pages even when the first segment has p_align=0.
+    const PAGE_SIZE: usize = 4096;
+    let required = (virtual_address % PAGE_SIZE as u64) as usize;
+    let current = value % PAGE_SIZE;
+    let padding = (required + PAGE_SIZE - current) % PAGE_SIZE;
+    checked_add(value, padding)
 }
 
 fn write_u16(buffer: &mut [u8], offset: usize, value: u16) {
@@ -254,6 +275,30 @@ fn write_u64(buffer: &mut [u8], offset: usize, value: u64) {
 #[cfg(test)]
 mod tests {
     use super::{Elf64Executable, Error, LoadSegment, SegmentFlags};
+
+    #[test]
+    fn rejects_checked_file_offset_and_address_overflow() {
+        assert_eq!(
+            super::align_usize(usize::MAX, 4096),
+            Err(Error::LayoutOverflow)
+        );
+        assert_eq!(
+            super::align_first_load_segment_offset(usize::MAX, 0x401000),
+            Err(Error::LayoutOverflow)
+        );
+        assert_eq!(
+            super::checked_add(usize::MAX, 1),
+            Err(Error::LayoutOverflow)
+        );
+        let mut elf = Elf64Executable::new(u64::MAX);
+        elf.add_load_segment(LoadSegment::new(
+            u64::MAX,
+            0,
+            SegmentFlags::READ_EXECUTE,
+            vec![0xc3],
+        ));
+        assert_eq!(elf.to_bytes(), Err(Error::LayoutOverflow));
+    }
 
     #[test]
     fn serializes_single_load_segment_executable() {

@@ -1,0 +1,6 @@
+{
+    "name": "rc-array-owner-graph-counts",
+    "felis-bin-entrypoints": [
+        "src/rc-array-owner-graph-counts.fe"
+    ]
+}

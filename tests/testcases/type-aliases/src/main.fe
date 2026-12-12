@@ -1,0 +1,19 @@
+#use std_core::primitive::i32::i32;
+#use std_core::primitive::array::Array;
+#use std_core::string::String;
+#use std_core::string::string_from_static;
+#use std_core::string::string_free;
+#type_alias Text = String;
+#type_alias Outcome = (Text, i32);
+#type_alias Fixed = Array i32 2i32;
+#fn wrap : (text : Text) -> Outcome { (text, 42i32) }
+#fn fixed : (array : Fixed) -> Fixed { array }
+#entrypoint main;
+#fn main : () #with IO {
+    #let (text, code) = wrap (string_from_static "alias");
+    string_free text;
+    #let array = fixed (array_new i32 2i32);
+    array_free array;
+    #let _ <- IO::sys_exit code;
+    ()
+}

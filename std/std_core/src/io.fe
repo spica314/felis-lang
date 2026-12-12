@@ -6,3 +6,6 @@
 
 #bind_builtin "file_descriptor_code" #as file_descriptor_code;
 #pub #use file_descriptor_code;
+
+#bind_builtin "StandardDescriptor" #as StandardDescriptor;
+#pub #use StandardDescriptor;

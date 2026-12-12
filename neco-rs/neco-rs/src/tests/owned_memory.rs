@@ -1,15 +1,288 @@
-use super::codegen_cli::{parse_inline_binary_package, run_lowered_program};
-use crate::{ir::LoweredProgram, lowering::lower_package_to_program};
-fn compile(decls: &str, body: &str) -> crate::Result<LoweredProgram> {
-    lower_package_to_program(&parse_inline_binary_package(
+use super::codegen_cli::{parse_inline_binary_package, run_source_module};
+use crate::{compiler_pipeline::lower_package_to_ssa, lowering::source_ssa::SourceModule};
+fn compile(decls: &str, body: &str) -> crate::Result<SourceModule> {
+    lower_package_to_ssa(&parse_inline_binary_package(
         "owned-memory",
         &format!("{decls} #entrypoint main; #fn main : () #with IO {{ {body} () }}"),
     ))
 }
 fn run(decls: &str, body: &str, expected: i32) {
     let p = compile(decls, body).unwrap();
-    assert_eq!(run_lowered_program(&p, "owned-memory"), expected);
+    assert_eq!(run_source_module(&p, "owned-memory"), expected);
 }
+#[test]
+fn leak_box_scalar_copies_and_reads() {
+    run(
+        "",
+        r#"
+ #let box = std_core::primitive::leak_box::leak_box_new i32 7i32;
+ #let copy = box;
+ #let a = std_core::primitive::leak_box::leak_box_read i32 box;
+ #let b = leak_box_read i32 copy;
+ #let _ : () <- IO::sys_exit (i32_add a b);
+"#,
+        14,
+    );
+}
+#[test]
+fn leak_box_recursive_copy_payload() {
+    run(
+        r#"
+ #type List : Type[0] { nil : List, cons : i32 -> LeakBox List -> List, }
+ #fn sum : (xs : LeakBox List) -> i32 {
+   #match leak_box_read List xs {
+     List::nil => 0i32,
+     List::cons n tail => i32_add n (sum tail),
+   }
+ }
+"#,
+        r#"
+ #let tail = leak_box_new List (List::nil);
+ #let head = leak_box_new List (List::cons 5i32 tail);
+ #let first = sum head;
+ #let second = sum head;
+ #let _ : () <- IO::sys_exit (i32_add first second);
+"#,
+        10,
+    );
+}
+#[test]
+fn leak_box_rejects_owned_payloads() {
+    for (decls, body) in [
+        (
+            "",
+            "#let a = arrayvl_new u8 1i32; #let b = leak_box_new (ArrayVL u8) a;",
+        ),
+        (
+            "",
+            "#let r = rc_new i32 1i32; #let b = leak_box_new (Rc i32) r;",
+        ),
+        (
+            "#fn unused : (x : LeakBox (ArrayVL u8)) -> i32 { 0i32 }",
+            "",
+        ),
+    ] {
+        assert!(compile(decls, body).is_err(), "{body}");
+    }
+}
+#[test]
+fn leak_box_copies_do_not_allocate_or_retain() {
+    let program = compile(
+        "",
+        r#"
+ #let box = leak_box_new i32 7i32;
+ #let copies = (box, box, box);
+ #let (a, b, c) = copies;
+ #let total = i32_add (leak_box_read i32 a) (i32_add (leak_box_read i32 b) (leak_box_read i32 c));
+ #let _ : () <- IO::sys_exit total;
+"#,
+    )
+    .unwrap();
+    let out = traced_program_with_live(program, 0, 1);
+    assert!(out.contains("\"exit\": 21"), "{out}");
+    assert!(out.contains("\"allocations\": 1"), "{out}");
+    assert!(out.contains("\"frees\": 0"), "{out}");
+}
+#[test]
+fn leak_box_array_handle_copy_and_empty_slot() {
+    run(
+        "",
+        r#"
+ #let first = leak_box_new i32 7i32;
+ #let second = leak_box_new i32 9i32;
+ #let array = arrayvl_new (LeakBox i32) 2i32;
+ #let array = array_set array 0i32 first;
+ #let array = array_set array 1i32 second;
+ #let (array, copy) = array_clone array;
+ #let array = arrayvl_resize array 1i32;
+ #let _ = array_free array;
+ #let (copy, a) = array_get copy 0i32;
+ #let (copy, b) = array_get copy 1i32;
+ #let _ = array_free copy;
+ #let _ : () <- IO::sys_exit (i32_add (leak_box_read i32 a) (leak_box_read i32 b));
+"#,
+        16,
+    );
+}
+#[test]
+fn leak_box_fixed_array_overwrite_keeps_old_payload() {
+    let program = compile(
+        "",
+        r#"
+ #let old = leak_box_new i32 7i32;
+ #let replacement = leak_box_new i32 9i32;
+ #let array = array_new (LeakBox i32) 1i32;
+ #let array = array_set array 0i32 old;
+ #let array = array_set array 0i32 replacement;
+ #let (array, current) = array_get array 0i32;
+ #let _ = array_free array;
+ #let _ : () <- IO::sys_exit (i32_add (leak_box_read i32 old) (leak_box_read i32 current));
+"#,
+    )
+    .unwrap();
+    let out = traced_program_with_live(program, 0, 2);
+    assert!(out.contains("\"exit\": 16"), "{out}");
+    assert!(out.contains("\"allocations\": 3"), "{out}");
+    assert!(out.contains("\"frees\": 1"), "{out}");
+}
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn leak_box_array_handle_copies_leave_only_payload_allocations() {
+    let program = compile("", r#"
+        #let old = leak_box_new i32 7i32;
+        #let replacement = leak_box_new i32 9i32;
+        #let array = arrayvl_new (LeakBox i32) 1i32;
+        #let array = array_set array 0i32 old;
+        #let (array, copy) = array_clone array;
+        #let array = array_set array 0i32 replacement;
+        #let array = arrayvl_resize array 2i32;
+        array_free array;
+        array_free copy;
+        #let _ : () <- IO::sys_exit (i32_add (leak_box_read i32 old) (leak_box_read i32 replacement));
+    "#).unwrap();
+    let out = traced_program_with_live(program, 0, 2);
+    assert!(out.contains("\"exit\": 16"), "{out}");
+    assert!(out.contains("\"allocations\": 5"), "{out}");
+    assert!(out.contains("\"frees\": 3"), "{out}");
+    assert!(out.contains("\"live\": 2"), "{out}");
+}
+#[test]
+fn leak_box_array_parameter_keeps_payload_type() {
+    run(
+        r#"#fn first : (a : ArrayVL (LeakBox i32)) -> (ArrayVL (LeakBox i32), i32) {
+        #let (a, handle) = array_get a 0i32;
+        (a, leak_box_read i32 handle)
+    }"#,
+        r#"
+        #let a = arrayvl_new (LeakBox i32) 1i32;
+        #let a = array_set a 0i32 (leak_box_new i32 23i32);
+        #let (a, value) = first a;
+        array_free a;
+        #let _ : () <- IO::sys_exit value;
+    "#,
+        23,
+    );
+}
+#[test]
+fn leak_box_vec_grows_and_reads() {
+    run(
+        "",
+        r#"
+ #let first = leak_box_new i32 7i32;
+ #let second = leak_box_new i32 9i32;
+ #let v = std_core::primitive::vec::vec_new (LeakBox i32) 0i32;
+ #let v = std_core::primitive::vec::vec_push (LeakBox i32) v first;
+ #let v = std_core::primitive::vec::vec_push (LeakBox i32) v second;
+ #let destination = arrayvl_new (LeakBox i32) 2i32;
+ #let (v, destination) = std_core::primitive::vec::vec_copy_into (LeakBox i32) v destination;
+ #let _ = array_free destination;
+ #let (v, a) = std_core::primitive::vec::vec_get (LeakBox i32) v 0i32;
+ #let (v, b) = std_core::primitive::vec::vec_get (LeakBox i32) v 1i32;
+ #let _ = std_core::primitive::vec::vec_free (LeakBox i32) v;
+ #let _ : () <- IO::sys_exit (i32_add (leak_box_read i32 a) (leak_box_read i32 b));
+"#,
+        16,
+    );
+}
+#[test]
+fn leak_box_array_payload_types_are_distinct() {
+    for (decls, body) in [
+        (
+            "",
+            "#let a = arrayvl_new (LeakBox i32) 1i32; #let b = leak_box_new i64 9i64; #let a = array_set a 0i32 b; array_free a;",
+        ),
+        (
+            "#fn unused : (a : ArrayVL (LeakBox i32)) -> (ArrayVL (LeakBox i64)) { a }",
+            "",
+        ),
+        (
+            "#fn unused : (a : (ArrayVL (LeakBox i32), i32)) -> (ArrayVL (LeakBox i64), i32) { a }",
+            "",
+        ),
+        (
+            "",
+            "#let a = arrayvl_new (LeakBox (ArrayVL u8)) 1i32; array_free a;",
+        ),
+        (
+            "#fn unused : (a : ArrayVLPTX (LeakBox i32)) -> () { () }",
+            "",
+        ),
+    ] {
+        assert!(compile(decls, body).is_err(), "{decls} {body}");
+    }
+}
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn leak_box_array_empty_slots_trap() {
+    use std::os::unix::process::ExitStatusExt;
+    for (decls, body) in [
+        (
+            "",
+            "#let a = arrayvl_new (LeakBox i32) 1i32; #let (a, _) = array_get a 0i32; array_free a;",
+        ),
+        (
+            "",
+            "#let a = arrayvl_new (LeakBox i32) 0i32; #let a = arrayvl_resize a 1i32; #let (a, _) = array_get a 0i32; array_free a;",
+        ),
+        (
+            "",
+            "#let a = arrayvl_new (LeakBox i32) 1i32; #let (a, b) = array_clone a; array_free a; #let (b, _) = array_get b 0i32; array_free b;",
+        ),
+        (
+            "#use std_core::primitive::vec::Vec;",
+            "#let a = arrayvl_new (LeakBox i32) 1i32; #let v = std_core::primitive::vec::vec_from_arrayvl (LeakBox i32) a 1i32; std_core::primitive::vec::vec_free (LeakBox i32) v;",
+        ),
+    ] {
+        let program = compile(decls, body).unwrap();
+        let dir =
+            std::env::temp_dir().join(format!("felis-leak-array-trap-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("fixture");
+        std::fs::write(&exe, super::codegen_cli::source_bytes(&program)).unwrap();
+        crate::cli::set_output_executable(&exe).unwrap();
+        let status = std::process::Command::new(&exe).status().unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(status.signal(), Some(4), "{body}");
+    }
+}
+#[test]
+fn leak_box_json_results_survive_vec_growth_copy_and_free() {
+    run(
+        "",
+        r#"
+ #let source_a = std_core::string::string_from_static "7";
+ #let source_b = std_core::string::string_from_static "9";
+ #let (source_a, result_a) = json_parse_header source_a;
+ std_core::string::string_free source_a;
+ #let a = #match result_a {
+   Result::ok _ _ value => value,
+   Result::err _ _ _ => leak_box_new Json Json::null,
+ };
+ #let (source_b, result_b) = json_parse_header source_b;
+ std_core::string::string_free source_b;
+ #let b = #match result_b {
+   Result::ok _ _ value => value,
+   Result::err _ _ _ => leak_box_new Json Json::null,
+ };
+ #let v = std_core::primitive::vec::vec_new (LeakBox Json) 0i32;
+ #let v = std_core::primitive::vec::vec_push (LeakBox Json) v a;
+ #let v = std_core::primitive::vec::vec_push (LeakBox Json) v b;
+ #let dest = arrayvl_new (LeakBox Json) 2i32;
+ #let (v, dest) = std_core::primitive::vec::vec_copy_into (LeakBox Json) v dest;
+ #let _ = std_core::primitive::vec::vec_free (LeakBox Json) v;
+ #let (dest, cloned) = array_clone dest;
+ #let _ = array_free dest;
+ #let (cloned, a) = array_get cloned 0i32;
+ #let (cloned, b) = array_get cloned 1i32;
+ #let _ = array_free cloned;
+ #let x = #match leak_box_read Json a { Json::number_i64 n => i32_from_i64 n, _ => 99i32, };
+ #let y = #match leak_box_read Json b { Json::number_i64 n => i32_from_i64 n, _ => 99i32, };
+ #let _ : () <- IO::sys_exit (i32_add x y);
+"#,
+        16,
+    );
+}
+
 #[test]
 fn owned_memory_basic() {
     run(
@@ -94,13 +367,12 @@ fn owned_path_push_pop_keeps_nul() {
  #let spare = std_core::path::pathbuf_new 0i32;
  #let _ = std_core::path::pathbuf_free spare;
  #let path = std_core::path::pathbuf_pop path;
- #let result = #match path {
-   PathBuf::path array len => {
+ #let (array, len) = std_core::path::pathbuf_into_parts path;
+ #let result = {
      #let (array, first) = array_get array 0i32;
      #let (array, nul) = array_get array len;
      #let _ = array_free array;
      i32_add len (i32_add (i32_from_u8 first) (i32_from_u8 nul))
-   },
  };
  #let _ : () <- IO::sys_exit result;
 "#,
@@ -292,7 +564,11 @@ fn traced_decls(decls: &str, body: &str, fail: usize) -> String {
     traced_program(compile(decls, body).unwrap(), fail)
 }
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-pub(super) fn traced_program(p: LoweredProgram, fail: usize) -> String {
+pub(super) fn traced_program(p: SourceModule, fail: usize) -> String {
+    traced_program_with_live(p, fail, 0)
+}
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn traced_program_with_live(p: SourceModule, fail: usize, expected_live: usize) -> String {
     use std::{
         fs,
         process::Command,
@@ -308,13 +584,7 @@ pub(super) fn traced_program(p: LoweredProgram, fail: usize) -> String {
     ));
     fs::create_dir(&dir).unwrap();
     let exe = dir.join("fixture");
-    fs::write(
-        &exe,
-        crate::codegen::build_linux_x86_64_program_executable(&p)
-            .to_bytes()
-            .unwrap(),
-    )
-    .unwrap();
+    fs::write(&exe, super::codegen_cli::source_bytes(&p)).unwrap();
     crate::cli::set_output_executable(&exe).unwrap();
     let out = Command::new("python3")
         .arg(
@@ -323,6 +593,7 @@ pub(super) fn traced_program(p: LoweredProgram, fail: usize) -> String {
         )
         .arg(&exe)
         .arg(fail.to_string())
+        .arg(expected_live.to_string())
         .output()
         .unwrap();
     fs::remove_dir_all(dir).unwrap();
@@ -394,7 +665,8 @@ fn owned_memory_identity_classification_and_effects() {
         "",
         "#let a = arrayvl_new i32 1i32; #let b = a; array_free a; array_free b;",
     )
-    .unwrap_err()
+    .err()
+    .unwrap()
     .to_string();
     assert!(
         e.contains("defined at") && e.contains("first moved at") && e.contains("reused at"),
@@ -723,29 +995,8 @@ fn owned_rc_recursive_release_frees_each_allocation_once() {
 
 #[test]
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-fn owned_rc_overflow_traps_and_allocation_failure_terminates() {
-    use crate::ir::{I32Expr, Operation};
+fn owned_rc_allocation_failure_terminates() {
     let body = "#let r = rc_new i32 1i32; #let (r, s) = rc_share i32 r; rc_release i32 r; rc_release i32 s;";
-    let mut program = compile("", body).unwrap();
-    let (index, slot) = program
-        .operations
-        .iter()
-        .enumerate()
-        .find_map(|(i, op)| match op {
-            Operation::RcRetainChecked { heap_slot } => Some((i, *heap_slot)),
-            _ => None,
-        })
-        .unwrap();
-    program.operations.insert(
-        index,
-        Operation::HeapStoreI32 {
-            heap_slot: slot,
-            byte_offset: 0,
-            value: I32Expr::Literal(i32::MAX),
-        },
-    );
-    let out = traced_program(program, 0);
-    assert!(out.contains("\"signal\": 4"), "{out}");
     let out = traced(body, 1);
     assert!(out.contains("\"exit\": 101"), "{out}");
 }
@@ -835,7 +1086,7 @@ fn owned_rc_checks_unused_signatures() {
 
 #[test]
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-fn owned_json_success_and_failure_return_source_and_free_partial_values() {
+fn owned_json_success_and_failure_return_source() {
     for (source, success) in [
         ("null", true),
         ("[1,[2],{\"k\":\"a\\nb\"}]", true),
@@ -855,17 +1106,48 @@ fn owned_json_success_and_failure_return_source_and_free_partial_values() {
             #let (source, len) = std_core::string::string_len source;
             std_core::string::string_free source;
             #let success = #match result {{
-                Result::ok _ _ value => {{ rc_release Json value; 1i32 }},
+                Result::ok _ _ value => {{ 1i32 }},
                 Result::err _ _ _ => 0i32,
             }};
             #let _ : () <- IO::sys_exit success;
         "#
         );
-        let out = traced(&body, 0);
-        assert!(
-            out.contains(&format!("\"exit\": {}", i32::from(success))),
-            "{source}: {out}"
+        run("", &body, i32::from(success));
+    }
+}
+
+#[test]
+fn owned_json_header_leak_box_result_and_error() {
+    for (source, expected) in [("42", 42), ("[1,2]", 2), ("[1,]", 99)] {
+        let literal = format!("{source:?}");
+        let body = format!(
+            r#"
+            #let source = std_core::string::string_from_static {literal};
+            #let (source, result) = std_json::json_parse_header source;
+            std_core::string::string_free source;
+            #let code = #match result {{
+                Result::ok _ _ value => #match leak_box_read Json value {{
+                    Json::number_i64 number => std_core::primitive::i32::i32_from_i64 number,
+                    Json::array items => #match leak_box_read JsonArray items {{
+                        JsonArray::array_cons _ tail => #match leak_box_read JsonArray tail {{
+                            JsonArray::array_cons _ _ => 2i32,
+                            JsonArray::array_empty => 0i32,
+                        }},
+                        JsonArray::array_empty => 0i32,
+                    }},
+                    Json::null => 0i32,
+                    Json::json_true => 0i32,
+                    Json::json_false => 0i32,
+                    Json::number_i32 _ => 0i32,
+                    Json::string _ => 0i32,
+                    Json::object _ => 0i32,
+                }},
+                Result::err _ _ _ => 99i32,
+            }};
+            #let _ : () <- IO::sys_exit code;
+        "#
         );
+        run("", &body, expected);
     }
 }
 
@@ -883,33 +1165,34 @@ fn owned_library_public_imports_compile_to_elf() {
 #[test]
 fn owned_json_preserves_array_order_and_decoded_string_bytes() {
     let decls = r#"
-        #fn text_code : (text : Rc JsonString) -> (acc : i32) -> i32 {
-            #let (text, fields) = json_string_read text;
-            rc_release JsonString text;
+        #fn text_code : (text : LeakBox JsonString) -> (acc : i32) -> i32 {
+            #let fields = leak_box_read JsonString text;
+            
             #match fields {
                 JsonString::string_empty => acc,
                 JsonString::string_cons byte tail => text_code tail (i32_add (i32_mul acc 2i32) (i32_from_u8 byte)),
             }
         }
-        #fn array_code : (items : Rc JsonArray) -> (acc : i32) -> i32 {
-            #let (items, fields) = json_array_read items;
-            rc_release JsonArray items;
+        #fn array_code : (items : LeakBox JsonArray) -> (acc : i32) -> i32 {
+            #let fields = leak_box_read JsonArray items;
+            
             #match fields {
                 JsonArray::array_empty => acc,
                 JsonArray::array_cons head tail => array_code tail (i32_add (i32_mul acc 10i32) (value_code head)),
             }
         }
-        #fn value_code : (value : Rc Json) -> i32 {
-            #let (value, fields) = json_read value;
-            rc_release Json value;
+        #fn value_code : (value : LeakBox Json) -> i32 {
+            #let fields = leak_box_read Json value;
+            
             #match fields {
                 Json::null => 0i32,
                 Json::json_true => 1i32,
                 Json::json_false => 2i32,
                 Json::number_i32 n => n,
+                Json::number_i64 n => std_core::primitive::i32::i32_from_i64 n,
                 Json::string text => text_code text 0i32,
                 Json::array items => array_code items 0i32,
-                Json::object entries => { rc_release JsonObject entries; 3i32 },
+                Json::object entries => { 3i32 },
             }
         }
     "#;
@@ -962,4 +1245,268 @@ fn owned_path_rejects_negative_capacity_before_nul_reservation() {
     );
     assert!(out.contains("\"signal\": 4"), "{out}");
     assert!(out.contains("\"allocations\": 0"), "{out}");
+}
+
+#[test]
+fn owned_memory_builtin_alias_and_function_shadowing_preserve_contracts() {
+    for decls in [
+        "#bind_builtin \"array_get\" #as get_owned; #fn array_get : (n : i32) -> i32 { n }",
+        "#fn array_get : (n : i32) -> i32 { n } #bind_builtin \"array_get\" #as get_owned;",
+    ] {
+        let decls = format!(
+            "{decls} #fn array_validate_prefix : (n : i32) -> i32 {{ n }} #fn file_descriptor_code : (n : i32) -> i32 {{ n }}"
+        );
+        run(
+            &decls,
+            r#"
+            #let a = arrayvl_new i32 1i32;
+            #let a = array_set a 0i32 12i32;
+            #let (a, first) = get_owned a 0i32;
+            #let (a, second) = std_core::primitive::array::array_get a 0i32;
+            array_free a;
+            #let array_free = array_get 5i32;
+            #let _ : () <- IO::sys_exit (i32_add array_free (i32_add first second));
+        "#,
+            29,
+        );
+        for body in [
+            "#let a = arrayvl_new i32 1i32; #let (a, x) = get_owned a 0u8; array_free a;",
+            "#let a = arrayvl_new i32 1i32; #let (a, x) = get_owned a 0i32;",
+            "#let a = arrayvl_new i32 1i32; #let (b, x) = get_owned a 0i32; array_free a; array_free b;",
+        ] {
+            assert!(compile(&decls, body).is_err(), "{body}");
+        }
+    }
+}
+
+#[test]
+fn owned_recursive_json_in_statement_branches_emits_internal_functions() {
+    for (flag, expected) in [(true, 42), (false, 43)] {
+        let branch = |number: i32| {
+            format!(
+                r#"
+                #let source = std_core::string::string_from_static "[{number}]";
+                #let (source,result) = std_json::json_parse_header source;
+                std_core::string::string_free source;
+                #let code = #match result {{
+                    Result::ok _ _ value => #match leak_box_read Json value {{
+                        Json::array items => #match leak_box_read JsonArray items {{
+                            JsonArray::array_cons item tail => #match leak_box_read Json item {{
+                                Json::number_i64 value => std_core::primitive::i32::i32_from_i64 value,
+                                _ => 90i32,
+                            }},
+                            _ => 91i32,
+                        }},
+                        _ => 92i32,
+                    }},
+                    _ => 93i32,
+                }};
+                #let _ <- IO::sys_exit code;
+                "#
+            )
+        };
+        let body = format!(
+            "#let flag = {flag}; #if flag {{ {} }} #else {{ {} }};",
+            branch(42),
+            branch(43)
+        );
+        run("", &body, expected);
+    }
+}
+
+#[test]
+fn legacy_json_repeat_parse_minimal() {
+    run(
+        "",
+        r#"
+ #let source = std_core::string::string_from_static "7";
+ #let (source, result) = json_parse source;
+ std_core::string::string_free source;
+ #let source = std_core::string::string_from_static "9";
+ std_core::string::string_free source;
+ #let _ : () <- IO::sys_exit 0i32;
+"#,
+        0,
+    );
+}
+
+#[test]
+fn legacy_json_repeat_parse_returns_independent_sources_and_results() {
+    for (first, second, expected) in [
+        ("7", "9", 16),
+        ("[1,", "9", 109),
+        ("7", "[1,", 107),
+        ("[1,", "[1,", 200),
+        ("[1,[2],{\"k\":\"a\\nb\"}]", "9", 59),
+    ] {
+        for free_first_before in [false, true] {
+            let free_before = if free_first_before {
+                "std_core::string::string_free source_a;"
+            } else {
+                ""
+            };
+            let free_after = if free_first_before {
+                ""
+            } else {
+                "std_core::string::string_free source_a;"
+            };
+            let body = format!(
+                r#"
+ #let source_a = std_core::string::string_from_static {first:?};
+ #let (source_a, result_a) = json_parse source_a;
+ {free_before}
+ #let source_b = std_core::string::string_from_static {second:?};
+ #let (source_b, result_b) = json_parse source_b;
+ {free_after}
+ std_core::string::string_free source_b;
+ #let a = #match result_a {{
+   Result::ok _ _ value => #match leak_box_read Json value {{ Json::number_i32 n => n, _ => 50i32, }},
+   Result::err _ _ _ => 100i32,
+ }};
+ #let b = #match result_b {{
+   Result::ok _ _ value => #match leak_box_read Json value {{ Json::number_i32 n => n, _ => 50i32, }},
+   Result::err _ _ _ => 100i32,
+ }};
+ #let _ : () <- IO::sys_exit (i32_add a b);
+"#
+            );
+            run("", &body, expected);
+        }
+    }
+}
+
+#[test]
+fn legacy_json_results_survive_vec_growth_copy_and_free() {
+    run(
+        "",
+        r#"
+ #let source_a = std_core::string::string_from_static "7";
+ #let (source_a, result_a) = json_parse source_a;
+ std_core::string::string_free source_a;
+ #let a = #match result_a { Result::ok _ _ value => value, Result::err _ _ _ => leak_box_new Json Json::null, };
+ #let source_b = std_core::string::string_from_static "9";
+ #let (source_b, result_b) = json_parse source_b;
+ std_core::string::string_free source_b;
+ #let b = #match result_b { Result::ok _ _ value => value, Result::err _ _ _ => leak_box_new Json Json::null, };
+ #let v = std_core::primitive::vec::vec_new (LeakBox Json) 0i32;
+ #let v = std_core::primitive::vec::vec_push (LeakBox Json) v a;
+ #let v = std_core::primitive::vec::vec_push (LeakBox Json) v b;
+ #let dest = arrayvl_new (LeakBox Json) 2i32;
+ #let (v, dest) = std_core::primitive::vec::vec_copy_into (LeakBox Json) v dest;
+ #let _ = std_core::primitive::vec::vec_free (LeakBox Json) v;
+ #let (dest, cloned) = array_clone dest;
+ #let _ = array_free dest;
+ #let (cloned, a) = array_get cloned 0i32;
+ #let (cloned, b) = array_get cloned 1i32;
+ #let _ = array_free cloned;
+ #let x = #match leak_box_read Json a { Json::number_i32 n => n, _ => 99i32, };
+ #let y = #match leak_box_read Json b { Json::number_i32 n => n, _ => 99i32, };
+ #let _ : () <- IO::sys_exit (i32_add x y);
+"#,
+        16,
+    );
+}
+
+#[test]
+fn statement_branches_preserve_pure_call_scalar_slots() {
+    let decls = r#"
+#fn flags : (value : i32) -> (i32, i64, f32, u8, bool) {
+    #loop (flag : bool = i32_eq value 7i32) {
+        #break (value, 9i64, 3.0f32, 2u8, flag);
+    }
+}
+"#;
+    for body in [
+        "#if true { #let _ = flags 7i32; }; #let _ <- IO::sys_exit 42i32;",
+        "#if false { } #else { #let _ = flags 7i32; }; #let _ <- IO::sys_exit 42i32;",
+        "#if true { #let _ = flags 7i32; } #else { #let _ = flags 8i32; }; #let _ <- IO::sys_exit 42i32;",
+    ] {
+        run(decls, body, 42);
+    }
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn owned_rc_corrupt_refcounts_trap_before_share() {
+    let program = compile("", "#let r = rc_new i32 1i32; #let (r,s) = rc_share i32 r; rc_release i32 r; rc_release i32 s;").unwrap();
+    let dir = std::env::temp_dir().join(format!("neco-rc-corrupt-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let binary = dir.join("fixture");
+    std::fs::write(&binary, super::codegen_cli::source_bytes(&program)).unwrap();
+    crate::cli::set_output_executable(&binary).unwrap();
+    for count in [i32::MAX, 0, -1] {
+        let result = super::common_ir_artifacts::command_output(
+            std::process::Command::new("python3")
+                .arg(
+                    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                        .join("../../tests/testcases/owned-memory/trace-rc-corruption.py"),
+                )
+                .arg(&binary)
+                .arg(count.to_string()),
+        );
+        assert!(result.status.success(), "{count}: {result:?}");
+        assert!(String::from_utf8_lossy(&result.stdout).contains("\"signal\": 4"));
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn owned_slots_moves_scalar_and_empty_state() {
+    run(
+        "",
+        r#"
+        #let slots = owned_slots_new i32 3i32;
+        #let (slots, full) = owned_slots_occupied slots 1i32;
+        #let slots = owned_slots_put_empty slots 1i32 37i32;
+        #let (slots, n) = owned_slots_take_full slots 1i32;
+        #let (slots, empty) = owned_slots_occupied slots 1i32;
+        owned_slots_free_empty slots;
+        #let _ : () <- IO::sys_exit (#if bool_or full empty { 99i32 } #else { n });
+    "#,
+        37,
+    );
+}
+
+#[test]
+fn owned_slots_rejects_invalid_source_and_erased_evidence() {
+    for (declarations, body) in [
+        (
+            "#fn unused : (s : OwnedSlots Type[0]) -> () { owned_slots_free_empty s }",
+            "()",
+        ),
+        (
+            "",
+            "#let a = owned_slots_new i32 1i32; #let b = a; owned_slots_free_empty a; owned_slots_free_empty b;",
+        ),
+        (
+            "",
+            "#let a = owned_slots_new i32 1i32; #let a = owned_slots_put_empty a 0i32 7u8; owned_slots_free_empty a;",
+        ),
+        ("", "#let a = owned_slots_new i32 1i32; ()"),
+        (
+            "",
+            "#let a = owned_slots_new Type[0] 1i32; owned_slots_free_empty a;",
+        ),
+        (
+            "#struct Info : Type[0] { kind : Type[0], number : i32, }",
+            "#let a = owned_slots_new Info 1i32; owned_slots_free_empty a;",
+        ),
+        (
+            "#struct Infinite : Type[0] { next : Infinite, }",
+            "#let a = owned_slots_new Infinite 1i32; owned_slots_free_empty a;",
+        ),
+        (
+            "",
+            "#let a = owned_slots_new i32 (IO::argc ()); owned_slots_free_empty a;",
+        ),
+        (
+            "",
+            "#let a = owned_slots_new (DeviceView i32) 1i32; owned_slots_free_empty a;",
+        ),
+    ] {
+        assert!(
+            compile(declarations, body).is_err(),
+            "accepted: {declarations} {body}"
+        );
+    }
 }

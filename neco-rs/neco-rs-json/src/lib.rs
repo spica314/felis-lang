@@ -42,10 +42,19 @@ impl std::error::Error for Error {}
 pub type Result<T> = std::result::Result<T, Error>;
 
 pub fn parse(source: &str) -> Result<(Vec<Token>, JsonValue)> {
-    let mut lexer = lexer::Lexer::new(source);
-    let tokens = lexer.lex()?;
-    let mut parser = Parser::new(tokens.clone());
+    let tokens = lexer::Lexer::new(source, true).lex()?;
+    let value = parse_tokens(tokens.clone())?;
+    Ok((tokens, value))
+}
+
+/// Parse JSON while retaining only the value and any error location.
+pub fn parse_value(source: &str) -> Result<JsonValue> {
+    parse_tokens(lexer::Lexer::new(source, false).lex()?)
+}
+
+fn parse_tokens(tokens: Vec<Token>) -> Result<JsonValue> {
+    let mut parser = Parser::new(tokens);
     let value = parser.parse_value()?;
     parser.expect_end()?;
-    Ok((tokens, value))
+    Ok(value)
 }

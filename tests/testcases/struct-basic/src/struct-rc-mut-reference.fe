@@ -1,7 +1,10 @@
 #use std_core::io::IO;
 #use std_core::primitive::i32::i32_add;
 
-#struct Point : Type[0] { x : i32, y : i32, }
+#struct Point : Type[0] {
+    x : i32,
+    y : i32,
+}
 
 #fn set_point : (point : Point) -> Point {
     Point {
@@ -13,7 +16,10 @@
 #entrypoint main;
 
 #fn main : () #with IO {
-    #let point = Point { x = 1i32, y = 2i32 };
+    #let point = Point {
+        x = 1i32,
+        y = 2i32
+    };
     #let updated = set_point point;
     #let code = i32_add updated.x updated.y;
     #let _ : () <- IO::sys_exit code;

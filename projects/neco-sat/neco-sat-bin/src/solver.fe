@@ -1,6 +1,8 @@
 #use std_core::primitive::array::Array;
 #use std_core::primitive::array::ArrayVL;
 #use std_core::primitive::array::array_get;
+#use std_core::primitive::array::array_new;
+#use std_core::primitive::array::array_free;
 #use std_core::primitive::array::array_set;
 #use std_core::primitive::bool::bool_and;
 #use std_core::primitive::bool::bool_or;
@@ -14,23 +16,32 @@
 #use std_core::primitive::i32::i32_mod;
 #use std_core::primitive::i32::i32_mul;
 #use std_core::primitive::i32::i32_sub;
+#use std_core::primitive::i32::i32_xor;
+#use std_core::primitive::i32::i32_shl;
+#use std_core::primitive::i32::i32_shr;
 #use std_core::primitive::u8::u8_eq;
 #use std_core::primitive::u8::u8_gte;
 #use std_core::primitive::u8::u8_lte;
 
 #fn skip_line : (bytes : ArrayVL u8) -> (len : i32) -> (index : i32) -> (ArrayVL u8, i32) {
     #loop (bytes : ArrayVL u8 = bytes) (index : i32 = index) {
-        #if i32_gte index len { #break (bytes, index); };
+        #if i32_gte index len {
+            #break (bytes, index);
+        };
         #let (bytes, byte) = array_get bytes index;
         #let next = i32_add index 1i32;
-        #if u8_eq byte '\n' { #break (bytes, next); };
+        #if u8_eq byte '\n' {
+            #break (bytes, next);
+        };
         #continue bytes next;
     }
 }
 
 #fn skip_spaces : (bytes : ArrayVL u8) -> (len : i32) -> (index : i32) -> (ArrayVL u8, i32) {
     #loop (bytes : ArrayVL u8 = bytes) (index : i32 = index) {
-        #if i32_gte index len { #break (bytes, index); };
+        #if i32_gte index len {
+            #break (bytes, index);
+        };
         #let (bytes, byte) = array_get bytes index;
         #if bool_or (bool_or (u8_eq byte ' ') (u8_eq byte '\t')) (u8_eq byte '\r') {
             #continue bytes (i32_add index 1i32);
@@ -40,11 +51,18 @@
     }
 }
 
-#fn parse_header : (bytes : ArrayVL u8) -> (len : i32) -> (index : i32) -> (ArrayVL u8, i32, i32) {
+#pub #fn parse_header : (bytes : ArrayVL u8) ->
+    (len : i32) ->
+    (index : i32) ->
+    (ArrayVL u8, i32, i32) {
     #loop (bytes : ArrayVL u8 = bytes) (index : i32 = index) (ok : i32 = 0i32) {
-        #if i32_gte index len { #break (bytes, index, ok); };
+        #if i32_gte index len {
+            #break (bytes, index, ok);
+        };
         #let (bytes, index) = skip_spaces bytes len index;
-        #if i32_gte index len { #break (bytes, index, ok); };
+        #if i32_gte index len {
+            #break (bytes, index, ok);
+        };
         #let (bytes, byte) = array_get bytes index;
         #if u8_eq byte 'c' {
             #let (bytes, index) = skip_line bytes len index;
@@ -66,7 +84,29 @@
     value : i32,
 }
 
-#fn parse_clause_literals : (bytes : ArrayVL u8) -> (len : i32) -> (index : i32) -> (lit_vars : Array i32 2048i32) -> (lit_negated : Array i32 2048i32) -> (clause_starts : Array i32 256i32) -> (clause_ends : Array i32 256i32) -> (var_count : i32) -> (clause_count : i32) -> (literal_count : i32) -> (ok : i32) -> (ArrayVL u8, Array i32 2048i32, Array i32 2048i32, Array i32 256i32, Array i32 256i32, i32, i32, i32, i32, i32) {
+#pub #fn parse_clause_literals : (bytes : ArrayVL u8) ->
+    (len : i32) ->
+    (index : i32) ->
+    (lit_vars : Array i32 2048i32) ->
+    (lit_negated : Array i32 2048i32) ->
+    (clause_starts : Array i32 256i32) ->
+    (clause_ends : Array i32 256i32) ->
+    (var_count : i32) ->
+    (clause_count : i32) ->
+    (literal_count : i32) ->
+    (ok : i32) ->
+    (
+        ArrayVL u8,
+        Array i32 2048i32,
+        Array i32 2048i32,
+        Array i32 256i32,
+        Array i32 256i32,
+        i32,
+        i32,
+        i32,
+        i32,
+        i32
+    ) {
     #let clause_starts = array_set clause_starts 0i32 0i32;
     #loop
         (bytes : ArrayVL u8 = bytes)
@@ -78,72 +118,213 @@
         (var_count : i32 = var_count)
         (clause_count : i32 = clause_count)
         (literal_count : i32 = literal_count)
-        (ok : i32 = ok) {
-        #if i32_eq ok 0i32 { #break (bytes, lit_vars, lit_negated, clause_starts, clause_ends, index, var_count, clause_count, literal_count, ok); };
-        #if i32_gte index len { #break (bytes, lit_vars, lit_negated, clause_starts, clause_ends, index, var_count, clause_count, literal_count, ok); };
+        (ok : i32 = ok)
+    {
+        #if i32_eq ok 0i32 {
+            #break
+                (
+                    bytes,
+                    lit_vars,
+                    lit_negated,
+                    clause_starts,
+                    clause_ends,
+                    index,
+                    var_count,
+                    clause_count,
+                    literal_count,
+                    ok
+                );
+        };
+        #if i32_gte index len {
+            #break
+                (
+                    bytes,
+                    lit_vars,
+                    lit_negated,
+                    clause_starts,
+                    clause_ends,
+                    index,
+                    var_count,
+                    clause_count,
+                    literal_count,
+                    ok
+                );
+        };
         #let (bytes, index) = skip_spaces bytes len index;
-        #if i32_gte index len { #break (bytes, lit_vars, lit_negated, clause_starts, clause_ends, index, var_count, clause_count, literal_count, ok); };
+        #if i32_gte index len {
+            #break
+                (
+                    bytes,
+                    lit_vars,
+                    lit_negated,
+                    clause_starts,
+                    clause_ends,
+                    index,
+                    var_count,
+                    clause_count,
+                    literal_count,
+                    ok
+                );
+        };
         #let (bytes, byte) = array_get bytes index;
         #if u8_eq byte 'c' {
             #let (bytes, index) = skip_line bytes len index;
-            #continue bytes lit_vars lit_negated clause_starts clause_ends index var_count clause_count literal_count ok;
+            #continue
+                bytes
+                lit_vars
+                lit_negated
+                clause_starts
+                clause_ends
+                index
+                var_count
+                clause_count
+                literal_count
+                ok;
         } #else #if u8_eq byte '\n' {
-            #continue bytes lit_vars lit_negated clause_starts clause_ends (i32_add index 1i32) var_count clause_count literal_count ok;
+            #continue
+                bytes
+                lit_vars
+                lit_negated
+                clause_starts
+                clause_ends
+                (i32_add index 1i32)
+                var_count
+                clause_count
+                literal_count
+                ok;
         } #else {
             #let (index, sign_done) = #if i32_eq (i32_from_u8 byte) 45i32 {
-                // Preserve the known DIMACS sign-handling limitation; solving it is separate from the ownership migration.
-                (i32_add index 1i32, 0i32)
-            } #else {
-                (index, 0i32)
-            };
+                // A negative literal is true exactly when its variable is false.
+                (i32_add index 1i32, 1i32)
+            } #else { (index, 0i32) };
             #let (bytes, index, seen_digit, value) = #loop
                 (bytes : ArrayVL u8 = bytes)
                 (index : i32 = index)
                 (seen_digit : i32 = 0i32)
-                (value : i32 = 0i32) {
-                #if i32_gte index len { #break (bytes, index, seen_digit, value); };
+                (value : i32 = 0i32)
+            {
+                #if i32_gte index len {
+                    #break (bytes, index, seen_digit, value);
+                };
                 #let (bytes, digit) = array_get bytes index;
                 #if bool_and (u8_gte digit '0') (u8_lte digit '9') {
-                    #let next_value = i32_add (i32_mul value 10i32) (i32_sub (i32_from_u8 digit) 48i32);
+                    #let next_value = i32_add
+                        (i32_mul value 10i32)
+                        (i32_sub (i32_from_u8 digit) 48i32);
                     #continue bytes (i32_add index 1i32) 1i32 next_value;
                 } #else {
                     #break (bytes, index, seen_digit, value);
                 };
             };
             #if i32_eq seen_digit 0i32 {
-                #continue bytes lit_vars lit_negated clause_starts clause_ends (i32_add index 1i32) var_count clause_count literal_count ok;
+                #continue
+                    bytes
+                    lit_vars
+                    lit_negated
+                    clause_starts
+                    clause_ends
+                    (i32_add index 1i32)
+                    var_count
+                    clause_count
+                    literal_count
+                    ok;
             } #else #if i32_eq value 0i32 {
                 #if i32_gte clause_count 256i32 {
-                    #break (bytes, lit_vars, lit_negated, clause_starts, clause_ends, index, var_count, clause_count, literal_count, 0i32);
+                    #break
+                        (
+                            bytes,
+                            lit_vars,
+                            lit_negated,
+                            clause_starts,
+                            clause_ends,
+                            index,
+                            var_count,
+                            clause_count,
+                            literal_count,
+                            0i32
+                        );
                 };
                 #let clause_ends = array_set clause_ends clause_count literal_count;
                 #let next_clause_count = i32_add clause_count 1i32;
                 #let clause_starts = #if i32_lt next_clause_count 256i32 {
                     array_set clause_starts next_clause_count literal_count
                 } #else { clause_starts };
-                #continue bytes lit_vars lit_negated clause_starts clause_ends index var_count next_clause_count literal_count ok;
+                #continue
+                    bytes
+                    lit_vars
+                    lit_negated
+                    clause_starts
+                    clause_ends
+                    index
+                    var_count
+                    next_clause_count
+                    literal_count
+                    ok;
             } #else {
                 #if i32_gt value 12i32 {
-                    #break (bytes, lit_vars, lit_negated, clause_starts, clause_ends, index, var_count, clause_count, literal_count, 0i32);
+                    #break
+                        (
+                            bytes,
+                            lit_vars,
+                            lit_negated,
+                            clause_starts,
+                            clause_ends,
+                            index,
+                            var_count,
+                            clause_count,
+                            literal_count,
+                            0i32
+                        );
                 };
                 #if i32_gte literal_count 2048i32 {
-                    #break (bytes, lit_vars, lit_negated, clause_starts, clause_ends, index, var_count, clause_count, literal_count, 0i32);
+                    #break
+                        (
+                            bytes,
+                            lit_vars,
+                            lit_negated,
+                            clause_starts,
+                            clause_ends,
+                            index,
+                            var_count,
+                            clause_count,
+                            literal_count,
+                            0i32
+                        );
                 };
                 #let var_count = #if i32_gt value var_count { value } #else { var_count };
                 #let lit_vars = array_set lit_vars literal_count (i32_sub value 1i32);
                 #let lit_negated = array_set lit_negated literal_count sign_done;
-                #continue bytes lit_vars lit_negated clause_starts clause_ends index var_count clause_count (i32_add literal_count 1i32) ok;
+                #continue
+                    bytes
+                    lit_vars
+                    lit_negated
+                    clause_starts
+                    clause_ends
+                    index
+                    var_count
+                    clause_count
+                    (i32_add literal_count 1i32)
+                    ok;
             };
         };
     }
 }
 
-#fn literal_satisfied_flag : (assignments : Array i32 12i32) -> (lit_var : i32) -> (lit_negated : i32) -> (Array i32 12i32, i32) {
+#fn literal_satisfied_flag : (assignments : Array i32 12i32) ->
+    (lit_var : i32) ->
+    (lit_negated : i32) ->
+    (Array i32 12i32, i32) {
     #let (assignments, assigned) = array_get assignments lit_var;
     (assignments, i32_mod (i32_add assigned lit_negated) 2i32)
 }
 
-#fn clause_satisfied_flag : (assignments : Array i32 12i32) -> (lit_vars : Array i32 2048i32) -> (lit_negated : Array i32 2048i32) -> (clause_starts : Array i32 256i32) -> (clause_ends : Array i32 256i32) -> (clause_index : i32) -> (Array i32 12i32, Array i32 2048i32, Array i32 2048i32, Array i32 256i32, Array i32 256i32, i32) {
+#fn clause_satisfied_flag : (assignments : Array i32 12i32) ->
+    (lit_vars : Array i32 2048i32) ->
+    (lit_negated : Array i32 2048i32) ->
+    (clause_starts : Array i32 256i32) ->
+    (clause_ends : Array i32 256i32) ->
+    (clause_index : i32) ->
+    (Array i32 12i32, Array i32 2048i32, Array i32 2048i32, Array i32 256i32, Array i32 256i32, i32) {
     #let (clause_starts, literal_start) = array_get clause_starts clause_index;
     #let (clause_ends, literal_end) = array_get clause_ends clause_index;
     #loop
@@ -153,36 +334,79 @@
         (clause_starts : Array i32 256i32 = clause_starts)
         (clause_ends : Array i32 256i32 = clause_ends)
         (literal_index : i32 = literal_start)
-        (satisfied : i32 = 0i32) {
-        #if i32_gte literal_index literal_end { #break (assignments, lit_vars, lit_negated, clause_starts, clause_ends, satisfied); };
+        (satisfied : i32 = 0i32)
+    {
+        #if i32_gte literal_index literal_end {
+            #break (assignments, lit_vars, lit_negated, clause_starts, clause_ends, satisfied);
+        };
         #let (lit_vars, lit_var) = array_get lit_vars literal_index;
         #let (lit_negated, negated) = array_get lit_negated literal_index;
         #let (assignments, lit_satisfied) = literal_satisfied_flag assignments lit_var negated;
         #if i32_eq lit_satisfied 1i32 {
             #break (assignments, lit_vars, lit_negated, clause_starts, clause_ends, 1i32);
         };
-        #continue assignments lit_vars lit_negated clause_starts clause_ends (i32_add literal_index 1i32) 0i32;
+        #continue
+            assignments
+            lit_vars
+            lit_negated
+            clause_starts
+            clause_ends
+            (i32_add literal_index 1i32)
+            0i32;
     }
 }
 
-#fn formula_satisfied_flag : (assignments : Array i32 12i32) -> (lit_vars : Array i32 2048i32) -> (lit_negated : Array i32 2048i32) -> (clause_starts : Array i32 256i32) -> (clause_ends : Array i32 256i32) -> (clause_count : i32) -> (Array i32 12i32, Array i32 2048i32, Array i32 2048i32, Array i32 256i32, Array i32 256i32, i32) {
+#fn formula_satisfied_flag : (assignments : Array i32 12i32) ->
+    (lit_vars : Array i32 2048i32) ->
+    (lit_negated : Array i32 2048i32) ->
+    (clause_starts : Array i32 256i32) ->
+    (clause_ends : Array i32 256i32) ->
+    (clause_count : i32) ->
+    (Array i32 12i32, Array i32 2048i32, Array i32 2048i32, Array i32 256i32, Array i32 256i32, i32) {
     #loop
         (assignments : Array i32 12i32 = assignments)
         (lit_vars : Array i32 2048i32 = lit_vars)
         (lit_negated : Array i32 2048i32 = lit_negated)
         (clause_starts : Array i32 256i32 = clause_starts)
         (clause_ends : Array i32 256i32 = clause_ends)
-        (clause_index : i32 = 0i32) {
-        #if i32_gte clause_index clause_count { #break (assignments, lit_vars, lit_negated, clause_starts, clause_ends, 1i32); };
-        #let (assignments, lit_vars, lit_negated, clause_starts, clause_ends, satisfied) = clause_satisfied_flag assignments lit_vars lit_negated clause_starts clause_ends clause_index;
-        #if i32_eq satisfied 0i32 { #break (assignments, lit_vars, lit_negated, clause_starts, clause_ends, 0i32); };
-        #continue assignments lit_vars lit_negated clause_starts clause_ends (i32_add clause_index 1i32);
+        (clause_index : i32 = 0i32)
+    {
+        #if i32_gte clause_index clause_count {
+            #break (assignments, lit_vars, lit_negated, clause_starts, clause_ends, 1i32);
+        };
+        #let (assignments, lit_vars, lit_negated, clause_starts, clause_ends, satisfied) =
+            clause_satisfied_flag
+                assignments
+                lit_vars
+                lit_negated
+                clause_starts
+                clause_ends
+                clause_index;
+        #if i32_eq satisfied 0i32 {
+            #break (assignments, lit_vars, lit_negated, clause_starts, clause_ends, 0i32);
+        };
+        #continue
+            assignments
+            lit_vars
+            lit_negated
+            clause_starts
+            clause_ends
+            (i32_add clause_index 1i32);
     }
 }
 
-#fn assign_from_mask : (assignments : Array i32 12i32) -> (var_count : i32) -> (mask : i32) -> Array i32 12i32 {
-    #loop (assignments : Array i32 12i32 = assignments) (index : i32 = 0i32) (remaining : i32 = mask) {
-        #if i32_gte index var_count { #break assignments; };
+#fn assign_from_mask : (assignments : Array i32 12i32) ->
+    (var_count : i32) ->
+    (mask : i32) ->
+    Array i32 12i32 {
+    #loop
+        (assignments : Array i32 12i32 = assignments)
+        (index : i32 = 0i32)
+        (remaining : i32 = mask)
+    {
+        #if i32_gte index var_count {
+            #break assignments;
+        };
         #let assignments = array_set assignments index (i32_mod remaining 2i32);
         #continue assignments (i32_add index 1i32) (i32_div remaining 2i32);
     }
@@ -190,24 +414,777 @@
 
 #fn pow2 : (value : i32) -> i32 {
     #loop (index : i32 = 0i32) (result : i32 = 1i32) {
-        #if i32_gte index value { #break result; };
+        #if i32_gte index value {
+            #break result;
+        };
         #continue (i32_add index 1i32) (i32_mul result 2i32);
     }
 }
 
-#fn solve : (assignments : Array i32 12i32) -> (lit_vars : Array i32 2048i32) -> (lit_negated : Array i32 2048i32) -> (clause_starts : Array i32 256i32) -> (clause_ends : Array i32 256i32) -> (var_count : i32) -> (clause_count : i32) -> (Array i32 12i32, Array i32 2048i32, Array i32 2048i32, Array i32 256i32, Array i32 256i32, i32) {
-    #let max_mask = pow2 var_count;
+// Operands are nonnegative masks at most 4096 (12 bits plus a carry).
+// a+b-xor(a,b) is twice their intersection, at most 8192: no overflow
+// or sign-extension dependency.
+// Felis currently exposes xor and shifts, but no integer AND/OR primitive.
+#fn mask_intersection : (a : i32) -> (b : i32) -> i32 {
+    i32_shr (i32_sub (i32_add a b) (i32_xor a b)) 1i32
+}
+
+#fn mask_union : (a : i32) -> (b : i32) -> i32 { i32_add (i32_xor a b) (mask_intersection a b) }
+
+#fn compile_clause_masks : (lit_vars : Array i32 2048i32) ->
+    (lit_negated : Array i32 2048i32) ->
+    (clause_starts : Array i32 256i32) ->
+    (clause_ends : Array i32 256i32) ->
+    (positive : Array i32 256i32) ->
+    (negative : Array i32 256i32) ->
+    (clause_count : i32) ->
+    (
+        Array i32 2048i32,
+        Array i32 2048i32,
+        Array i32 256i32,
+        Array i32 256i32,
+        Array i32 256i32,
+        Array i32 256i32,
+        i32,
+        i32,
+        i32
+    ) {
+    #loop
+        (lit_vars : Array i32 2048i32 = lit_vars)
+        (lit_negated : Array i32 2048i32 = lit_negated)
+        (clause_starts : Array i32 256i32 = clause_starts)
+        (clause_ends : Array i32 256i32 = clause_ends)
+        (positive : Array i32 256i32 = positive)
+        (negative : Array i32 256i32 = negative)
+        (clause : i32 = 0i32)
+        (compiled : i32 = 0i32)
+        (required_true : i32 = 0i32)
+        (required_false : i32 = 0i32)
+    {
+        #if i32_gte clause clause_count {
+            #break
+                (
+                    lit_vars,
+                    lit_negated,
+                    clause_starts,
+                    clause_ends,
+                    positive,
+                    negative,
+                    required_true,
+                    required_false,
+                    compiled
+                );
+        };
+        #let (clause_starts, start) = array_get clause_starts clause;
+        #let (clause_ends, end) = array_get clause_ends clause;
+        #let (lit_vars, lit_negated, p, n) = #loop
+            (lit_vars : Array i32 2048i32 = lit_vars)
+            (lit_negated : Array i32 2048i32 = lit_negated)
+            (index : i32 = start)
+            (p : i32 = 0i32)
+            (n : i32 = 0i32)
+        {
+            #if i32_gte index end {
+                #break (lit_vars, lit_negated, p, n);
+            };
+            #let (lit_vars, variable) = array_get lit_vars index;
+            #let (lit_negated, negated) = array_get lit_negated index;
+            #let bit = i32_shl 1i32 variable;
+            #let (p, n) = #if i32_eq negated 0i32 { (mask_union p bit, n) } #else {
+                (p, mask_union n bit)
+            };
+            #continue lit_vars lit_negated (i32_add index 1i32) p n;
+        };
+        // Tautologies impose no constraint. Once signs are disjoint, their
+        // sum is their union, avoiding a second arithmetic intersection.
+        #let (positive, negative, compiled, required_true, required_false) = #if i32_gt
+            (mask_intersection p n)
+            0i32 { (positive, negative, compiled, required_true, required_false) } #else {
+            #let variables = i32_add p n;
+            // Repeated copies of one literal are still a unit constraint.
+            // Enforce units in enumeration rather than scanning them again.
+            #let unit = #if i32_gt variables 0i32 {
+                i32_eq (mask_intersection variables (i32_sub variables 1i32)) 0i32
+            } #else { i32_gt variables 0i32 };
+            #if unit {
+                #let (required_true, required_false) = #if i32_eq n 0i32 {
+                    (mask_union required_true p, required_false)
+                } #else { (required_true, mask_union required_false n) };
+                (positive, negative, compiled, required_true, required_false)
+            } #else {
+                // A clause is false exactly when the assignment restricted
+                // to its variables equals its negative bits. Empty clauses
+                // have (variables,n)=(0,0), so every candidate rejects them.
+                #let positive = array_set positive compiled variables;
+                #let negative = array_set negative compiled n;
+                (positive, negative, i32_add compiled 1i32, required_true, required_false)
+            }
+        };
+        #continue
+            lit_vars
+            lit_negated
+            clause_starts
+            clause_ends
+            positive
+            negative
+            (i32_add clause 1i32)
+            compiled
+            required_true
+            required_false;
+    }
+}
+
+#fn masked_formula_satisfied : (positive : Array i32 256i32) ->
+    (negative : Array i32 256i32) ->
+    (clause_count : i32) ->
+    (mask : i32) ->
+    (Array i32 256i32, Array i32 256i32, i32) {
+    #loop
+        (positive : Array i32 256i32 = positive)
+        (negative : Array i32 256i32 = negative)
+        (clause : i32 = 0i32)
+    {
+        #if i32_gte clause clause_count {
+            #break (positive, negative, 1i32);
+        };
+        #let (positive, p) = array_get positive clause;
+        #let (negative, n) = array_get negative clause;
+        #if i32_eq (mask_intersection mask p) n {
+            #break (positive, negative, 0i32);
+        };
+        #continue positive negative (i32_add clause 1i32);
+    }
+}
+
+#pub #fn solve : (assignments : Array i32 12i32) ->
+    (lit_vars : Array i32 2048i32) ->
+    (lit_negated : Array i32 2048i32) ->
+    (clause_starts : Array i32 256i32) ->
+    (clause_ends : Array i32 256i32) ->
+    (var_count : i32) ->
+    (clause_count : i32) ->
+    (Array i32 12i32, Array i32 2048i32, Array i32 2048i32, Array i32 256i32, Array i32 256i32, i32) {
+    // Keep candidate zero cheap: most trivial/negative-only formulas need no
+    // preprocessing. Only active assignment slots are overwritten, as before.
+    #let assignments = assign_from_mask assignments var_count 0i32;
+    #let (assignments, lit_vars, lit_negated, clause_starts, clause_ends, first) =
+        formula_satisfied_flag
+            assignments
+            lit_vars
+            lit_negated
+            clause_starts
+            clause_ends
+            clause_count;
+    #if i32_eq first 1i32 { (assignments, lit_vars, lit_negated, clause_starts, clause_ends, 1i32) }
+        #else #if i32_eq var_count 0i32 {
+        (assignments, lit_vars, lit_negated, clause_starts, clause_ends, 0i32)
+    } #else {
+        #let max_mask = pow2 var_count;
+        #let active_bits = i32_sub max_mask 1i32;
+        #let positive = array_new i32 256i32;
+        #let negative = array_new i32 256i32;
+        #let
+            (
+                lit_vars,
+                lit_negated,
+                clause_starts,
+                clause_ends,
+                positive,
+                negative,
+                required_true,
+                required_false,
+                compiled
+            ) = compile_clause_masks
+                lit_vars
+                lit_negated
+                clause_starts
+                clause_ends
+                positive
+                negative
+                clause_count;
+        #let fixed_bits = mask_union required_true required_false;
+        #let free_bits = i32_xor active_bits fixed_bits;
+        #let (positive, negative, returned_mask, found) = #if i32_gt
+            (mask_intersection required_true required_false)
+            0i32 {
+            // Conflicting units cannot have a model. Preserve the historical
+            // UNSAT assignment even though no further candidates are visited.
+            (positive, negative, active_bits, 0i32)
+        } #else #if i32_eq fixed_bits 0i32 {
+            // With no unit constraints, retain the simple incrementing loop.
+            #loop
+                (positive : Array i32 256i32 = positive)
+                (negative : Array i32 256i32 = negative)
+                (mask : i32 = 1i32)
+            {
+                #if i32_gte mask max_mask {
+                    #break (positive, negative, active_bits, 0i32);
+                };
+                #let (positive, negative, satisfied) = masked_formula_satisfied
+                    positive
+                    negative
+                    compiled
+                    mask;
+                #if i32_eq satisfied 1i32 {
+                    #break (positive, negative, mask, 1i32);
+                };
+                #continue positive negative (i32_add mask 1i32);
+            }
+        } #else {
+            #loop
+                (positive : Array i32 256i32 = positive)
+                (negative : Array i32 256i32 = negative)
+                (subset : i32 = 0i32)
+            {
+                #let mask = i32_add subset required_true;
+                // Candidate zero was already rejected before preprocessing.
+                #if i32_gt mask 0i32 {
+                    #let (positive, negative, satisfied) = masked_formula_satisfied
+                        positive
+                        negative
+                        compiled
+                        mask;
+                    #if i32_eq satisfied 1i32 {
+                        #break (positive, negative, mask, 1i32);
+                    };
+                    // Fill fixed bit positions before incrementing, so carry
+                    // skips them. Intersection extracts the next free subset
+                    // in ascending order; zero means the last one wrapped.
+                    #let next = mask_intersection
+                        (i32_add (i32_add subset fixed_bits) 1i32)
+                        free_bits;
+                    #if i32_eq next 0i32 {
+                        #break (positive, negative, active_bits, 0i32);
+                    };
+                    #continue positive negative next;
+                } #else {
+                    #let next = mask_intersection (i32_add fixed_bits 1i32) free_bits;
+                    #if i32_eq next 0i32 {
+                        #break (positive, negative, active_bits, 0i32);
+                    };
+                    #continue positive negative next;
+                };
+            }
+        };
+        array_free positive;
+        array_free negative;
+        // UNSAT historically returns the last attempted assignment, not zero.
+        #let assignments = assign_from_mask assignments var_count returned_mask;
+        (assignments, lit_vars, lit_negated, clause_starts, clause_ends, found)
+    }
+}
+
+// Additional solver preprocessing: remove satisfied clauses and fixed literals,
+// derive units to a fixed point, or detect a root conflict. At most twelve new
+// bits can be fixed. Scratch write cursor never exceeds the read cursor.
+#fn propagate_root : (positive : Array i32 256i32) ->
+    (negative : Array i32 256i32) ->
+    (count : i32) ->
+    (required_true : i32) ->
+    (required_false : i32) ->
+    (Array i32 256i32, Array i32 256i32, i32, i32, i32, i32) {
+    #loop
+        (positive : Array i32 256i32 = positive)
+        (negative : Array i32 256i32 = negative)
+        (count : i32 = count)
+        (required_true : i32 = required_true)
+        (required_false : i32 = required_false)
+    {
+        #let fixed_before = mask_union required_true required_false;
+        #if i32_gt (mask_intersection required_true required_false) 0i32 {
+            #break (positive, negative, count, required_true, required_false, 1i32);
+        };
+        // No root unit: retain the original nonunit/empty-clause path.
+        #if i32_eq fixed_before 0i32 {
+            #break (positive, negative, count, required_true, required_false, 0i32);
+        };
+        #let (positive, negative, compiled, required_true, required_false, conflict) = #loop
+            (positive : Array i32 256i32 = positive)
+            (negative : Array i32 256i32 = negative)
+            (clause : i32 = 0i32)
+            (compiled : i32 = 0i32)
+            (required_true : i32 = required_true)
+            (required_false : i32 = required_false)
+        {
+            #if i32_gte clause count {
+                #break (positive, negative, compiled, required_true, required_false, 0i32);
+            };
+            #let (positive, variables) = array_get positive clause;
+            #let (negative, falsifying) = array_get negative clause;
+            #let fixed = mask_union required_true required_false;
+            #let assigned = mask_intersection variables fixed;
+            #if i32_gt (mask_intersection (i32_xor required_true falsifying) assigned) 0i32 {
+                #continue
+                    positive
+                    negative
+                    (i32_add clause 1i32)
+                    compiled
+                    required_true
+                    required_false;
+            };
+            #let free = i32_xor variables assigned;
+            #let neg = mask_intersection falsifying free;
+            #if i32_eq free 0i32 {
+                #break (positive, negative, compiled, required_true, required_false, 1i32);
+            };
+            #if i32_eq (mask_intersection free (i32_sub free 1i32)) 0i32 {
+                #let required_true = mask_union required_true (i32_xor free neg);
+                #let required_false = mask_union required_false neg;
+                #continue
+                    positive
+                    negative
+                    (i32_add clause 1i32)
+                    compiled
+                    required_true
+                    required_false;
+            };
+            #let positive = array_set positive compiled free;
+            #let negative = array_set negative compiled neg;
+            #continue
+                positive
+                negative
+                (i32_add clause 1i32)
+                (i32_add compiled 1i32)
+                required_true
+                required_false;
+        };
+        #if i32_eq conflict 1i32 {
+            #break (positive, negative, compiled, required_true, required_false, 1i32);
+        };
+        #if i32_eq fixed_before (mask_union required_true required_false) {
+            #break (positive, negative, compiled, required_true, required_false, 0i32);
+        };
+        #continue positive negative compiled required_true required_false;
+    }
+}
+
+// Additional API: root propagation, then ascending compatible masks.
+#pub #fn solve_propagating : (assignments : Array i32 12i32) ->
+    (lit_vars : Array i32 2048i32) ->
+    (lit_negated : Array i32 2048i32) ->
+    (clause_starts : Array i32 256i32) ->
+    (clause_ends : Array i32 256i32) ->
+    (var_count : i32) ->
+    (clause_count : i32) ->
+    (Array i32 12i32, Array i32 2048i32, Array i32 2048i32, Array i32 256i32, Array i32 256i32, i32) {
+    // Keep candidate zero cheap: most trivial/negative-only formulas need no
+    // preprocessing. Only active assignment slots are overwritten, as before.
+    #let assignments = assign_from_mask assignments var_count 0i32;
+    #let (assignments, lit_vars, lit_negated, clause_starts, clause_ends, first) =
+        formula_satisfied_flag
+            assignments
+            lit_vars
+            lit_negated
+            clause_starts
+            clause_ends
+            clause_count;
+    #if i32_eq first 1i32 { (assignments, lit_vars, lit_negated, clause_starts, clause_ends, 1i32) }
+        #else #if i32_eq var_count 0i32 {
+        (assignments, lit_vars, lit_negated, clause_starts, clause_ends, 0i32)
+    } #else {
+        #let max_mask = pow2 var_count;
+        #let active_bits = i32_sub max_mask 1i32;
+        #let positive = array_new i32 256i32;
+        #let negative = array_new i32 256i32;
+        #let
+            (
+                lit_vars,
+                lit_negated,
+                clause_starts,
+                clause_ends,
+                positive,
+                negative,
+                required_true,
+                required_false,
+                compiled
+            ) = compile_clause_masks
+                lit_vars
+                lit_negated
+                clause_starts
+                clause_ends
+                positive
+                negative
+                clause_count;
+        #let (positive, negative, returned_mask, found) = #if i32_gt
+            (mask_intersection required_true required_false)
+            0i32 { (positive, negative, active_bits, 0i32) } #else {
+            // required_true is the smallest mask compatible with static units.
+            // If it already solves the CNF, propagation cannot improve the model;
+            // avoid its full passes on early nonzero SAT, especially negative chains.
+            #let (positive, negative, minimum_sat) = #if i32_gt required_true 0i32 {
+                masked_formula_satisfied positive negative compiled required_true
+            } #else { (positive, negative, 0i32) };
+            #if i32_eq minimum_sat 1i32 { (positive, negative, required_true, 1i32) } #else {
+                #let (positive, negative, compiled, required_true, required_false, conflict) =
+                    propagate_root positive negative compiled required_true required_false;
+                #let fixed_bits = mask_union required_true required_false;
+                #let free_bits = i32_xor active_bits fixed_bits;
+                #if i32_eq conflict 1i32 {
+                    // Conflicting units cannot have a model. Preserve the historical
+                    // UNSAT assignment even though no further candidates are visited.
+                    (positive, negative, active_bits, 0i32)
+                } #else #if i32_eq fixed_bits 0i32 {
+                    // With no unit constraints, retain the simple incrementing loop.
+                    #loop
+                        (positive : Array i32 256i32 = positive)
+                        (negative : Array i32 256i32 = negative)
+                        (mask : i32 = 1i32)
+                    {
+                        #if i32_gte mask max_mask {
+                            #break (positive, negative, active_bits, 0i32);
+                        };
+                        #let (positive, negative, satisfied) = masked_formula_satisfied
+                            positive
+                            negative
+                            compiled
+                            mask;
+                        #if i32_eq satisfied 1i32 {
+                            #break (positive, negative, mask, 1i32);
+                        };
+                        #continue positive negative (i32_add mask 1i32);
+                    }
+                } #else {
+                    #loop
+                        (positive : Array i32 256i32 = positive)
+                        (negative : Array i32 256i32 = negative)
+                        (subset : i32 = 0i32)
+                    {
+                        #let mask = i32_add subset required_true;
+                        // Candidate zero was already rejected before preprocessing.
+                        #if i32_gt mask 0i32 {
+                            #let (positive, negative, satisfied) = masked_formula_satisfied
+                                positive
+                                negative
+                                compiled
+                                mask;
+                            #if i32_eq satisfied 1i32 {
+                                #break (positive, negative, mask, 1i32);
+                            };
+                            // Fill fixed bit positions before incrementing, so carry
+                            // skips them. Intersection extracts the next free subset
+                            // in ascending order; zero means the last one wrapped.
+                            #let next = mask_intersection
+                                (i32_add (i32_add subset fixed_bits) 1i32)
+                                free_bits;
+                            #if i32_eq next 0i32 {
+                                #break (positive, negative, active_bits, 0i32);
+                            };
+                            #continue positive negative next;
+                        } #else {
+                            #let next = mask_intersection (i32_add fixed_bits 1i32) free_bits;
+                            #if i32_eq next 0i32 {
+                                #break (positive, negative, active_bits, 0i32);
+                            };
+                            #continue positive negative next;
+                        };
+                    }
+                }
+            }
+        };
+        array_free positive;
+        array_free negative;
+        // UNSAT historically returns the last attempted assignment, not zero.
+        #let assignments = assign_from_mask assignments var_count returned_mask;
+        (assignments, lit_vars, lit_negated, clause_starts, clause_ends, found)
+    }
+}
+
+// Literal-by-literal reference path. Keep this independent of mask compilation,
+// unit collection and propagation so experiments can compare all three APIs.
+#pub #fn solve_reference : (assignments : Array i32 12i32) ->
+    (lit_vars : Array i32 2048i32) ->
+    (lit_negated : Array i32 2048i32) ->
+    (clause_starts : Array i32 256i32) ->
+    (clause_ends : Array i32 256i32) ->
+    (var_count : i32) ->
+    (clause_count : i32) ->
+    (Array i32 12i32, Array i32 2048i32, Array i32 2048i32, Array i32 256i32, Array i32 256i32, i32) {
+    #let limit = pow2 var_count;
     #loop
         (assignments : Array i32 12i32 = assignments)
         (lit_vars : Array i32 2048i32 = lit_vars)
         (lit_negated : Array i32 2048i32 = lit_negated)
         (clause_starts : Array i32 256i32 = clause_starts)
         (clause_ends : Array i32 256i32 = clause_ends)
-        (mask : i32 = 0i32) {
-        #if i32_gte mask max_mask { #break (assignments, lit_vars, lit_negated, clause_starts, clause_ends, 0i32); };
+        (mask : i32 = 0i32)
+    {
         #let assignments = assign_from_mask assignments var_count mask;
-        #let (assignments, lit_vars, lit_negated, clause_starts, clause_ends, satisfied) = formula_satisfied_flag assignments lit_vars lit_negated clause_starts clause_ends clause_count;
-        #if i32_eq satisfied 1i32 { #break (assignments, lit_vars, lit_negated, clause_starts, clause_ends, 1i32); };
-        #continue assignments lit_vars lit_negated clause_starts clause_ends (i32_add mask 1i32);
+        #let (assignments, lit_vars, lit_negated, clause_starts, clause_ends, satisfied) =
+            formula_satisfied_flag
+                assignments
+                lit_vars
+                lit_negated
+                clause_starts
+                clause_ends
+                clause_count;
+        #if i32_eq satisfied 1i32 {
+            #break (assignments, lit_vars, lit_negated, clause_starts, clause_ends, 1i32);
+        };
+        #let next = i32_add mask 1i32;
+        #if i32_gte next limit {
+            #break (assignments, lit_vars, lit_negated, clause_starts, clause_ends, 0i32);
+        };
+        #continue assignments lit_vars lit_negated clause_starts clause_ends next;
     }
+}
+
+// Each call owns the pair of immutable clause arrays. A recursive call returns
+// them before its sibling can run. The scalar masks left in the caller contain
+// exactly the parent level's assignments and serve as the rollback snapshot.
+#fn search_decisions : (variables : Array i32 256i32) ->
+    (negative : Array i32 256i32) ->
+    (count : i32) ->
+    (true_bits : i32) ->
+    (false_bits : i32) ->
+    (highest : i32) ->
+    (nodes : i32) ->
+    (units : i32) ->
+    (conflicts : i32) ->
+    (visits : i32) ->
+    (Array i32 256i32, Array i32 256i32, i32, i32, i32, i32, i32, i32) {
+    #let nodes = i32_add nodes 1i32;
+    #let (variables, negative, true_bits, false_bits, unresolved, conflict, units, visits) = #loop
+        (variables : Array i32 256i32 = variables)
+        (negative : Array i32 256i32 = negative)
+        (true_bits : i32 = true_bits)
+        (false_bits : i32 = false_bits)
+        (units : i32 = units)
+        (visits : i32 = visits)
+    {
+        #let fixed_before = i32_add true_bits false_bits;
+        #let (variables, negative, true_bits, false_bits, unresolved, conflict, units, visits) =
+            #loop
+                (variables : Array i32 256i32 = variables)
+                (negative : Array i32 256i32 = negative)
+                (clause : i32 = 0i32)
+                (unresolved : i32 = 0i32)
+                (true_bits : i32 = true_bits)
+                (false_bits : i32 = false_bits)
+                (units : i32 = units)
+                (visits : i32 = visits)
+        {
+            #if i32_gte clause count {
+                #break (variables, negative, true_bits, false_bits, unresolved, 0i32, units, visits);
+            };
+            #let visits = i32_add visits 1i32;
+            #let (variables, bits) = array_get variables clause;
+            #let (negative, neg) = array_get negative clause;
+            #let fixed = mask_intersection bits (i32_add true_bits false_bits);
+            #let next = i32_add clause 1i32;
+            #if i32_gt (mask_intersection (i32_xor true_bits neg) fixed) 0i32 {
+                #continue variables negative next unresolved true_bits false_bits units visits;
+            };
+            #let free = i32_xor bits fixed;
+            #if i32_eq free 0i32 {
+                #break (variables, negative, true_bits, false_bits, unresolved, 1i32, units, visits);
+            };
+            // This clause is the reason for the implication. Its other
+            // literals are false; only the one free literal can satisfy it.
+            #if i32_eq (mask_intersection free (i32_sub free 1i32)) 0i32 {
+                #let negated = mask_intersection free neg;
+                #continue
+                    variables
+                    negative
+                    next
+                    unresolved
+                    (i32_add true_bits (i32_xor free negated))
+                    (i32_add false_bits negated)
+                    (i32_add units 1i32)
+                    visits;
+            };
+            #continue
+                variables
+                negative
+                next
+                (mask_union unresolved free)
+                true_bits
+                false_bits
+                units
+                visits;
+        };
+        #if i32_eq conflict 1i32 {
+            #break (variables, negative, true_bits, false_bits, unresolved, conflict, units, visits);
+        };
+        #if i32_eq fixed_before (i32_add true_bits false_bits) {
+            #break (variables, negative, true_bits, false_bits, unresolved, conflict, units, visits);
+        };
+        #continue variables negative true_bits false_bits units visits;
+    };
+    #if i32_eq conflict 1i32 {
+        (variables, negative, 0i32, 0i32, nodes, units, (i32_add conflicts 1i32), visits)
+    } #else #if i32_eq unresolved 0i32 {
+        // All clauses are true. Setting every remaining bit to zero gives
+        // the least completion of this partial assignment.
+        (variables, negative, true_bits, 1i32, nodes, units, conflicts, visits)
+    } #else {
+        // Only free variables in unresolved clauses can affect this subtree.
+        // Split on the highest such bit, visiting zero before one for minimum
+        // numeric mask order. Propagation does not exclude any models.
+        #let bit = #loop (bit : i32 = highest) {
+            #if i32_gt (mask_intersection unresolved bit) 0i32 {
+                #break bit;
+            };
+            #continue (i32_shr bit 1i32);
+        };
+        #let next = i32_shr bit 1i32;
+        #let (variables, negative, model, found, nodes, units, conflicts, visits) = search_decisions
+            variables
+            negative
+            count
+            true_bits
+            (i32_add false_bits bit)
+            next
+            nodes
+            units
+            conflicts
+            visits;
+        #if i32_eq found 1i32 {
+            (variables, negative, model, found, nodes, units, conflicts, visits)
+        } #else {
+            search_decisions
+                variables
+                negative
+                count
+                (i32_add true_bits bit)
+                false_bits
+                next
+                nodes
+                units
+                conflicts
+                visits
+        }
+    }
+}
+
+// The four counters are visited search nodes, dynamic unit implications
+// (including those at root), conflicts, and visits to compiled clauses.
+#pub #fn solve_dpll_measured : (assignments : Array i32 12i32) ->
+    (lit_vars : Array i32 2048i32) ->
+    (lit_negated : Array i32 2048i32) ->
+    (clause_starts : Array i32 256i32) ->
+    (clause_ends : Array i32 256i32) ->
+    (var_count : i32) ->
+    (clause_count : i32) ->
+    (
+        Array i32 12i32,
+        Array i32 2048i32,
+        Array i32 2048i32,
+        Array i32 256i32,
+        Array i32 256i32,
+        i32,
+        i32,
+        i32,
+        i32,
+        i32
+    ) {
+    #let assignments = assign_from_mask assignments var_count 0i32;
+    #let (assignments, lit_vars, lit_negated, clause_starts, clause_ends, first) =
+        formula_satisfied_flag
+            assignments
+            lit_vars
+            lit_negated
+            clause_starts
+            clause_ends
+            clause_count;
+    #if i32_eq first 1i32 {
+        (
+            assignments,
+            lit_vars,
+            lit_negated,
+            clause_starts,
+            clause_ends,
+            1i32,
+            0i32,
+            0i32,
+            0i32,
+            0i32
+        )
+    } #else #if i32_eq var_count 0i32 {
+        (
+            assignments,
+            lit_vars,
+            lit_negated,
+            clause_starts,
+            clause_ends,
+            0i32,
+            0i32,
+            0i32,
+            1i32,
+            0i32
+        )
+    } #else {
+        #let limit = i32_shl 1i32 var_count;
+        #let variables = array_new i32 256i32;
+        #let negative = array_new i32 256i32;
+        #let
+            (
+                lit_vars,
+                lit_negated,
+                clause_starts,
+                clause_ends,
+                variables,
+                negative,
+                required_true,
+                required_false,
+                count
+            ) = compile_clause_masks
+                lit_vars
+                lit_negated
+                clause_starts
+                clause_ends
+                variables
+                negative
+                clause_count;
+        #let (variables, negative, model, found, nodes, units, conflicts, visits) = #if i32_gt
+            (mask_intersection required_true required_false)
+            0i32 { (variables, negative, 0i32, 0i32, 0i32, 0i32, 1i32, 0i32) } #else {
+            search_decisions
+                variables
+                negative
+                count
+                required_true
+                required_false
+                (i32_shr limit 1i32)
+                0i32
+                0i32
+                0i32
+                0i32
+        };
+        array_free variables;
+        array_free negative;
+        #let mask = #if i32_eq found 1i32 { model } #else { i32_sub limit 1i32 };
+        #let assignments = assign_from_mask assignments var_count mask;
+        (
+            assignments,
+            lit_vars,
+            lit_negated,
+            clause_starts,
+            clause_ends,
+            found,
+            nodes,
+            units,
+            conflicts,
+            visits
+        )
+    }
+}
+
+#pub #fn solve_dpll : (assignments : Array i32 12i32) ->
+    (lit_vars : Array i32 2048i32) ->
+    (lit_negated : Array i32 2048i32) ->
+    (clause_starts : Array i32 256i32) ->
+    (clause_ends : Array i32 256i32) ->
+    (var_count : i32) ->
+    (clause_count : i32) ->
+    (Array i32 12i32, Array i32 2048i32, Array i32 2048i32, Array i32 256i32, Array i32 256i32, i32) {
+    #let (assignments, lit_vars, lit_negated, clause_starts, clause_ends, found, _, _, _, _) =
+        solve_dpll_measured
+            assignments
+            lit_vars
+            lit_negated
+            clause_starts
+            clause_ends
+            var_count
+            clause_count;
+    (assignments, lit_vars, lit_negated, clause_starts, clause_ends, found)
 }

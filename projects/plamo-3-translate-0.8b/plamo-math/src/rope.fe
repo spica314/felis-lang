@@ -1,0 +1,284 @@
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_sub;
+#use std_core::primitive::i32::i32_mul;
+#use std_core::primitive::i32::i32_div;
+#use std_core::primitive::i32::i32_lt;
+#use std_core::primitive::i32::i32_gt;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_from_f32;
+#use std_core::primitive::f32::f32_add;
+#use std_core::primitive::f32::f32_sub;
+#use std_core::primitive::f32::f32_mul;
+#use std_core::primitive::f32::f32_div;
+#use std_core::primitive::f32::f32_from_i32;
+#use std_core::primitive::f32::f32_lt;
+#use std_core::primitive::array::ArrayVL;
+#use std_core::primitive::array::arrayvl_new;
+#use std_core::primitive::array::array_set;
+#use std_core::primitive::array::array_free;
+#use std_core::result::Result;
+// Fixed 128-dimensional local and YaRN inverse frequencies, computed from the
+// pinned source equations, rounded once to F32. No runtime Python/tables input.
+#fn inv_frequency : (i : i32) -> (full : bool) -> f32 {
+    #if full {
+        #if i32_eq i 0i32 { 1.000000000000000000000000000000f32 } #else #if i32_eq i 1i32 {
+            0.805842161178588867187500000000f32
+        } #else #if i32_eq i 2i32 { 0.649381637573242187500000000000f32 } #else #if i32_eq i 3i32 {
+            0.523299098014831542968750000000f32
+        } #else #if i32_eq i 4i32 { 0.421696513891220092773437500000f32 } #else #if i32_eq i 5i32 {
+            0.339820832014083862304687500000f32
+        } #else #if i32_eq i 6i32 { 0.273841977119445800781250000000f32 } #else #if i32_eq i 7i32 {
+            0.220673412084579467773437500000f32
+        } #else #if i32_eq i 8i32 { 0.177827939391136169433593750000f32 } #else #if i32_eq i 9i32 {
+            0.143301263451576232910156250000f32
+        } #else #if i32_eq i 10i32 { 0.115478195250034332275390625000f32 } #else #if i32_eq i 11i32 {
+            0.093057207763195037841796875000f32
+        } #else #if i32_eq i 12i32 { 0.074989423155784606933593750000f32 } #else #if i32_eq i 13i32 {
+            0.060429640114307403564453125000f32
+        } #else #if i32_eq i 14i32 { 0.048584926873445510864257812500f32 } #else #if i32_eq i 15i32 {
+            0.036717105656862258911132812500f32
+        } #else #if i32_eq i 16i32 { 0.027626225724816322326660156250f32 } #else #if i32_eq i 17i32 {
+            0.020681342110037803649902343750f32
+        } #else #if i32_eq i 18i32 { 0.015391833148896694183349609375f32 } #else #if i32_eq i 19i32 {
+            0.011376692913472652435302734375f32
+        } #else #if i32_eq i 20i32 { 0.008340463973581790924072265625f32 } #else #if i32_eq i 21i32 {
+            0.006054380442947149276733398438f32
+        } #else #if i32_eq i 22i32 { 0.004341606516391038894653320312f32 } #else #if i32_eq i 23i32 {
+            0.003065695520490407943725585938f32
+        } #else #if i32_eq i 24i32 { 0.002121574245393276214599609375f32 } #else #if i32_eq i 25i32 {
+            0.001428501680493354797363281250f32
+        } #else #if i32_eq i 26i32 { 0.000924582534935325384140014648f32 } #else #if i32_eq i 27i32 {
+            0.000562492466997355222702026367f32
+        } #else #if i32_eq i 28i32 { 0.000306153378915041685104370117f32 } #else #if i32_eq i 29i32 {
+            0.000128150335513055324554443359f32
+        } #else #if i32_eq i 30i32 { 0.000007727521733613684773445129f32 } #else #if i32_eq i 31i32 {
+            0.000004847413038078229874372482f32
+        } #else #if i32_eq i 32i32 { 0.000003906250185536919161677361f32 } #else #if i32_eq i 33i32 {
+            0.000003147820962112746201455593f32
+        } #else #if i32_eq i 34i32 { 0.000002536646888984250836074352f32 } #else #if i32_eq i 35i32 {
+            0.000002044137090706499293446541f32
+        } #else #if i32_eq i 36i32 { 0.000001647252020120504312217236f32 } #else #if i32_eq i 37i32 {
+            0.000001327425138697435613721609f32
+        } #else #if i32_eq i 38i32 { 0.000001069695144906290806829929f32 } #else #if i32_eq i 39i32 {
+            0.000000862005492763273650780320f32
+        } #else #if i32_eq i 40i32 { 0.000000694640391429857118055224f32 } #else #if i32_eq i 41i32 {
+            0.000000559770512609247816726565f32
+        } #else #if i32_eq i 42i32 { 0.000000451086719976956374011934f32 } #else #if i32_eq i 43i32 {
+            0.000000363504710776396677829325f32
+        } #else #if i32_eq i 44i32 { 0.000000292927438749757129698992f32 } #else #if i32_eq i 45i32 {
+            0.000000236053281810200132895261f32
+        } #else #if i32_eq i 46i32 { 0.000000190221683737945568282157f32 } #else #if i32_eq i 47i32 {
+            0.000000153288667092965624760836f32
+        } #else #if i32_eq i 48i32 { 0.000000123526476158986042719334f32 } #else #if i32_eq i 49i32 {
+            0.000000099542845077849051449448f32
+        } #else #if i32_eq i 50i32 { 0.000000080215819764362095156685f32 } #else #if i32_eq i 51i32 {
+            0.000000064641291430689307162538f32
+        } #else #if i32_eq i 52i32 { 0.000000052090680213723317137919f32 } #else #if i32_eq i 53i32 {
+            0.000000041976868203619233099744f32
+        } #else #if i32_eq i 54i32 { 0.000000033826729861630155937746f32 } #else #if i32_eq i 55i32 {
+            0.000000027259007495672449294943f32
+        } #else #if i32_eq i 56i32 { 0.000000021966458874089767050464f32 } #else #if i32_eq i 57i32 {
+            0.000000017701498933320181095041f32
+        } #else #if i32_eq i 58i32 { 0.000000014264614378589612897485f32 } #else #if i32_eq i 59i32 {
+            0.000000011495028040542365488363f32
+        } #else #if i32_eq i 60i32 { 0.000000009263178668561522499658f32 } #else #if i32_eq i 61i32 {
+            0.000000007464660001232914510183f32
+        } #else #if i32_eq i 62i32 { 0.000000006015338005482817607117f32 } #else #if i32_eq i 63i32 {
+            0.000000004847413137554212880787f32
+        } #else { 0.0f32 }
+    } #else {
+        #if i32_eq i 0i32 { 1.000000000000000000000000000000f32 } #else #if i32_eq i 1i32 {
+            0.865964353084564208984375000000f32
+        } #else #if i32_eq i 2i32 { 0.749894201755523681640625000000f32 } #else #if i32_eq i 3i32 {
+            0.649381637573242187500000000000f32
+        } #else #if i32_eq i 4i32 { 0.562341332435607910156250000000f32 } #else #if i32_eq i 5i32 {
+            0.486967533826828002929687500000f32
+        } #else #if i32_eq i 6i32 { 0.421696513891220092773437500000f32 } #else #if i32_eq i 7i32 {
+            0.365174114704132080078125000000f32
+        } #else #if i32_eq i 8i32 { 0.316227763891220092773437500000f32 } #else #if i32_eq i 9i32 {
+            0.273841977119445800781250000000f32
+        } #else #if i32_eq i 10i32 { 0.237137377262115478515625000000f32 } #else #if i32_eq i 11i32 {
+            0.205352500081062316894531250000f32
+        } #else #if i32_eq i 12i32 { 0.177827939391136169433593750000f32 } #else #if i32_eq i 13i32 {
+            0.153992652893066406250000000000f32
+        } #else #if i32_eq i 14i32 { 0.133352145552635192871093750000f32 } #else #if i32_eq i 15i32 {
+            0.115478195250034332275390625000f32
+        } #else #if i32_eq i 16i32 { 0.100000001490116119384765625000f32 } #else #if i32_eq i 17i32 {
+            0.086596429347991943359375000000f32
+        } #else #if i32_eq i 18i32 { 0.074989423155784606933593750000f32 } #else #if i32_eq i 19i32 {
+            0.064938165247440338134765625000f32
+        } #else #if i32_eq i 20i32 { 0.056234132498502731323242187500f32 } #else #if i32_eq i 21i32 {
+            0.048696752637624740600585937500f32
+        } #else #if i32_eq i 22i32 { 0.042169649153947830200195312500f32 } #else #if i32_eq i 23i32 {
+            0.036517411470413208007812500000f32
+        } #else #if i32_eq i 24i32 { 0.031622774899005889892578125000f32 } #else #if i32_eq i 25i32 {
+            0.027384195476770401000976562500f32
+        } #else #if i32_eq i 26i32 { 0.023713737726211547851562500000f32 } #else #if i32_eq i 27i32 {
+            0.020535251125693321228027343750f32
+        } #else #if i32_eq i 28i32 { 0.017782794311642646789550781250f32 } #else #if i32_eq i 29i32 {
+            0.015399265103042125701904296875f32
+        } #else #if i32_eq i 30i32 { 0.013335213996469974517822265625f32 } #else #if i32_eq i 31i32 {
+            0.011547819711267948150634765625f32
+        } #else #if i32_eq i 32i32 { 0.009999999776482582092285156250f32 } #else #if i32_eq i 33i32 {
+            0.008659643121063709259033203125f32
+        } #else #if i32_eq i 34i32 { 0.007498942315578460693359375000f32 } #else #if i32_eq i 35i32 {
+            0.006493816152215003967285156250f32
+        } #else #if i32_eq i 36i32 { 0.005623413249850273132324218750f32 } #else #if i32_eq i 37i32 {
+            0.004869675263762474060058593750f32
+        } #else #if i32_eq i 38i32 { 0.004216964822262525558471679688f32 } #else #if i32_eq i 39i32 {
+            0.003651741193607449531555175781f32
+        } #else #if i32_eq i 40i32 { 0.003162277629598975181579589844f32 } #else #if i32_eq i 41i32 {
+            0.002738419687375426292419433594f32
+        } #else #if i32_eq i 42i32 { 0.002371373819187283515930175781f32 } #else #if i32_eq i 43i32 {
+            0.002053525066003203392028808594f32
+        } #else #if i32_eq i 44i32 { 0.001778279431164264678955078125f32 } #else #if i32_eq i 45i32 {
+            0.001539926510304212570190429688f32
+        } #else #if i32_eq i 46i32 { 0.001333521446213126182556152344f32 } #else #if i32_eq i 47i32 {
+            0.001154782017692923545837402344f32
+        } #else #if i32_eq i 48i32 { 0.001000000047497451305389404297f32 } #else #if i32_eq i 49i32 {
+            0.000865964335389435291290283203f32
+        } #else #if i32_eq i 50i32 { 0.000749894184991717338562011719f32 } #else #if i32_eq i 51i32 {
+            0.000649381603579968214035034180f32
+        } #else #if i32_eq i 52i32 { 0.000562341301701962947845458984f32 } #else #if i32_eq i 53i32 {
+            0.000486967532197013497352600098f32
+        } #else #if i32_eq i 54i32 { 0.000421696517150849103927612305f32 } #else #if i32_eq i 55i32 {
+            0.000365174113539978861808776855f32
+        } #else #if i32_eq i 56i32 { 0.000316227757139131426811218262f32 } #else #if i32_eq i 57i32 {
+            0.000273841957096010446548461914f32
+        } #else #if i32_eq i 58i32 { 0.000237137370277196168899536133f32 } #else #if i32_eq i 59i32 {
+            0.000205352509510703384876251221f32
+        } #else #if i32_eq i 60i32 { 0.000177827940206043422222137451f32 } #else #if i32_eq i 61i32 {
+            0.000153992659761570394039154053f32
+        } #else #if i32_eq i 62i32 { 0.000133352150442078709602355957f32 } #else #if i32_eq i 63i32 {
+            0.000115478200314100831747055054f32
+        } #else { 0.0f32 }
+    }
+}
+// Cody-Waite reduction to [-pi/4, pi/4]. The high part has few bits so
+// q*high/subtraction is exact throughout the supported 0..32767 positions.
+#fn sin_cos : (angle : f32) -> (f32, f32) {
+    #let q = i32_from_f32 (f32_add (f32_mul angle 0.6366197723675813f32) 0.5f32);
+    #let r = f32_sub
+        (f32_sub angle (f32_mul (f32_from_i32 q) 1.5703125f32))
+        (f32_mul (f32_from_i32 q) 0.00048382679489661923f32);
+    #let r2 = f32_mul r r;
+    #let sin = f32_mul
+        r
+        (
+            f32_add
+                1.0f32
+                (
+                    f32_mul
+                        r2
+                        (
+                            f32_add
+                                -0.16666666666666666f32
+                                (
+                                    f32_mul
+                                        r2
+                                        (
+                                            f32_add
+                                                0.008333333333333333f32
+                                                (
+                                                    f32_mul
+                                                        r2
+                                                        (
+                                                            f32_add
+                                                                -0.0001984126984126984f32
+                                                                (
+                                                                    f32_mul
+                                                                        r2
+                                                                        0.0000027557319223985893f32
+                                                                )
+                                                        )
+                                                )
+                                        )
+                                )
+                        )
+                )
+        );
+    #let cos = f32_add
+        1.0f32
+        (
+            f32_mul
+                r2
+                (
+                    f32_add
+                        -0.5f32
+                        (
+                            f32_mul
+                                r2
+                                (
+                                    f32_add
+                                        0.041666666666666664f32
+                                        (
+                                            f32_mul
+                                                r2
+                                                (
+                                                    f32_add
+                                                        -0.001388888888888889f32
+                                                        (
+                                                            f32_mul
+                                                                r2
+                                                                (
+                                                                    f32_add
+                                                                        0.0000248015873015873f32
+                                                                        (
+                                                                            f32_mul
+                                                                                r2
+                                                                                -0.0000002755731922398589f32
+                                                                        )
+                                                                )
+                                                        )
+                                                )
+                                        )
+                                )
+                        )
+                )
+        );
+    #let quadrant = i32_sub q (i32_mul (i32_div q 4i32) 4i32);
+    #if i32_eq quadrant 0i32 { (sin, cos) } #else #if i32_eq quadrant 1i32 {
+        (cos, f32_sub 0.0f32 sin)
+    } #else #if i32_eq quadrant 2i32 { (f32_sub 0.0f32 sin, f32_sub 0.0f32 cos) } #else {
+        (f32_sub 0.0f32 cos, sin)
+    }
+}
+// Host table rows [cos64,sin64], shared across heads. F32 angle multiplication
+// matches a F32 baseline. Bounds checked before adding/multiplying hostile i32s.
+#pub #fn table_checked : (start : i32) -> (rows : i32) -> (full : bool) -> Result (ArrayVL f32) () {
+    #if i32_lt start 0i32 { Result::err (ArrayVL f32) () () } #else #if i32_gt start 32767i32 {
+        Result::err (ArrayVL f32) () ()
+    } #else #if i32_lt rows 1i32 { Result::err (ArrayVL f32) () () } #else #if i32_gt rows 4096i32 {
+        Result::err (ArrayVL f32) () ()
+    } #else #if i32_gt rows (i32_sub 32768i32 start) { Result::err (ArrayVL f32) () () } #else {
+        #let scale = #if full { 1.5545177444479563f32 } #else { 1.0f32 };
+        #let out = #loop
+            (out : ArrayVL f32 = arrayvl_new f32 (i32_mul rows 128i32))
+            (row : i32 = 0i32)
+        {
+            #if i32_lt row rows {
+                #let out = #loop (out : ArrayVL f32 = out) (i : i32 = 0i32) {
+                    #if i32_lt i 64i32 {
+                        #let (s, c) = sin_cos
+                            (f32_mul (f32_from_i32 (i32_add start row)) (inv_frequency i full));
+                        #let p = i32_add (i32_mul row 128i32) i;
+                        #continue
+                            (
+                                array_set
+                                    (array_set out p (f32_mul c scale))
+                                    (i32_add p 64i32)
+                                    (f32_mul s scale)
+                            )
+                            (i32_add i 1i32);
+                    } #else {
+                        #break out;
+                    };
+                };
+                #continue out (i32_add row 1i32);
+            } #else {
+                #break out;
+            };
+        };
+        Result::ok (ArrayVL f32) () out
+    }
+}

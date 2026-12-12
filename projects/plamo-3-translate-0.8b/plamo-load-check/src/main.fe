@@ -1,0 +1,44 @@
+#use std_core::io::IO;
+#use std_core::path::pathbuf_new;
+#use std_core::path::pathbuf_push;
+#use std_core::string::string_from_static;
+#use std_core::string::string_free;
+#use std_core::result::Result;
+#use plamo-weights::loader::plamo_load_weights;
+#use plamo-weights::loader::PlamoLoadError;
+#use plamo-weights::loader::plamo_host_weights_free;
+
+#fn model_path : (unit : ()) -> std_core::path::PathBuf {
+    #let path = pathbuf_new 64i32;
+    #let text = string_from_static "projects/plamo-3-translate-0.8b/.local/model.safetensors";
+    #let (path, text) = pathbuf_push path text;
+    string_free text;
+    path
+}
+#use std_core::primitive::i64::i64_eq;
+#use plamo-weights::loader::plamo_host_weights_bytes;
+
+#entrypoint main;
+#fn main : () #with IO {
+    #let result <- plamo_load_weights (model_path ());
+    #let code = #match result {
+        Result::ok _ _ weights =>
+            {
+                #let (weights, bytes) = plamo_host_weights_bytes weights;
+                #let okay = i64_eq bytes (plamo-weights::schema::schema_host_bytes ());
+                plamo_host_weights_free weights;
+                #if okay { 0i32 } #else { 7i32 }
+            },
+        Result::err _ _ error =>
+            #match error {
+                PlamoLoadError::header => 1i32,
+                PlamoLoadError::schema => 3i32,
+                PlamoLoadError::io _ => 4i32,
+                PlamoLoadError::eof => 5i32,
+                PlamoLoadError::trailing => 6i32,
+                PlamoLoadError::nonfinite => 8i32,
+            },
+    };
+    #let _ <- IO::sys_exit code;
+    ()
+}

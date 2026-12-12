@@ -9,7 +9,7 @@ A Felis package is described by a `neco-package.json` file. Executable packages 
 }
 ```
 
-Test entrypoint files are listed in `felis-test-entrypoints`. `neco test` builds
+Test entrypoint files are listed in `felis-test-entrypoints`. `neco-rs test` builds
 and runs each listed entrypoint, and succeeds when all of them exit with status
 code 0.
 
@@ -68,3 +68,35 @@ A package can depend on another workspace package by adding it to `dependencies`
     "felis-bin-entrypoints": ["src/main.fe"]
 }
 ```
+
+## Build a complete package
+
+From the public `felis-lang/` directory, with Rust 1.99.1 or later:
+
+```sh
+cargo build --offline -p neco-rs
+./target/debug/neco-rs build tests/testcases/book-owned-state -o /tmp/book-owned-state
+/tmp/book-owned-state
+```
+
+The public root's `rust-toolchain.toml` selects Rust 1.99.1 here and inside
+`neco-rs/` and its members. Use `cargo +1.99.1 build --offline -p neco-rs`
+to select that version explicitly. See the
+[root build guide](https://github.com/spica314/felis-lang/blob/main/README.md#build-and-test) for toolchain selection
+and offline prerequisites.
+
+The final command exits 0 without output. `neco-rs run <package> [--bin <name>]`
+builds and runs a selected binary; `neco-rs test <package>` selects test
+entrypoints. These are the Rust executable's actual commands. For program
+arguments, build an ELF and invoke it directly, as in the
+[file practice](practice-03-byte-file-io.md).
+
+Keep packages in the public tree so the bootstrap can locate the standard
+workspace at `std/neco-package.json`. It resolves public `std_core` imports
+there; the small standalone fixtures do not add a fake path dependency.
+For library dependencies, declare real workspace members and `workspace: true`
+as in the [library practice](practice-04-library-and-errors.md). The
+[manifest reference](reference/package-manifest.md) explains selection, default
+members, native libraries, and the Linux/glibc requirement of `libc-start`.
+No C compiler or CUDA SDK is required to emit an ELF; CUDA execution requires
+the driver and a device.

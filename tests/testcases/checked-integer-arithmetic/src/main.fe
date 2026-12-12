@@ -1,0 +1,57 @@
+#use std_core::io::IO;
+#use std_core::primitive::i32::i32;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_checked_add;
+#use std_core::primitive::i32::i32_checked_mul;
+#use std_core::primitive::bool::bool_and;
+#use std_core::string::String;
+#use std_core::string::string_len;
+#use std_core::string::string_free;
+#use std_core::integer_text::parse_i32_decimal;
+#use std_core::result::Result;
+#use std_core::option::Option;
+
+#fn parse : (text : String) -> i32 #with IO {
+    #let (text, len) = string_len text;
+    #let (text, result) = parse_i32_decimal text 0i32 len;
+    string_free text;
+    #match result {
+        Result::ok _ _ value => value,
+        Result::err _ _ error =>
+            {
+                #let _ <- IO::sys_exit 2i32;
+                0i32
+            },
+    }
+}
+
+// Example: element count -> bytes -> header + bytes, propagating none.
+#fn allocation_size : (count : i32) -> Option i32 {
+    #match i32_checked_mul count 4i32 {
+        Option::none _ => Option::none i32,
+        Option::some _ bytes => i32_checked_add bytes 16i32,
+    }
+}
+
+#entrypoint main;
+#fn main : () #with IO {
+    #let a <- IO::arg 1i32;
+    #let b <- IO::arg 2i32;
+    #let operation <- IO::arg 3i32;
+    #let has_value <- IO::arg 4i32;
+    #let expected <- IO::arg 5i32;
+    #let a <- parse a;
+    #let b <- parse b;
+    #let operation <- parse operation;
+    #let has_value <- parse has_value;
+    #let expected <- parse expected;
+    #let actual = #if i32_eq operation 0i32 { i32_checked_add a b } #else #if i32_eq operation 1i32 {
+        i32_checked_mul a b
+    } #else { allocation_size a };
+    #let ok = #match actual {
+        Option::none _ => i32_eq has_value 0i32,
+        Option::some _ value => bool_and (i32_eq has_value 1i32) (i32_eq value expected),
+    };
+    #let _ <- IO::sys_exit (#if ok { 0i32 } #else { 1i32 });
+    ()
+}

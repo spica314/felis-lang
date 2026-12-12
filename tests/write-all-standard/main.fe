@@ -1,0 +1,59 @@
+#use std_core::io::IO;
+#use std_core::file::write_all_standard;
+#use std_core::file::WriteAllError;
+#use std_core::primitive::array::arrayvl_new;
+#use std_core::primitive::array::array_get;
+#use std_core::primitive::array::array_set;
+#use std_core::primitive::array::array_free;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::u8::u8_eq;
+#use std_core::primitive::bool::bool_and;
+#use std_core::primitive::bool::bool_or;
+#use std_core::string::string_free;
+#use std_core::string::string_len;
+#use std_core::integer_text::parse_i32_decimal;
+#use std_core::result::Result;
+#entrypoint main;
+#fn main : () #with IO {
+    #let mode <- IO::arg 1i32;
+    #let (mode, length) = string_len mode;
+    #let (mode, parsed) = parse_i32_decimal mode 0i32 length;
+    string_free mode;
+    #let mode = #match parsed { Result::ok _ _ value => value, Result::err _ _ _ => -1i32, };
+    #let buffer = arrayvl_new u8 8i32;
+    #let buffer = array_set buffer 0i32 'a';
+    #let buffer = array_set buffer 1i32 'b';
+    #let buffer = array_set buffer 2i32 'c';
+    #let buffer = array_set buffer 3i32 'd';
+    #let buffer = array_set buffer 4i32 'e';
+    #let buffer = array_set buffer 5i32 'f';
+    #let buffer = array_set buffer 6i32 'X';
+    #let buffer = array_set buffer 7i32 'Y';
+    #let length = #if i32_eq mode 0i32 { -1i32 } #else #if i32_eq mode 1i32 { 9i32 } #else #if i32_eq mode 2i32 { 0i32 } #else { 6i32 };
+    #let out <- IO::stdout;
+    #let (buffer, result) <- write_all_standard out buffer length;
+    #let ok = #match result {
+        Result::ok _ _ count => bool_and (i32_eq count length)
+            (bool_or (i32_eq mode 2i32) (bool_or (i32_eq mode 3i32) (i32_eq mode 8i32))),
+        Result::err _ _ error => #match error {
+            WriteAllError::invalid_length => bool_or (i32_eq mode 0i32) (i32_eq mode 1i32),
+            WriteAllError::os errno sent => bool_or
+                (bool_and (i32_eq errno -11i32) (bool_and (i32_eq mode 9i32) (i32_eq sent 0i32)))
+                (bool_and (i32_eq errno -5i32)
+                (bool_or (bool_and (i32_eq mode 4i32) (i32_eq sent 0i32)) (bool_and (i32_eq mode 6i32) (i32_eq sent 3i32)))),
+            WriteAllError::zero_progress sent => bool_or (bool_and (i32_eq mode 5i32) (i32_eq sent 0i32)) (bool_and (i32_eq mode 7i32) (i32_eq sent 3i32)),
+        },
+    };
+    // The suffix beyond length is preserved even after compaction/errors.
+    #let (buffer, x) = array_get buffer 6i32;
+    #let (buffer, y) = array_get buffer 7i32;
+    #let ok = bool_and ok (bool_and (u8_eq x 'X') (u8_eq y 'Y'));
+    // Invalid and empty calls preserve the original prefix too.
+    #let (buffer, first) = array_get buffer 0i32;
+    #let (buffer, last) = array_get buffer 5i32;
+    #let unchanged = bool_and (u8_eq first 'a') (u8_eq last 'f');
+    #let ok = bool_and ok (#if std_core::primitive::i32::i32_lt mode 3i32 { unchanged } #else { true });
+    array_free buffer;
+    #let _ <- IO::sys_exit (#if ok { 0i32 } #else { 99i32 });
+    ()
+}

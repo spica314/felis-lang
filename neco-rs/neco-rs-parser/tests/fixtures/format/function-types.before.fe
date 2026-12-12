@@ -1,0 +1,15 @@
+// Short chains remain flat, including callbacks.
+#type_alias Small=i32 -> i32 -> i32;
+#fn apply:(f:i32 -> i32) -> (x:i32) -> i32{f x}
+// Long chains have one parameter/result per continuation.
+#type_alias Handler=(request:IncomingRequestWithLongName) -> (context:ApplicationContextWithLongName) -> ResponseWithLongName;
+#fn process:(request:IncomingRequestWithLongName) -> (context:ApplicationContextWithLongName) -> ResponseWithLongName #with IO{handle request context}
+#trait Service:Type[0]{handle:(request:IncomingRequestWithLongName) -> (context:ApplicationContextWithLongName) -> ResponseWithLongName,short:i32 -> i32,}
+#impl Service Concrete{#fn handle:(request:IncomingRequestWithLongName) -> (context:ApplicationContextWithLongName) -> ResponseWithLongName{handle request context}}
+// Nested function types and independent tuple entries.
+#type_alias Callbacks=((first:VeryLongFirstInputType) -> (second:ExceptionallyLongSecondCallbackInputType) -> VeryLongOutputType,(x:i32) -> i32);
+#type_alias Generic=#forall t:Type[0],(first:SomeLongGenericContainer t) -> (second:AnotherLongGenericContainer t) -> GenericResult t;
+// Opaque comments and literals can contain fake punctuation.
+#type_alias Commented=(request:IncomingRequestWithLongName) -> /*  ->  , ; { */(context:ApplicationContextWithLongName) ->  // result  ->  preserved
+ResponseWithLongName;
+#fn literal:(){" ->   ->   -> "}

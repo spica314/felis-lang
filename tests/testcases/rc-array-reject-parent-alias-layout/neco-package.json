@@ -1,0 +1,6 @@
+{
+    "name": "rc-array-reject-parent-alias-layout",
+    "felis-bin-entrypoints": [
+        "src/rc-array-reject-parent-alias-layout.fe"
+    ]
+}

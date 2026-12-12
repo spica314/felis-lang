@@ -1,0 +1,10 @@
+#use std_core::integer_text::parse_i32_decimal;
+#use std_core::string::string_from_static;
+#use std_core::io::IO;
+#entrypoint main;
+#fn main : () #with IO {
+    #let source = string_from_static "1";
+    #let (returned, result) = parse_i32_decimal source 0i32 1i32;
+    #let (again, result) = parse_i32_decimal source 0i32 1i32;
+    ()
+}

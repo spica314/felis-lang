@@ -1,4 +1,4 @@
-use crate::lexer::{TokenColon, TokenIdentifier};
+use crate::lexer::{TokenColon, TokenIdentifier, TokenKeyword, TokenKeywordKind};
 use crate::{Parse, Result, Token};
 
 use super::expected;
@@ -6,6 +6,7 @@ use crate::syntax::Term;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StructFieldDeclaration {
+    pub token_keyword_pub: Option<TokenKeyword>,
     pub token_ident: TokenIdentifier,
     pub ty: Term,
 }
@@ -20,6 +21,8 @@ impl Parse for StructFieldDeclaration {
     ) -> Result<Option<Self>> {
         let mut k = *i;
 
+        let token_keyword_pub =
+            TokenKeyword::parse_with_option(tokens, &mut k, Some(TokenKeywordKind::Pub))?;
         let Some(token_ident) = TokenIdentifier::parse(tokens, &mut k)? else {
             return Ok(None);
         };
@@ -31,6 +34,10 @@ impl Parse for StructFieldDeclaration {
         };
 
         *i = k;
-        Ok(Some(Self { token_ident, ty }))
+        Ok(Some(Self {
+            token_keyword_pub,
+            token_ident,
+            ty,
+        }))
     }
 }

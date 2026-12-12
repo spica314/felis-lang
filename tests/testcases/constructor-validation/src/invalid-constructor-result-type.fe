@@ -6,6 +6,4 @@
 
 #entrypoint main;
 
-#fn main : () {
-    ()
-}
+#fn main : () { () }

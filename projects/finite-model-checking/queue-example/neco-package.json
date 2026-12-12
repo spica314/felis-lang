@@ -1,0 +1,8 @@
+{
+    "name": "queue_example",
+    "dependencies": {
+        "finite_model": { "workspace": true }
+    },
+    "felis-lib-entrypoint": "src/lib.fe",
+    "felis-test-entrypoints": ["src/queue-test.fe"]
+}

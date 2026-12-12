@@ -1,38 +1,110 @@
 #use #package::math::eq::eq::Eq;
+#use #package::math::eq::eq::eq_congr;
+#use #package::math::eq::eq::eq_sym;
+#use #package::math::eq::eq::eq_trans;
 #use #package::math::nat::nat::Nat;
 
 #pub #fn nat_add : (x : Nat) -> (y : Nat) -> Nat {
     #match x {
         Nat::zero => y,
-        Nat::succ p => {
-            Nat::succ (nat_add p y)
-        }
+        Nat::succ p => { Nat::succ (nat_add p y) }
     }
 }
 
 #pub #theorem nat_add_zero_x_eq_x : #forall x : Nat, Eq[0] Nat (nat_add Nat::zero x) x {
-    #fn proof : (x : Nat) -> Eq[0] Nat (nat_add Nat::zero x) x {
-        Eq[0]::eq_refl Nat x
-    }
+    #fn proof : (x : Nat) -> Eq[0] Nat (nat_add Nat::zero x) x { Eq[0]::eq_refl Nat x }
 }
 
 #pub #theorem nat_add_x_zero_eq_x : #forall x : Nat, Eq[0] Nat (nat_add x Nat::zero) x {
     #fn proof : (x : Nat) -> Eq[0] Nat (nat_add x Nat::zero) x {
         #match x {
-            Nat::zero => {
-                Eq[0]::eq_refl Nat Nat::zero
-            }
-            Nat::succ p => {
-                // required: Eq[0] Nat (nat_add (Nat::succ p) Nat::zero) (Nat::succ p)
-                //        => Eq[0] Nat (Nat::succ (nat_add p Nat::zero)) (Nat::succ p)
-                // s: Eq[0] Nat (nat_add p Nat::zero) p
-                #let s : Eq[0] Nat (nat_add p Nat::zero) p = proof p;
-                #match s {
-                    Eq[0]::eq_refl _ p2 => {
-                        Eq[0]::eq_refl Nat (Nat::succ p2)
-                    }
+            Nat::zero => { Eq[0]::eq_refl Nat Nat::zero }
+            Nat::succ p =>
+                {
+                    #let s : Eq[0] Nat (nat_add p Nat::zero) p = proof p;
+                    eq_congr[0][0] Nat Nat Nat::succ (nat_add p Nat::zero) p s
                 }
-            }
+        }
+    }
+}
+
+// Addition recurses on its first argument; successor on the right needs induction.
+#pub #theorem nat_add_x_succ_y_eq_succ_add_x_y : (x : Nat) ->
+    (y : Nat) ->
+    Eq[0] Nat (nat_add x (Nat::succ y)) (Nat::succ (nat_add x y)) {
+    #fn proof : (x : Nat) ->
+        (y : Nat) ->
+        Eq[0] Nat (nat_add x (Nat::succ y)) (Nat::succ (nat_add x y)) {
+        #match x {
+            Nat::zero => Eq[0]::eq_refl Nat (Nat::succ y),
+            Nat::succ p =>
+                eq_congr
+                    [0]
+                    [0]
+                    Nat
+                    Nat
+                    Nat::succ
+                    (nat_add p (Nat::succ y))
+                    (Nat::succ (nat_add p y))
+                    (proof p y),
+        }
+    }
+}
+
+#pub #theorem nat_add_assoc : (x : Nat) ->
+    (y : Nat) ->
+    (z : Nat) ->
+    Eq[0] Nat (nat_add (nat_add x y) z) (nat_add x (nat_add y z)) {
+    #fn proof : (x : Nat) ->
+        (y : Nat) ->
+        (z : Nat) ->
+        Eq[0] Nat (nat_add (nat_add x y) z) (nat_add x (nat_add y z)) {
+        #match x {
+            Nat::zero => Eq[0]::eq_refl Nat (nat_add y z),
+            Nat::succ p =>
+                eq_congr
+                    [0]
+                    [0]
+                    Nat
+                    Nat
+                    Nat::succ
+                    (nat_add (nat_add p y) z)
+                    (nat_add p (nat_add y z))
+                    (proof p y z),
+        }
+    }
+}
+
+#pub #theorem nat_add_comm : (x : Nat) -> (y : Nat) -> Eq[0] Nat (nat_add x y) (nat_add y x) {
+    #fn proof : (x : Nat) -> (y : Nat) -> Eq[0] Nat (nat_add x y) (nat_add y x) {
+        #match x {
+            Nat::zero => eq_sym[0] Nat (nat_add y Nat::zero) y (nat_add_x_zero_eq_x y),
+            Nat::succ p =>
+                {
+                    #let step = eq_congr
+                        [0]
+                        [0]
+                        Nat
+                        Nat
+                        Nat::succ
+                        (nat_add p y)
+                        (nat_add y p)
+                        (proof p y);
+                    #let right = eq_sym
+                        [0]
+                        Nat
+                        (nat_add y (Nat::succ p))
+                        (Nat::succ (nat_add y p))
+                        (nat_add_x_succ_y_eq_succ_add_x_y y p);
+                    eq_trans
+                        [0]
+                        Nat
+                        (Nat::succ (nat_add p y))
+                        (Nat::succ (nat_add y p))
+                        (nat_add y (Nat::succ p))
+                        step
+                        right
+                }
         }
     }
 }

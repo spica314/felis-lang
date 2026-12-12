@@ -1,0 +1,8 @@
+name = "ownership_verification"
+version = "0.1.0"
+defaultTargets = ["Ownership", "ownership-check"]
+[[lean_lib]]
+name = "Ownership"
+[[lean_exe]]
+name = "ownership-check"
+root = "Main"

@@ -1,5 +1,3 @@
 #use std_core::primitive::i32::i32;
 
-#pub #fn f : i32 {
-    42i32
-}
+#pub #fn f : i32 { 42i32 }

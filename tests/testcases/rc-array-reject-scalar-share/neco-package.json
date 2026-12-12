@@ -1,0 +1,6 @@
+{
+    "name": "rc-array-reject-scalar-share",
+    "felis-bin-entrypoints": [
+        "src/rc-array-reject-scalar-share.fe"
+    ]
+}

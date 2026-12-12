@@ -4,9 +4,7 @@
 
 #entrypoint main;
 
-#fn add1 : (value : i64) -> i64 {
-    i64_add value 1i64
-}
+#fn add1 : (value : i64) -> i64 { i64_add value 1i64 }
 
 #fn main : () #with IO {
     #let result = add1 41i64;

@@ -1,0 +1,936 @@
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_sub;
+#use std_core::primitive::i32::i32_mul;
+#use std_core::primitive::i32::i32_div;
+#use std_core::primitive::i32::i32_lt;
+#use std_core::primitive::i32::i32_gt;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_gte;
+#use std_core::primitive::i32::i32_lte;
+#use std_core::primitive::f32::f32_add;
+#use std_core::primitive::f32::f32_sub;
+#use std_core::primitive::f32::f32_mul;
+#use std_core::primitive::f32::f32_div;
+#use std_core::primitive::f32::f32_sqrt;
+#use std_core::primitive::f32::f32_from_i32;
+#use std_core::primitive::f32::f32_lt;
+#use std_core::primitive::f32::f32_gt;
+#use std_core::io::IO;
+#use std_core::primitive::bool::bool_not;
+#use std_core::primitive::bool::bool_and;
+#use std_core::primitive::bool::bool_or;
+#use std_core::result::Result;
+#use plamo-math::Buffer;
+#use plamo-math::upload;
+#use plamo-math::free;
+#fn check : (s : i32) -> () #with IO {
+    #if bool_not (i32_eq s 0i32) {
+        #let _ <- IO::panic "PLaMo inference CUDA status";
+    };
+    ()
+}
+#pub #fn length : (x : Buffer) -> (Buffer, i32) {
+    #match x {
+        Buffer::buffer n data => (Buffer::buffer n data, n),
+    }
+}
+#fn dimension : (n : i32) -> bool {
+    #if i32_lt n 1i32 { false } #else { bool_not (i32_gt n 12288i32) }
+}
+#fn tokens : (n : i32) -> bool { #if i32_lt n 1i32 { false } #else { bool_not (i32_gt n 4096i32) } }
+#pub #fn require : (r : Result Buffer ()) -> Buffer #with IO {
+    #match r {
+        Result::ok _ _ b => b,
+        Result::err _ _ _ =>
+            {
+                #let _ <- IO::panic "PLaMo internal shape";
+            },
+    }
+}
+// Sessions borrow the entry from their resident module. Standalone operations
+// use the typed per-call launch.
+#pub #type ProjectKernel : Type[0] {
+    per_call : ProjectKernel,
+    resident : i64 -> ProjectKernel,
+}
+#pub #fn project_per_call : (unit : ()) -> ProjectKernel { ProjectKernel::per_call }
+#pub #fn project_resident : (entry : i64) -> ProjectKernel { ProjectKernel::resident entry }
+#pub #fn project_checked : (x : Buffer) ->
+    (w : Buffer) ->
+    (rows : i32) ->
+    (input : i32) ->
+    (output : i32) ->
+    (Buffer, Buffer, Result Buffer ())
+    #with IO
+{ project_with_kernel x w rows input output ProjectKernel::per_call }
+#pub #fn project_with_kernel : (x : Buffer) ->
+    (w : Buffer) ->
+    (rows : i32) ->
+    (input : i32) ->
+    (output : i32) ->
+    (kernel : ProjectKernel) ->
+    (Buffer, Buffer, Result Buffer ())
+    #with IO
+{
+    #match x {
+        Buffer::buffer xn x =>
+            {
+                #match w {
+                    Buffer::buffer wn w =>
+                        {
+                            #let valid = #if tokens rows {
+                                #if dimension input {
+                                    #if dimension output {
+                                        bool_and
+                                            (i32_eq xn (i32_mul rows input))
+                                            (i32_eq wn (i32_mul output input))
+                                    } #else { false }
+                                } #else { false }
+                            } #else { false };
+                            #if bool_not valid {
+                                (Buffer::buffer xn x, Buffer::buffer wn w, Result::err Buffer () ())
+                            } #else {
+                                #let size = i32_mul rows output;
+                                #let (status, out) <- IO::arrayvlptx_new f32 size;
+                                #let _ <- check status;
+                                #let grid = i32_div (i32_add size 3i32) 4i32;
+                                #let ((x, w, out, _, _, _), status) <- #match kernel {
+                                    ProjectKernel::per_call =>
+                                        IO::cu_launch_typed
+                                            plamo-math::inference_ptx::project
+                                            (x, w, out, rows, input, output)
+                                            grid
+                                            1i32
+                                            1i32
+                                            128i32
+                                            1i32
+                                            1i32,
+                                    ProjectKernel::resident entry =>
+                                        IO::cu_launch_loaded
+                                            plamo-math::inference_ptx::project
+                                            entry
+                                            (x, w, out, rows, input, output)
+                                            grid
+                                            1i32
+                                            1i32
+                                            128i32
+                                            1i32
+                                            1i32,
+                                };
+                                #let _ <- check status;
+                                (
+                                    Buffer::buffer xn x,
+                                    Buffer::buffer wn w,
+                                    Result::ok Buffer () (Buffer::buffer size out)
+                                )
+                            }
+                        },
+                }
+            },
+    }
+}
+// Checked standalone launches use per_call; Sessions borrow a loaded entry.
+#pub #type KernelEntry : Type[0] {
+    #pub per_call : KernelEntry,
+    #pub resident : i64 -> KernelEntry,
+}
+#pub #fn slice_checked : (x : Buffer) ->
+    (rows : i32) ->
+    (width : i32) ->
+    (start : i32) ->
+    (count : i32) ->
+    (Buffer, Result Buffer ())
+    #with IO
+{ slice_with_kernel x rows width start count KernelEntry::per_call }
+#pub #fn slice_with_kernel : (x : Buffer) ->
+    (rows : i32) ->
+    (width : i32) ->
+    (start : i32) ->
+    (count : i32) ->
+    (kernel : KernelEntry) ->
+    (Buffer, Result Buffer ())
+    #with IO
+{
+    #match x {
+        Buffer::buffer xn x =>
+            {
+                #let valid = #if tokens rows {
+                    #if dimension width {
+                        #if dimension count {
+                            #if i32_lt start 0i32 { false } #else #if i32_gt start width { false }
+                                #else {
+                                bool_and
+                                    (bool_not (i32_gt count (i32_sub width start)))
+                                    (i32_eq xn (i32_mul rows width))
+                            }
+                        } #else { false }
+                    } #else { false }
+                } #else { false };
+                #if bool_not valid { (Buffer::buffer xn x, Result::err Buffer () ()) } #else {
+                    #let size = i32_mul rows count;
+                    #let (status, out) <- IO::arrayvlptx_new f32 size;
+                    #let _ <- check status;
+                    #let grid = i32_div (i32_add size 127i32) 128i32;
+                    #let ((x, out, _, _, _, _), status) <- #match kernel {
+                        KernelEntry::per_call =>
+                            IO::cu_launch_typed
+                                plamo-math::inference_ptx::slice
+                                (x, out, rows, width, start, count)
+                                grid
+                                1i32
+                                1i32
+                                128i32
+                                1i32
+                                1i32,
+                        KernelEntry::resident entry =>
+                            IO::cu_launch_loaded
+                                plamo-math::inference_ptx::slice
+                                entry
+                                (x, out, rows, width, start, count)
+                                grid
+                                1i32
+                                1i32
+                                128i32
+                                1i32
+                                1i32,
+                    };
+                    #let _ <- check status;
+                    (Buffer::buffer xn x, Result::ok Buffer () (Buffer::buffer size out))
+                }
+            },
+    }
+}
+// Called after projection produced exactly one [width + 256] row.
+#pub #fn split_qkv : (x : Buffer) ->
+    (width : i32) ->
+    (entry : i64) ->
+    (Buffer, Buffer, Buffer, Buffer)
+    #with IO
+{
+    #match x {
+        Buffer::buffer n x =>
+            {
+                #let valid = #if i32_lt width 128i32 { false } #else #if i32_gt width 2048i32 {
+                    false
+                } #else { i32_eq n (i32_add width 256i32) };
+                #if bool_not valid {
+                    #let _ <- IO::panic "invalid QKV split geometry";
+                };
+                #let (status, q) <- IO::arrayvlptx_new f32 width;
+                #let _ <- check status;
+                #let (status, k) <- IO::arrayvlptx_new f32 128i32;
+                #let _ <- check status;
+                #let (status, v) <- IO::arrayvlptx_new f32 128i32;
+                #let _ <- check status;
+                #let grid = i32_div (i32_add n 127i32) 128i32;
+                #let ((x, q, k, v, _), status) <- IO::cu_launch_loaded
+                    plamo-math::inference_ptx::split_qkv
+                    entry
+                    (x, q, k, v, width)
+                    grid
+                    1i32
+                    1i32
+                    128i32
+                    1i32
+                    1i32;
+                #let _ <- check status;
+                (
+                    Buffer::buffer n x,
+                    Buffer::buffer width q,
+                    Buffer::buffer 128i32 k,
+                    Buffer::buffer 128i32 v
+                )
+            },
+    }
+}
+#pub #fn add_checked : (x : Buffer) ->
+    (y : Buffer) ->
+    (n : i32) ->
+    (Buffer, Buffer, Result Buffer ())
+    #with IO
+{ add_with_kernel x y n KernelEntry::per_call }
+#pub #fn add_with_kernel : (x : Buffer) ->
+    (y : Buffer) ->
+    (n : i32) ->
+    (kernel : KernelEntry) ->
+    (Buffer, Buffer, Result Buffer ())
+    #with IO
+{
+    #match x {
+        Buffer::buffer xn x =>
+            {
+                #match y {
+                    Buffer::buffer yn y =>
+                        {
+                            #let valid = bool_and
+                                (
+                                    bool_and
+                                        (bool_not (i32_lt n 1i32))
+                                        (bool_not (i32_gt n 50331648i32))
+                                )
+                                (bool_and (i32_eq xn n) (i32_eq yn n));
+                            #if bool_not valid {
+                                (Buffer::buffer xn x, Buffer::buffer yn y, Result::err Buffer () ())
+                            } #else {
+                                #let size = n;
+                                #let (status, out) <- IO::arrayvlptx_new f32 size;
+                                #let _ <- check status;
+                                #let grid = i32_div (i32_add size 127i32) 128i32;
+                                #let ((x, y, out, _), status) <- #match kernel {
+                                    KernelEntry::per_call =>
+                                        IO::cu_launch_typed
+                                            plamo-math::inference_ptx::add
+                                            (x, y, out, n)
+                                            grid
+                                            1i32
+                                            1i32
+                                            128i32
+                                            1i32
+                                            1i32,
+                                    KernelEntry::resident entry =>
+                                        IO::cu_launch_loaded
+                                            plamo-math::inference_ptx::add
+                                            entry
+                                            (x, y, out, n)
+                                            grid
+                                            1i32
+                                            1i32
+                                            128i32
+                                            1i32
+                                            1i32,
+                                };
+                                #let _ <- check status;
+                                (
+                                    Buffer::buffer xn x,
+                                    Buffer::buffer yn y,
+                                    Result::ok Buffer () (Buffer::buffer size out)
+                                )
+                            }
+                        },
+                }
+            },
+    }
+}
+#pub #fn append_checked : (old : Buffer) ->
+    (x : Buffer) ->
+    (old_used : i32) ->
+    (keep : i32) ->
+    (dim : i32) ->
+    (Buffer, Buffer, Result Buffer ())
+    #with IO
+{ append_with_kernel old x old_used keep dim KernelEntry::per_call }
+#pub #fn append_with_kernel : (old : Buffer) ->
+    (x : Buffer) ->
+    (old_used : i32) ->
+    (keep : i32) ->
+    (dim : i32) ->
+    (kernel : KernelEntry) ->
+    (Buffer, Buffer, Result Buffer ())
+    #with IO
+{
+    #match old {
+        Buffer::buffer oldn old =>
+            {
+                #match x {
+                    Buffer::buffer xn x =>
+                        {
+                            #let valid = #if bool_not (i32_eq dim 128i32) { false } #else #if i32_lt
+                                old_used
+                                0i32 { false } #else #if bool_not
+                                (i32_lt old_used (plamo-math::shape::context_capacity ())) { false }
+                                #else #if i32_lt keep 0i32 { false } #else #if i32_gt keep old_used {
+                                false
+                            } #else {
+                                bool_and
+                                    (i32_eq xn dim)
+                                    (
+                                        i32_eq
+                                            oldn
+                                            (
+                                                i32_mul
+                                                    (
+                                                        #if i32_eq old_used 0i32 { 1i32 } #else {
+                                                            old_used
+                                                        }
+                                                    )
+                                                    dim
+                                            )
+                                    )
+                            };
+                            #if bool_not valid {
+                                (
+                                    Buffer::buffer oldn old,
+                                    Buffer::buffer xn x,
+                                    Result::err Buffer () ()
+                                )
+                            } #else {
+                                #let size = i32_mul (i32_add keep 1i32) dim;
+                                #let (status, out) <- IO::arrayvlptx_new f32 size;
+                                #let _ <- check status;
+                                #let grid = i32_div (i32_add size 127i32) 128i32;
+                                #let ((old, x, out, _, _, _), status) <- #match kernel {
+                                    KernelEntry::per_call =>
+                                        IO::cu_launch_typed
+                                            plamo-math::inference_ptx::append
+                                            (old, x, out, old_used, keep, dim)
+                                            grid
+                                            1i32
+                                            1i32
+                                            128i32
+                                            1i32
+                                            1i32,
+                                    KernelEntry::resident entry =>
+                                        IO::cu_launch_loaded
+                                            plamo-math::inference_ptx::append
+                                            entry
+                                            (old, x, out, old_used, keep, dim)
+                                            grid
+                                            1i32
+                                            1i32
+                                            128i32
+                                            1i32
+                                            1i32,
+                                };
+                                #let _ <- check status;
+                                (
+                                    Buffer::buffer oldn old,
+                                    Buffer::buffer xn x,
+                                    Result::ok Buffer () (Buffer::buffer size out)
+                                )
+                            }
+                        },
+                }
+            },
+    }
+}
+#pub #fn rotate_checked : (x : Buffer) ->
+    (table : Buffer) ->
+    (rows : i32) ->
+    (heads : i32) ->
+    (start : i32) ->
+    (Buffer, Buffer, Result Buffer ())
+    #with IO
+{ rotate_with_kernel x table rows heads start KernelEntry::per_call }
+#pub #fn rotate_with_kernel : (x : Buffer) ->
+    (table : Buffer) ->
+    (rows : i32) ->
+    (heads : i32) ->
+    (start : i32) ->
+    (kernel : KernelEntry) ->
+    (Buffer, Buffer, Result Buffer ())
+    #with IO
+{
+    #match x {
+        Buffer::buffer xn x =>
+            {
+                #match table {
+                    Buffer::buffer tablen table =>
+                        {
+                            #let valid = #if tokens rows {
+                                #if i32_lt heads 1i32 { false } #else #if i32_gt heads 16i32 {
+                                    false
+                                } #else #if i32_lt start 0i32 { false } #else #if i32_gt
+                                    start
+                                    (plamo-math::shape::context_capacity ()) { false } #else {
+                                    bool_and
+                                        (i32_eq xn (i32_mul (i32_mul rows heads) 128i32))
+                                        (
+                                            bool_and
+                                                (
+                                                    bool_not
+                                                        (
+                                                            i32_gt
+                                                                rows
+                                                                (
+                                                                    i32_sub
+                                                                        (
+                                                                            plamo-math::shape::context_capacity
+                                                                                ()
+                                                                        )
+                                                                        start
+                                                                )
+                                                        )
+                                                )
+                                                (
+                                                    bool_not
+                                                        (
+                                                            i32_lt
+                                                                tablen
+                                                                (
+                                                                    i32_mul
+                                                                        (i32_add start rows)
+                                                                        128i32
+                                                                )
+                                                        )
+                                                )
+                                        )
+                                }
+                            } #else { false };
+                            #if bool_not valid {
+                                (
+                                    Buffer::buffer xn x,
+                                    Buffer::buffer tablen table,
+                                    Result::err Buffer () ()
+                                )
+                            } #else {
+                                #let size = xn;
+                                #let (status, out) <- IO::arrayvlptx_new f32 size;
+                                #let _ <- check status;
+                                #let grid = i32_div (i32_add size 127i32) 128i32;
+                                #let ((x, table, out, _, _, _), status) <- #match kernel {
+                                    KernelEntry::per_call =>
+                                        IO::cu_launch_typed
+                                            plamo-math::inference_ptx::rotate
+                                            (x, table, out, rows, heads, start)
+                                            grid
+                                            1i32
+                                            1i32
+                                            128i32
+                                            1i32
+                                            1i32,
+                                    KernelEntry::resident entry =>
+                                        IO::cu_launch_loaded
+                                            plamo-math::inference_ptx::rotate
+                                            entry
+                                            (x, table, out, rows, heads, start)
+                                            grid
+                                            1i32
+                                            1i32
+                                            128i32
+                                            1i32
+                                            1i32,
+                                };
+                                #let _ <- check status;
+                                (
+                                    Buffer::buffer xn x,
+                                    Buffer::buffer tablen table,
+                                    Result::ok Buffer () (Buffer::buffer size out)
+                                )
+                            }
+                        },
+                }
+            },
+    }
+}
+#fn scores_checked : (q : Buffer) ->
+    (k : Buffer) ->
+    (rows : i32) ->
+    (heads : i32) ->
+    (used : i32) ->
+    (kernel : KernelEntry) ->
+    (Buffer, Buffer, Result Buffer ())
+    #with IO
+{
+    #match q {
+        Buffer::buffer qn q =>
+            {
+                #match k {
+                    Buffer::buffer kn k =>
+                        {
+                            #let valid = true;
+                            #if bool_not valid {
+                                (Buffer::buffer qn q, Buffer::buffer kn k, Result::err Buffer () ())
+                            } #else {
+                                #let size = i32_mul (i32_mul rows heads) used;
+                                #let (status, out) <- IO::arrayvlptx_new f32 size;
+                                #let _ <- check status;
+                                #let ((q, k, out, _, _, _), status) <- #match kernel {
+                                    KernelEntry::per_call =>
+                                        IO::cu_launch_typed
+                                            plamo-math::inference_ptx::scores
+                                            (q, k, out, rows, heads, used)
+                                            (i32_div (i32_add size 127i32) 128i32)
+                                            1i32
+                                            1i32
+                                            128i32
+                                            1i32
+                                            1i32,
+                                    KernelEntry::resident entry =>
+                                        IO::cu_launch_loaded
+                                            plamo-math::inference_ptx::scores
+                                            entry
+                                            (q, k, out, rows, heads, used)
+                                            (i32_div (i32_add size 127i32) 128i32)
+                                            1i32
+                                            1i32
+                                            128i32
+                                            1i32
+                                            1i32,
+                                };
+                                #let _ <- check status;
+                                (
+                                    Buffer::buffer qn q,
+                                    Buffer::buffer kn k,
+                                    Result::ok Buffer () (Buffer::buffer size out)
+                                )
+                            }
+                        },
+                }
+            },
+    }
+}
+#fn softmax_checked : (x : Buffer) ->
+    (rows : i32) ->
+    (heads : i32) ->
+    (used : i32) ->
+    (window : i32) ->
+    (scalar : KernelEntry) ->
+    (parallel_kernel : KernelEntry) ->
+    (Buffer, Result Buffer ())
+    #with IO
+{
+    #match x {
+        Buffer::buffer xn x =>
+            {
+                #let valid = true;
+                #if bool_not valid { (Buffer::buffer xn x, Result::err Buffer () ()) } #else {
+                    #let size = xn;
+                    #let (status, out) <- IO::arrayvlptx_new f32 size;
+                    #let _ <- check status;
+                    // Short rows use the scalar path; long rows give each score row a CTA.
+                    #let parallel = bool_and
+                        (bool_not (i32_lt used 64i32))
+                        (bool_not (i32_lt window 64i32));
+                    #let ((x, out, _, _, _, _), status) <- #if parallel {
+                        #match parallel_kernel {
+                            KernelEntry::per_call =>
+                                IO::cu_launch_typed
+                                    plamo-math::inference_ptx::softmax_parallel
+                                    (x, out, rows, heads, used, window)
+                                    (i32_mul rows heads)
+                                    1i32
+                                    1i32
+                                    128i32
+                                    1i32
+                                    1i32,
+                            KernelEntry::resident entry =>
+                                IO::cu_launch_loaded
+                                    plamo-math::inference_ptx::softmax_parallel
+                                    entry
+                                    (x, out, rows, heads, used, window)
+                                    (i32_mul rows heads)
+                                    1i32
+                                    1i32
+                                    128i32
+                                    1i32
+                                    1i32,
+                        }
+                    } #else {
+                        #match scalar {
+                            KernelEntry::per_call =>
+                                IO::cu_launch_typed
+                                    plamo-math::inference_ptx::softmax
+                                    (x, out, rows, heads, used, window)
+                                    (i32_div (i32_add size 127i32) 128i32)
+                                    1i32
+                                    1i32
+                                    128i32
+                                    1i32
+                                    1i32,
+                            KernelEntry::resident entry =>
+                                IO::cu_launch_loaded
+                                    plamo-math::inference_ptx::softmax
+                                    entry
+                                    (x, out, rows, heads, used, window)
+                                    (i32_div (i32_add size 127i32) 128i32)
+                                    1i32
+                                    1i32
+                                    128i32
+                                    1i32
+                                    1i32,
+                        }
+                    };
+                    #let _ <- check status;
+                    (Buffer::buffer xn x, Result::ok Buffer () (Buffer::buffer size out))
+                }
+            },
+    }
+}
+#fn context_checked : (v : Buffer) ->
+    (prob : Buffer) ->
+    (rows : i32) ->
+    (heads : i32) ->
+    (used : i32) ->
+    (kernel : KernelEntry) ->
+    (Buffer, Buffer, Result Buffer ())
+    #with IO
+{
+    #match v {
+        Buffer::buffer vn v =>
+            {
+                #match prob {
+                    Buffer::buffer probn prob =>
+                        {
+                            #let valid = true;
+                            #if bool_not valid {
+                                (
+                                    Buffer::buffer vn v,
+                                    Buffer::buffer probn prob,
+                                    Result::err Buffer () ()
+                                )
+                            } #else {
+                                #let size = i32_mul (i32_mul rows heads) 128i32;
+                                #let (status, out) <- IO::arrayvlptx_new f32 size;
+                                #let _ <- check status;
+                                #let ((v, prob, out, _, _, _), status) <- #match kernel {
+                                    KernelEntry::per_call =>
+                                        IO::cu_launch_typed
+                                            plamo-math::inference_ptx::context
+                                            (v, prob, out, rows, heads, used)
+                                            (i32_div (i32_add size 127i32) 128i32)
+                                            1i32
+                                            1i32
+                                            128i32
+                                            1i32
+                                            1i32,
+                                    KernelEntry::resident entry =>
+                                        IO::cu_launch_loaded
+                                            plamo-math::inference_ptx::context
+                                            entry
+                                            (v, prob, out, rows, heads, used)
+                                            (i32_div (i32_add size 127i32) 128i32)
+                                            1i32
+                                            1i32
+                                            128i32
+                                            1i32
+                                            1i32,
+                                };
+                                #let _ <- check status;
+                                (
+                                    Buffer::buffer vn v,
+                                    Buffer::buffer probn prob,
+                                    Result::ok Buffer () (Buffer::buffer size out)
+                                )
+                            }
+                        },
+                }
+            },
+    }
+}
+// Inputs are already rotated. Tail alignment, causal mask, one K/V head.
+// Keep this checked diagnostic route for independent full-prefix/cache tests.
+#pub #type AttentionEntries : Type[0] {
+    #pub entries : KernelEntry -> KernelEntry -> KernelEntry -> KernelEntry -> AttentionEntries,
+    #pub sequence : i64 -> i64 -> i64 -> i64 -> AttentionEntries,
+}
+#pub #fn attention_per_call : (unit : ()) -> AttentionEntries {
+    AttentionEntries::entries
+        KernelEntry::per_call
+        KernelEntry::per_call
+        KernelEntry::per_call
+        KernelEntry::per_call
+}
+#pub #fn attention_checked : (q : Buffer) ->
+    (k : Buffer) ->
+    (v : Buffer) ->
+    (rows : i32) ->
+    (heads : i32) ->
+    (used : i32) ->
+    (window : i32) ->
+    (Buffer, Buffer, Buffer, Result Buffer ())
+    #with IO
+{ attention_with_entries q k v rows heads used window (attention_per_call ()) }
+#pub #fn attention_with_entries : (q : Buffer) ->
+    (k : Buffer) ->
+    (v : Buffer) ->
+    (rows : i32) ->
+    (heads : i32) ->
+    (used : i32) ->
+    (window : i32) ->
+    (entries : AttentionEntries) ->
+    (Buffer, Buffer, Buffer, Result Buffer ())
+    #with IO
+{
+    #let (q, qn) = length q;
+    #let (k, kn) = length k;
+    #let (v, vn) = length v;
+    #let valid = #if tokens rows {
+        #if bool_and (i32_gte used 1i32) (i32_lte used (plamo-math::shape::context_capacity ())) {
+            #if i32_lt heads 1i32 { false } #else #if i32_gt heads 16i32 { false } #else #if i32_lt
+                window
+                1i32 { false } #else #if i32_gt window (plamo-math::shape::context_capacity ()) {
+                false
+            } #else #if i32_gt rows used { false } #else {
+                // Bound the F32 score buffer before multiplying its dimensions.
+                bool_and
+                    (i32_lte (i32_mul rows heads) (i32_div 536870911i32 used))
+                    (
+                        bool_and
+                            (i32_eq qn (i32_mul (i32_mul rows heads) 128i32))
+                            (bool_and (i32_eq kn (i32_mul used 128i32)) (i32_eq vn kn))
+                    )
+            }
+        } #else { false }
+    } #else { false };
+    #if bool_not valid { (q, k, v, Result::err Buffer () ()) } #else {
+        #match entries {
+            AttentionEntries::entries scores scalar parallel context =>
+                {
+                    #let (q, k, result) <- scores_checked q k rows heads used scores;
+                    #let scores <- require result;
+                    #let (scores, result) <- softmax_checked
+                        scores
+                        rows
+                        heads
+                        used
+                        window
+                        scalar
+                        parallel;
+                    #let prob <- require result;
+                    #let _ <- free scores;
+                    #let (v, prob, result) <- context_checked v prob rows heads used context;
+                    #let _ <- free prob;
+                    (q, k, v, result)
+                },
+            AttentionEntries::sequence scores scalar parallel context =>
+                attention_sequence_checked
+                    q
+                    k
+                    v
+                    rows
+                    heads
+                    used
+                    window
+                    scores
+                    scalar
+                    parallel
+                    context,
+        }
+    }
+}
+
+#fn attention_sequence_checked : (q : Buffer) ->
+    (k : Buffer) ->
+    (v : Buffer) ->
+    (rows : i32) ->
+    (heads : i32) ->
+    (used : i32) ->
+    (window : i32) ->
+    (scores_entry : i64) ->
+    (scalar_entry : i64) ->
+    (parallel_entry : i64) ->
+    (context_entry : i64) ->
+    (Buffer, Buffer, Buffer, Result Buffer ())
+    #with IO
+{
+    #match q {
+        Buffer::buffer qn q =>
+            {
+                #match k {
+                    Buffer::buffer kn k =>
+                        {
+                            #match v {
+                                Buffer::buffer vn v =>
+                                    {
+                                        #let vectors = i32_mul rows heads;
+                                        #let score_count = i32_mul vectors used;
+                                        #let out_count = i32_mul vectors 128i32;
+                                        #let score_grid = i32_div
+                                            (i32_add score_count 127i32)
+                                            128i32;
+                                        #let parallel = bool_and
+                                            (bool_not (i32_lt used 16i32))
+                                            (bool_not (i32_lt window 64i32));
+                                        #let softmax_grid = #if parallel { vectors } #else {
+                                            score_grid
+                                        };
+                                        #let (status, score) <- IO::arrayvlptx_new f32 score_count;
+                                        #let _ <- check status;
+                                        #let (status, prob) <- IO::arrayvlptx_new f32 score_count;
+                                        #let _ <- check status;
+                                        #let (status, out) <- IO::arrayvlptx_new f32 out_count;
+                                        #let _ <- check status;
+                                        #let ((q, k, v, score, prob, out, _, _, _, _), status) <-
+                                            #if parallel {
+                                            IO::cu_launch_loaded_sequence3
+                                                plamo-math::inference_ptx::attention_scores
+                                                plamo-math::inference_ptx::attention_softmax_parallel
+                                                plamo-math::inference_ptx::attention_context
+                                                scores_entry
+                                                parallel_entry
+                                                context_entry
+                                                (
+                                                    q,
+                                                    k,
+                                                    v,
+                                                    score,
+                                                    prob,
+                                                    out,
+                                                    rows,
+                                                    heads,
+                                                    used,
+                                                    window
+                                                )
+                                                score_grid
+                                                softmax_grid
+                                                vectors
+                                                128i32
+                                                1i32
+                                                1i32
+                                        } #else {
+                                            IO::cu_launch_loaded_sequence3
+                                                plamo-math::inference_ptx::attention_scores
+                                                plamo-math::inference_ptx::attention_softmax
+                                                plamo-math::inference_ptx::attention_context
+                                                scores_entry
+                                                scalar_entry
+                                                context_entry
+                                                (
+                                                    q,
+                                                    k,
+                                                    v,
+                                                    score,
+                                                    prob,
+                                                    out,
+                                                    rows,
+                                                    heads,
+                                                    used,
+                                                    window
+                                                )
+                                                score_grid
+                                                softmax_grid
+                                                vectors
+                                                128i32
+                                                1i32
+                                                1i32
+                                        };
+                                        #let _ <- check status;
+                                        #let _ <- IO::device_free score;
+                                        #let _ <- IO::device_free prob;
+                                        (
+                                            Buffer::buffer qn q,
+                                            Buffer::buffer kn k,
+                                            Buffer::buffer vn v,
+                                            Result::ok Buffer () (Buffer::buffer out_count out)
+                                        )
+                                    },
+                            }
+                        },
+                }
+            },
+    }
+}
+
+// Cache-coordinate table only: no arbitrary absolute start or host payload.
+// Rejection allocates and launches nothing; all accepted rows are initialized.
+#pub #fn rope_table_checked : (rows : i32) -> (full : bool) -> Result Buffer () #with IO {
+    #if bool_or (i32_lt rows 1i32) (i32_gt rows (plamo-math::shape::context_capacity ())) {
+        Result::err Buffer () ()
+    } #else {
+        #let size = i32_mul rows 128i32;
+        #let flag = #if full { 1i32 } #else { 0i32 };
+        #let (status, out) <- IO::arrayvlptx_new f32 size;
+        #let _ <- check status;
+        #let ((out, _, _), status) <- IO::cu_launch_typed
+            plamo-math::inference_ptx::rope_table
+            (out, rows, flag)
+            (i32_div (i32_add (i32_mul rows 64i32) 127i32) 128i32)
+            1i32
+            1i32
+            128i32
+            1i32
+            1i32;
+        #let _ <- check status;
+        Result::ok Buffer () (Buffer::buffer size out)
+    }
+}

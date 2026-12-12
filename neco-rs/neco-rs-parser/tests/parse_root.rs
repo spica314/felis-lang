@@ -14,6 +14,7 @@ fn parses_package_fixtures() {
     let root = repo_root().join("tests/testcases");
     let entries = std::fs::read_dir(&root).expect("testcases dir");
 
+    let mut paths = Vec::new();
     for entry in entries {
         let path = entry.expect("testcase entry").path();
         if !path.join("neco-package.json").exists() {
@@ -26,10 +27,69 @@ fn parses_package_fixtures() {
         {
             continue;
         }
-
-        parse_root(&path)
-            .unwrap_or_else(|error| panic!("fixture `{}` should parse: {error}", path.display()));
+        paths.push(path);
     }
+    paths.sort();
+    for (path, result) in parse_fixture_paths(&paths) {
+        result.unwrap_or_else(|error| panic!("fixture `{}` should parse: {error}", path.display()));
+    }
+}
+
+// Each worker owns its parser state and only reads fixture inputs. No parsed
+// result or artifact is reused, and every fixture is checked before reporting.
+fn parse_fixture_paths(paths: &[PathBuf]) -> Vec<(PathBuf, neco_rs_parser::Result<()>)> {
+    let workers = std::thread::available_parallelism()
+        .map_or(1, usize::from)
+        .min(8);
+    let chunk_size = paths.len().div_ceil(workers).max(1);
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = paths
+            .chunks(chunk_size)
+            .map(|chunk| {
+                scope.spawn(move || {
+                    chunk
+                        .iter()
+                        .map(|path| (path.clone(), parse_root(path).map(|_| ())))
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .flat_map(|handle| handle.join().expect("fixture parse worker panicked"))
+            .collect()
+    })
+}
+
+#[test]
+fn fixture_parse_workers_keep_each_rejection_and_success() {
+    let fixtures = repo_root().join("tests/testcases");
+    let paths = [
+        fixtures.join("i32-ops"),
+        fixtures.join("manifest-invalid/duplicate-dependency-entry"),
+        fixtures.join("manifest-invalid/unknown-package-field"),
+        fixtures.join("panic-basic"),
+    ];
+    let results = parse_fixture_paths(&paths);
+    assert_eq!(results.len(), paths.len());
+    for ((path, result), expected) in results.into_iter().zip(paths.iter()) {
+        assert_eq!(&path, expected);
+        match path.file_name().unwrap().to_str().unwrap() {
+            "duplicate-dependency-entry" => {
+                assert!(
+                    result
+                        .unwrap_err()
+                        .to_string()
+                        .contains("duplicate dependency")
+                );
+            }
+            "unknown-package-field" => {
+                assert!(result.unwrap_err().to_string().contains("unknown field"));
+            }
+            _ => result.unwrap(),
+        }
+    }
+    assert!(parse_fixture_paths(&[]).is_empty());
 }
 
 #[test]
@@ -253,4 +313,80 @@ fn rejects_unterminated_block_comment() {
         error.to_string().contains("unterminated block comment"),
         "unexpected error: {error}"
     );
+}
+
+#[test]
+fn validates_native_soname_fixtures() {
+    let ParsedRoot::Package(package) =
+        parse_root(repo_root().join("tests/testcases/native-sonames")).unwrap()
+    else {
+        panic!("package");
+    };
+    assert_eq!(
+        package.manifest.native_sonames().unwrap(),
+        ["libc.so.6", "libm.so.6", "libc.so.6"]
+    );
+    for (name, diagnostic) in [
+        ("sonames-unknown", "has no known SONAME"),
+        ("sonames-unlisted", "not listed"),
+        ("sonames-empty", "must be nonempty"),
+        ("sonames-nul", "no NUL"),
+        ("sonames-slash", "path separators"),
+        ("sonames-backslash", "path separators"),
+        ("sonames-value-type", "must be a string"),
+        ("sonames-object-type", "must be a JSON object"),
+        ("libraries-nul", "bare linker library name"),
+        ("sonames-workspace", "package-only fields"),
+    ] {
+        let path = repo_root()
+            .join("tests/testcases/manifest-invalid")
+            .join(name);
+        let error = parse_root(&path).unwrap_err().to_string();
+        assert!(error.contains(diagnostic), "{name}: {error}");
+        assert!(error.contains("neco-package.json"), "{name}: {error}");
+    }
+}
+
+#[test]
+fn book_mathematical_sources_parse_without_claiming_proof_checking() {
+    use neco_rs_parser::Item;
+    // These are AST declaration inventories, not evidence of valid proofs.
+    // Keep names (including duplicates) so equal counts cannot hide replacements
+    // or a declaration being classified as the wrong kind of item.
+    for (path, props, theorems) in [
+        (
+            "std/std_math/src/math/eq/eq.fe",
+            &["Eq"][..],
+            &["eq_congr", "eq_sym", "eq_trans", "eq_transport"][..],
+        ),
+        ("std/std_math/src/math/nat/nat.fe", &[][..], &[][..]),
+        (
+            "std/std_math/src/math/nat/nat_add.fe",
+            &[][..],
+            &[
+                "nat_add_assoc",
+                "nat_add_comm",
+                "nat_add_x_succ_y_eq_succ_add_x_y",
+                "nat_add_x_zero_eq_x",
+                "nat_add_zero_x_eq_x",
+            ][..],
+        ),
+    ] {
+        let source = std::fs::read_to_string(repo_root().join(path)).unwrap();
+        let (_, parsed) = parse_source(&source).unwrap();
+        let items = parsed.unwrap().items;
+        let mut actual_props = Vec::new();
+        let mut actual_theorems = Vec::new();
+        for item in &items {
+            match item {
+                Item::Prop(prop) => actual_props.push(prop.name.name.as_str()),
+                Item::Theorem(theorem) => actual_theorems.push(theorem.name.name.as_str()),
+                _ => {}
+            }
+        }
+        actual_props.sort_unstable();
+        actual_theorems.sort_unstable();
+        assert_eq!(actual_props, props, "{path}: proposition declarations");
+        assert_eq!(actual_theorems, theorems, "{path}: theorem declarations");
+    }
 }

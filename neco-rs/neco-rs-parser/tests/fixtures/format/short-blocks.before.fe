@@ -1,0 +1,24 @@
+#fn unit:(){()}
+#fn identity:(x:i32) -> i32{x}
+#fn tuple:(){(1i32,2i32,)}
+#fn access:(){receiver.field.>method}
+#fn apply:(){call (nested x) y[Type[0]]}
+#theorem proof:Prop{witness}
+#fn branches:(){#if condition{yes}#else{no}}
+#fn block:(){#let value={call x};value}
+#fn matched:(){#match x{_=>{answer},}}
+#fn statement:(){call x;}
+#fn binding:(){#let x=1i32;x}
+#fn control:(){#return x;}
+#fn comments:(){/*keep*/x}
+#fn line:(){x// keep line
+}
+#fn nested_comment:(){(call /*keep*/x)}
+#fn multiline_literal:(){"first
+second"}
+#struct Single:Type[0]{value:i32,}
+#type One:Type[0]{one:One,}
+#trait Trait:Type[0]{method:i32 -> i32,}
+#impl Trait Thing{#fn method:(x:i32) -> i32{x}}
+#fn record:(){Point{x=1i32,}}
+#fn nested:(){{x}}

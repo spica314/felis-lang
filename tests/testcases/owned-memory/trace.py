@@ -9,6 +9,23 @@ import os
 import resource
 import signal
 import sys
+import struct
+
+# Optional source-only accounting for libc-start fixtures: loader mappings are
+# outside the generated program and must never receive the ENOMEM injection.
+program_only = "--program-only" in sys.argv[4:]
+allocation_sites = "--allocation-sites" in sys.argv[4:]
+code_ranges = []
+if program_only:
+    with open(sys.argv[1], "rb") as executable:
+        elf = executable.read()
+    assert elf[:6] == b"\x7fELF\x02\x01"
+    phoff = struct.unpack_from("<Q", elf, 32)[0]
+    phsize, phnum = struct.unpack_from("<HH", elf, 54)
+    for index in range(phnum):
+        kind, flags, _, address, _, _, size, _ = struct.unpack_from("<IIQQQQQQ", elf, phoff + index * phsize)
+        if kind == 1 and flags & 1:
+            code_ranges.append((address, address + size))
 
 libc = ctypes.CDLL(None, use_errno=True)
 libc.ptrace.restype = ctypes.c_long
@@ -37,13 +54,19 @@ try:
     entering = True
     allocations = frees = attempts = 0
     live = {}
+    # Explicit migration observation only. Ordinary ownership tests keep strict
+    # rejection of repeated unmaps; globals in the legacy source can alias slots.
+    observe_aliases = os.environ.get("NECO_RS_OBSERVE_GLOBAL_ALIASES") == "1"
+    released = {}
+    repeated_unmaps = 0
     pending = None
     injected = int(sys.argv[2]) if len(sys.argv) > 2 else 0
+    expected_live = int(sys.argv[3]) if len(sys.argv) > 3 else 0
     while True:
         trace(24, pid)  # SYSCALL
         _, status = os.waitpid(pid, 0)
         if os.WIFEXITED(status):
-            assert not live, f"live allocations on normal exit: {live}"
+            assert len(live) == expected_live, f"unexpected live allocations on normal exit: {live}"
             outcome = {"exit": os.WEXITSTATUS(status)}
             break
         if os.WIFSIGNALED(status):
@@ -60,9 +83,12 @@ try:
         regs = Registers()
         trace(12, pid, 0, ctypes.byref(regs))  # GETREGS
         if entering:
-            pending = (regs.orig_rax, regs.rdi, regs.rsi)
-            if regs.orig_rax == 9:
+            selected = not program_only or any(start <= regs.rip - 2 < end for start, end in code_ranges)
+            pending = (regs.orig_rax if selected else None, regs.rdi, regs.rsi)
+            if selected and regs.orig_rax == 9:
                 attempts += 1
+                if allocation_sites:
+                    print(f"allocation-site {attempts} {len(live)} {regs.rsi}", file=sys.stderr)
                 if attempts == injected:
                     regs.orig_rax = 0xffffffffffffffff
                     trace(13, pid, 0, ctypes.byref(regs))
@@ -75,14 +101,24 @@ try:
                 elif regs.rax < 0xfffffffffffff000:
                     assert regs.rax not in live, "overlapping allocation"
                     live[regs.rax] = size
+                    if observe_aliases:
+                        released.pop(regs.rax, None)
                     allocations += 1
             elif syscall == 11:
-                assert address in live, "unmap of non-owned/already freed memory"
-                assert live.pop(address) == size, "unmap size mismatch"
+                if observe_aliases and address not in live:
+                    assert released.get(address) == size, "unmap of unknown memory"
+                    repeated_unmaps += 1
+                else:
+                    assert address in live, "unmap of non-owned/already freed memory"
+                    assert live.pop(address) == size, "unmap size mismatch"
+                    if observe_aliases:
+                        released[address] = size
                 assert regs.rax == 0, "munmap failed"
                 frees += 1
         entering = not entering
     outcome.update(allocations=allocations, frees=frees, live=len(live), attempts=attempts)
+    if observe_aliases:
+        outcome.update(repeated_unmaps=repeated_unmaps)
     print(json.dumps(outcome, sort_keys=True))
 finally:
     try:

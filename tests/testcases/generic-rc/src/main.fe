@@ -1,0 +1,68 @@
+#use std_core::primitive::rc::Rc;
+#use std_core::primitive::rc::RcPayload;
+#use std_core::primitive::rc::rc_new;
+#use std_core::primitive::rc::rc_share;
+#use std_core::primitive::rc::rc_read;
+#use std_core::primitive::rc::rc_read_shared;
+#use std_core::primitive::rc::rc_release;
+#use std_core::Copy;
+#use std_core::io::IO;
+#use std_core::primitive::i32::i32;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_eq;
+#fn share : (t : Type[0]) -> (x : Rc t) -> (Rc t, Rc t) #requires RcPayload t { rc_share t x }
+#fn release : (t : Type[0]) -> (x : Rc t) -> () #requires RcPayload t { rc_release t x }
+#fn read : (t : Type[0]) -> (x : Rc t) -> (Rc t, t) #requires RcPayload t #requires Copy t {
+    rc_read t x
+}
+#fn shared : (t : Type[0]) -> (x : Rc t) -> (Rc t, t) #requires RcPayload t { rc_read_shared t x }
+#fn forward : (t : Type[0]) -> (x : Rc t) -> (Rc t, t) #requires RcPayload t { shared t x }
+#type List : Type[0] {
+    end : List,
+    cons : Rc i32 -> Rc List -> List,
+}
+#bind_builtin "rc_read:List" #as list_read;
+#fn sum : (xs : Rc List) -> i32 {
+    #let (xs, v) = forward List xs;
+    release List xs;
+    #match v {
+        List::end => 0i32,
+        List::cons head tail =>
+            {
+                #let (head, n) = read i32 head;
+                release i32 head;
+                i32_add n (sum tail)
+            },
+    }
+}
+#entrypoint main;
+#fn main : () #with IO {
+    #let xs = rc_new
+        List
+        (
+            List::cons
+                (rc_new i32 17i32)
+                (rc_new List (List::cons (rc_new i32 20i32) (rc_new List List::end)))
+        );
+    #let (xs, ys) = share List xs;
+    #let n = sum xs;
+    // Existing type-specific read remains compatible with the new generic API.
+    #let (ys, v) = list_read ys;
+    release List ys;
+    #let m = #match v {
+        List::end => 0i32,
+        List::cons head tail =>
+            {
+                #let (head, n) = read i32 head;
+                release i32 head;
+                i32_add n (sum tail)
+            },
+    };
+    #if i32_eq n m {
+        #let _ <- IO::sys_exit n;
+        ()
+    } #else {
+        #let _ <- IO::panic "generic RC mismatch";
+        ()
+    }
+}

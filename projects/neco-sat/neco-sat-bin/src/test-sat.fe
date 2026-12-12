@@ -24,29 +24,64 @@
     #let clause_starts = array_set clause_starts 1i32 2i32;
     #let clause_ends = array_set clause_ends 1i32 4i32;
 
-    #let (assignments, lit_vars, lit_negated, clause_starts, clause_ends, found) = solve assignments lit_vars lit_negated clause_starts clause_ends 2i32 2i32;
-    #if i32_eq found 1i32 {} #else { #let _ : () <- IO::sys_exit 1i32; };
+    #let (assignments, lit_vars, lit_negated, clause_starts, clause_ends, found) = solve
+        assignments
+        lit_vars
+        lit_negated
+        clause_starts
+        clause_ends
+        2i32
+        2i32;
+    #if i32_eq found 1i32 {} #else {
+        #let _ : () <- IO::sys_exit 1i32;
+    };
 
     #let clause_ends = array_set clause_ends 0i32 1i32;
     #let clause_starts = array_set clause_starts 1i32 1i32;
     #let clause_ends = array_set clause_ends 1i32 2i32;
     #let lit_negated = array_set lit_negated 0i32 1i32;
     #let lit_negated = array_set lit_negated 1i32 1i32;
-    #let (assignments, lit_vars, lit_negated, clause_starts, clause_ends, first_found) = solve assignments lit_vars lit_negated clause_starts clause_ends 2i32 2i32;
+    #let (assignments, lit_vars, lit_negated, clause_starts, clause_ends, first_found) = solve
+        assignments
+        lit_vars
+        lit_negated
+        clause_starts
+        clause_ends
+        2i32
+        2i32;
     #let (assignments, first_a) = array_get assignments 0i32;
     #let (assignments, first_b) = array_get assignments 1i32;
-    #if i32_eq first_found 1i32 {} #else { #let _ : () <- IO::sys_exit 2i32; };
-    #if i32_eq first_a 0i32 {} #else { #let _ : () <- IO::sys_exit 3i32; };
-    #if i32_eq first_b 0i32 {} #else { #let _ : () <- IO::sys_exit 4i32; };
+    #if i32_eq first_found 1i32 {} #else {
+        #let _ : () <- IO::sys_exit 2i32;
+    };
+    #if i32_eq first_a 0i32 {} #else {
+        #let _ : () <- IO::sys_exit 3i32;
+    };
+    #if i32_eq first_b 0i32 {} #else {
+        #let _ : () <- IO::sys_exit 4i32;
+    };
 
     #let lit_negated = array_set lit_negated 0i32 0i32;
     #let lit_negated = array_set lit_negated 1i32 0i32;
-    #let (assignments, lit_vars, lit_negated, clause_starts, clause_ends, last_found) = solve assignments lit_vars lit_negated clause_starts clause_ends 2i32 2i32;
+    #let (assignments, lit_vars, lit_negated, clause_starts, clause_ends, last_found) = solve
+        assignments
+        lit_vars
+        lit_negated
+        clause_starts
+        clause_ends
+        2i32
+        2i32;
     #let (assignments, last_a) = array_get assignments 0i32;
     #let (assignments, last_b) = array_get assignments 1i32;
-    #if i32_eq last_found 1i32 {} #else { #let _ : () <- IO::sys_exit 5i32; };
-    #if i32_eq last_a 1i32 {} #else { #let _ : () <- IO::sys_exit 6i32; };
-    #if i32_eq last_b 1i32 {} #else { #let _ : () <- IO::sys_exit 7i32; };
+    #if i32_eq last_found 1i32 {} #else {
+        #let _ : () <- IO::sys_exit 5i32;
+    };
+    #if i32_eq last_a 1i32 {} #else {
+        #let _ : () <- IO::sys_exit 6i32;
+    };
+    #if i32_eq last_b 1i32 {} #else {
+        #let _ : () <- IO::sys_exit 7i32;
+    };
 
     array_free assignments;
     array_free lit_vars;

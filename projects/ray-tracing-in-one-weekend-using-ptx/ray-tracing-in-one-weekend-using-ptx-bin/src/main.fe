@@ -1,5 +1,7 @@
+#use std_core::random::ptx::xorshift32;
 #use std_core::io::IO;
 #use std_core::io::FileDescriptor;
+#use std_core::io::StandardDescriptor;
 #use std_core::ptx::PTX;
 #use std_core::ptx::ctaid_x;
 #use std_core::ptx::ctaid_y;
@@ -53,7 +55,11 @@
 }
 
 #fn vec3 : (x : f32) -> (y : f32) -> (z : f32) -> Vec3 #with PTX {
-    Vec3 { x = x, y = y, z = z }
+    Vec3 {
+        x = x,
+        y = y,
+        z = z
+    }
 }
 
 #fn vec3_add : (a : Vec3) -> (b : Vec3) -> Vec3 #with PTX {
@@ -72,9 +78,7 @@
     vec3 (f32_sub 0.0f32 v.x) (f32_sub 0.0f32 v.y) (f32_sub 0.0f32 v.z)
 }
 
-#fn vec3_div : (v : Vec3) -> (t : f32) -> Vec3 #with PTX {
-    vec3_mul (f32_div 1.0f32 t) v
-}
+#fn vec3_div : (v : Vec3) -> (t : f32) -> Vec3 #with PTX { vec3_mul (f32_div 1.0f32 t) v }
 
 #fn vec3_dot : (a : Vec3) -> (b : Vec3) -> f32 #with PTX {
     f32_add (f32_add (f32_mul a.x b.x) (f32_mul a.y b.y)) (f32_mul a.z b.z)
@@ -87,17 +91,11 @@
         (f32_sub (f32_mul a.x b.y) (f32_mul a.y b.x))
 }
 
-#fn vec3_length : (v : Vec3) -> f32 #with PTX {
-    f32_sqrt (vec3_dot v v)
-}
+#fn vec3_length : (v : Vec3) -> f32 #with PTX { f32_sqrt (vec3_dot v v) }
 
-#fn vec3_length_squared : (v : Vec3) -> f32 #with PTX {
-    vec3_dot v v
-}
+#fn vec3_length_squared : (v : Vec3) -> f32 #with PTX { vec3_dot v v }
 
-#fn unit_vector : (v : Vec3) -> Vec3 #with PTX {
-    vec3_div v (vec3_length v)
-}
+#fn unit_vector : (v : Vec3) -> Vec3 #with PTX { vec3_div v (vec3_length v) }
 
 #fn ray_at : (ray : Ray) -> (t : f32) -> Vec3 #with PTX {
     vec3_add ray.origin (vec3_mul t ray.direction)
@@ -111,21 +109,31 @@
     f32_sub (f32_mul h h) (f32_mul a c)
 }
 
-#fn sphere_root : (center : Vec3) -> (radius : f32) -> (ray : Ray) -> (discriminant : f32) -> f32 #with PTX {
+#fn sphere_root : (center : Vec3) -> (radius : f32) -> (ray : Ray) -> (discriminant : f32) -> f32
+    #with PTX
+{
     #let oc : Vec3 = vec3_sub center ray.origin;
     #let a : f32 = vec3_dot ray.direction ray.direction;
     #let h : f32 = vec3_dot ray.direction oc;
     f32_div (f32_sub h (f32_sqrt discriminant)) a
 }
 
-#fn sphere_root_far : (center : Vec3) -> (radius : f32) -> (ray : Ray) -> (discriminant : f32) -> f32 #with PTX {
+#fn sphere_root_far : (center : Vec3) ->
+    (radius : f32) ->
+    (ray : Ray) ->
+    (discriminant : f32) ->
+    f32
+    #with PTX
+{
     #let oc : Vec3 = vec3_sub center ray.origin;
     #let a : f32 = vec3_dot ray.direction ray.direction;
     #let h : f32 = vec3_dot ray.direction oc;
     f32_div (f32_add h (f32_sqrt discriminant)) a
 }
 
-#fn sphere_normal : (center : Vec3) -> (radius : f32) -> (ray : Ray) -> (t : f32) -> Vec3 #with PTX {
+#fn sphere_normal : (center : Vec3) -> (radius : f32) -> (ray : Ray) -> (t : f32) -> Vec3
+    #with PTX
+{
     #let hit_point : Vec3 = ray_at ray t;
     vec3_div (vec3_sub hit_point center) radius
 }
@@ -137,12 +145,6 @@
     #let red : f32 = f32_add white_weight (f32_mul a 0.5f32);
     #let green : f32 = f32_add white_weight (f32_mul a 0.7f32);
     vec3 red green 1.0f32
-}
-
-#fn xorshift32 : (state : i32) -> i32 #with PTX {
-    #let x1 : i32 = i32_xor state (i32_shl state 13i32);
-    #let x2 : i32 = i32_xor x1 (i32_shr x1 17i32);
-    i32_xor x2 (i32_shl x2 5i32)
 }
 
 #fn random_unit : (state : i32) -> f32 #with PTX {
@@ -169,10 +171,16 @@
     #loop (current_state : i32 = state) {
         #let state_x : i32 = xorshift32 current_state;
         #let state_y : i32 = xorshift32 state_x;
-        #let p : Vec3 = vec3 (random_signed_unit_from_state state_x) (random_signed_unit_from_state state_y) 0.0f32;
+        #let p : Vec3 = vec3
+            (random_signed_unit_from_state state_x)
+            (random_signed_unit_from_state state_y)
+            0.0f32;
         #let lensq : f32 = vec3_length_squared p;
         #if f32_lt lensq 1.0f32 {
-            #break RandomVec3 { value = p, state = state_y };
+            #break RandomVec3 {
+                value = p,
+                state = state_y
+            };
         } #else {
             #continue state_y;
         };
@@ -184,12 +192,18 @@
         #let state_x : i32 = xorshift32 current_state;
         #let state_y : i32 = xorshift32 state_x;
         #let state_z : i32 = xorshift32 state_y;
-        #let p : Vec3 = vec3 (random_signed_unit_from_state state_x) (random_signed_unit_from_state state_y) (random_signed_unit_from_state state_z);
+        #let p : Vec3 = vec3
+            (random_signed_unit_from_state state_x)
+            (random_signed_unit_from_state state_y)
+            (random_signed_unit_from_state state_z);
         #let lensq : f32 = vec3_length_squared p;
         #if f32_lt 0.000001f32 lensq {
             #if f32_gte 1.0f32 lensq {
                 #let unit : Vec3 = vec3_div p (f32_sqrt lensq);
-                #break RandomVec3 { value = unit, state = state_z };
+                #break RandomVec3 {
+                    value = unit,
+                    state = state_z
+                };
             } #else {
                 #continue state_z;
             };
@@ -201,43 +215,50 @@
 
 #fn random_on_hemisphere : (normal : Vec3) -> (state : i32) -> RandomVec3 #with PTX {
     #let random : RandomVec3 = random_unit_vector state;
-    #let value : Vec3 = #if f32_lt (vec3_dot random.value normal) 0.0f32 {
-        vec3_neg random.value
-    } #else { random.value };
-    RandomVec3 { value = value, state = random.state }
+    #let value : Vec3 = #if f32_lt (vec3_dot random.value normal) 0.0f32 { vec3_neg random.value }
+        #else { random.value };
+    RandomVec3 {
+        value = value,
+        state = random.state
+    }
 }
 
 #fn random_lambertian_direction : (normal : Vec3) -> (state : i32) -> RandomVec3 #with PTX {
     #let random : RandomVec3 = random_unit_vector state;
-    RandomVec3 { value = vec3_add normal random.value, state = random.state }
+    RandomVec3 {
+        value = vec3_add normal random.value,
+        state = random.state
+    }
 }
 
 #fn reflect : (v : Vec3) -> (normal : Vec3) -> Vec3 #with PTX {
     vec3_sub v (vec3_mul (f32_mul 2.0f32 (vec3_dot v normal)) normal)
 }
 
-#fn f32_min : (a : f32) -> (b : f32) -> f32 #with PTX {
-    #if f32_lt a b { a } #else { b }
-}
+#fn f32_min : (a : f32) -> (b : f32) -> f32 #with PTX { #if f32_lt a b { a } #else { b } }
 
-#fn f32_max : (a : f32) -> (b : f32) -> f32 #with PTX {
-    #if f32_lt b a { a } #else { b }
-}
+#fn f32_max : (a : f32) -> (b : f32) -> f32 #with PTX { #if f32_lt b a { a } #else { b } }
 
 #fn refract : (uv : Vec3) -> (normal : Vec3) -> (etai_over_etat : f32) -> Vec3 #with PTX {
     #let cos_theta : f32 = f32_min (vec3_dot (vec3_neg uv) normal) 1.0f32;
     #let r_out_perp : Vec3 = vec3_mul etai_over_etat (vec3_add uv (vec3_mul cos_theta normal));
-    #let parallel_len_squared : f32 = f32_max (f32_sub 1.0f32 (vec3_length_squared r_out_perp)) 0.0f32;
+    #let parallel_len_squared : f32 = f32_max
+        (f32_sub 1.0f32 (vec3_length_squared r_out_perp))
+        0.0f32;
     #let r_out_parallel : Vec3 = vec3_mul (f32_sub 0.0f32 (f32_sqrt parallel_len_squared)) normal;
     vec3_add r_out_perp r_out_parallel
 }
 
 #fn reflectance : (cosine : f32) -> (refraction_index : f32) -> f32 #with PTX {
-    #let r0_base : f32 = f32_div (f32_sub 1.0f32 refraction_index) (f32_add 1.0f32 refraction_index);
+    #let r0_base : f32 = f32_div
+        (f32_sub 1.0f32 refraction_index)
+        (f32_add 1.0f32 refraction_index);
     #let r0 : f32 = f32_mul r0_base r0_base;
     #let one_minus_cosine : f32 = f32_sub 1.0f32 cosine;
     #let one_minus_cosine2 : f32 = f32_mul one_minus_cosine one_minus_cosine;
-    #let one_minus_cosine5 : f32 = f32_mul (f32_mul one_minus_cosine2 one_minus_cosine2) one_minus_cosine;
+    #let one_minus_cosine5 : f32 = f32_mul
+        (f32_mul one_minus_cosine2 one_minus_cosine2)
+        one_minus_cosine;
     f32_add r0 (f32_mul (f32_sub 1.0f32 r0) one_minus_cosine5)
 }
 
@@ -248,25 +269,17 @@
     i32_add (i32_add (i32_add x_part y_part) sample_part) 89173i32
 }
 
-#fn color_byte : (value : f32) -> i32 #with PTX {
-    i32_from_f32 (f32_mul 255.999f32 value)
-}
+#fn color_byte : (value : f32) -> i32 #with PTX { i32_from_f32 (f32_mul 255.999f32 value) }
 
-#fn linear_to_gamma : (linear_component : f32) -> f32 #with PTX {
-    f32_sqrt linear_component
-}
+#fn linear_to_gamma : (linear_component : f32) -> f32 #with PTX { f32_sqrt linear_component }
 
-#fn color_byte_host : (value : f32) -> i32 {
-    i32_from_f32 (f32_mul 255.999f32 value)
-}
+#fn color_byte_host : (value : f32) -> i32 { i32_from_f32 (f32_mul 255.999f32 value) }
 
 #fn pixel_base_ptx : (x : i32) -> (y : i32) -> i32 #with PTX {
     i32_mul (i32_add (i32_mul y 6016i32) x) 3i32
 }
 
-#fn pixel_base : (x : i32) -> (y : i32) -> i32 {
-    i32_mul (i32_add (i32_mul y 6016i32) x) 3i32
-}
+#fn pixel_base : (x : i32) -> (y : i32) -> i32 { i32_mul (i32_add (i32_mul y 6016i32) x) 3i32 }
 
 #fn camera_ray : (sample_x : f32) -> (sample_y : f32) -> (seed : i32) -> Ray #with PTX {
     #let image_width : f32 = 6016.0f32;
@@ -287,14 +300,29 @@
     #let viewport_v : Vec3 = vec3_mul viewport_height (vec3_neg v);
     #let pixel_delta_u : Vec3 = vec3_div viewport_u image_width;
     #let pixel_delta_v : Vec3 = vec3_div viewport_v image_height;
-    #let viewport_upper_left : Vec3 = vec3_sub (vec3_sub (vec3_sub center (vec3_mul focus_dist w)) (vec3_div viewport_u 2.0f32)) (vec3_div viewport_v 2.0f32);
-    #let pixel00_loc : Vec3 = vec3_add viewport_upper_left (vec3_mul 0.5f32 (vec3_add pixel_delta_u pixel_delta_v));
-    #let pixel_sample : Vec3 = vec3_add pixel00_loc (vec3_add (vec3_mul sample_x pixel_delta_u) (vec3_mul sample_y pixel_delta_v));
+    #let viewport_upper_left : Vec3 = vec3_sub
+        (vec3_sub (vec3_sub center (vec3_mul focus_dist w)) (vec3_div viewport_u 2.0f32))
+        (vec3_div viewport_v 2.0f32);
+    #let pixel00_loc : Vec3 = vec3_add
+        viewport_upper_left
+        (vec3_mul 0.5f32 (vec3_add pixel_delta_u pixel_delta_v));
+    #let pixel_sample : Vec3 = vec3_add
+        pixel00_loc
+        (vec3_add (vec3_mul sample_x pixel_delta_u) (vec3_mul sample_y pixel_delta_v));
     #let disk_sample : RandomVec3 = random_in_unit_disk seed;
     #let defocus_disk_u : Vec3 = vec3_mul defocus_radius u;
     #let defocus_disk_v : Vec3 = vec3_mul defocus_radius v;
-    #let ray_origin : Vec3 = vec3_add center (vec3_add (vec3_mul disk_sample.value.x defocus_disk_u) (vec3_mul disk_sample.value.y defocus_disk_v));
-    Ray { origin = ray_origin, direction = vec3_sub pixel_sample ray_origin }
+    #let ray_origin : Vec3 = vec3_add
+        center
+        (
+            vec3_add
+                (vec3_mul disk_sample.value.x defocus_disk_u)
+                (vec3_mul disk_sample.value.y defocus_disk_v)
+        );
+    Ray {
+        origin = ray_origin,
+        direction = vec3_sub pixel_sample ray_origin
+    }
 }
 
 #struct HitRecord : Type[0] {
@@ -312,7 +340,17 @@
     xorshift32 (i32_add (i32_add (i32_mul a 1973i32) (i32_mul b 9277i32)) 89173i32)
 }
 
-#fn hit_sphere_record : (center : Vec3) -> (radius : f32) -> (material : i32) -> (albedo : Vec3) -> (fuzz : f32) -> (refraction_index : f32) -> (ray : Ray) -> (record : HitRecord) -> HitRecord #with PTX {
+#fn hit_sphere_record : (center : Vec3) ->
+    (radius : f32) ->
+    (material : i32) ->
+    (albedo : Vec3) ->
+    (fuzz : f32) ->
+    (refraction_index : f32) ->
+    (ray : Ray) ->
+    (record : HitRecord) ->
+    HitRecord
+    #with PTX
+{
     #let discriminant : f32 = sphere_discriminant center radius ray;
     #if f32_gte discriminant 0.0f32 {
         #let root_near : f32 = sphere_root center radius ray discriminant;
@@ -326,9 +364,14 @@
                 #let normal : Vec3 = #if front { outward_normal } #else { vec3_neg outward_normal };
                 #let front_face : i32 = #if front { 1i32 } #else { 0i32 };
                 HitRecord {
-                    hit_anything = 1i32, hit_t = t, hit_normal = normal,
-                    hit_material = material, hit_albedo = albedo, hit_fuzz = fuzz,
-                    hit_front_face = front_face, hit_refraction_index = refraction_index,
+                    hit_anything = 1i32,
+                    hit_t = t,
+                    hit_normal = normal,
+                    hit_material = material,
+                    hit_albedo = albedo,
+                    hit_fuzz = fuzz,
+                    hit_front_face = front_face,
+                    hit_refraction_index = refraction_index,
                 }
             } #else { record }
         } #else { record }
@@ -347,18 +390,48 @@
 }
 
 #fn ray_color_diffuse : (ray : Ray) -> (seed : i32) -> Vec3 #with PTX {
-    #loop (current_ray : Ray = ray) (attenuation : Vec3 = vec3 1.0f32 1.0f32 1.0f32) (current_seed : i32 = seed) (current_depth : i32 = 0i32) {
-        #if i32_gte current_depth 50i32 { #break (vec3 0.0f32 0.0f32 0.0f32); };
-        #let initial_record : HitRecord = HitRecord {
-            hit_anything = 0i32, hit_t = 1000000.0f32, hit_normal = vec3 0.0f32 0.0f32 0.0f32,
-            hit_material = 0i32, hit_albedo = vec3 0.0f32 0.0f32 0.0f32, hit_fuzz = 0.0f32,
-            hit_front_face = 1i32, hit_refraction_index = 1.0f32,
+    #loop
+        (current_ray : Ray = ray)
+        (attenuation : Vec3 = vec3 1.0f32 1.0f32 1.0f32)
+        (current_seed : i32 = seed)
+        (current_depth : i32 = 0i32)
+    {
+        #if i32_gte current_depth 50i32 {
+            #break (vec3 0.0f32 0.0f32 0.0f32);
         };
-        #let ground_record : HitRecord = hit_sphere_record (vec3 0.0f32 -1000.0f32 0.0f32) 1000.0f32 0i32 (vec3 0.5f32 0.5f32 0.5f32) 0.0f32 1.0f32 current_ray initial_record;
-        #let scene_record : HitRecord = #loop (current_a : i32 = -11i32) (record_a : HitRecord = ground_record) {
-            #if i32_gte current_a 11i32 { #break record_a; };
-            #let row_record : HitRecord = #loop (current_b : i32 = -11i32) (record_b : HitRecord = record_a) {
-                #if i32_gte current_b 11i32 { #break record_b; };
+        #let initial_record : HitRecord = HitRecord {
+            hit_anything = 0i32,
+            hit_t = 1000000.0f32,
+            hit_normal = vec3 0.0f32 0.0f32 0.0f32,
+            hit_material = 0i32,
+            hit_albedo = vec3 0.0f32 0.0f32 0.0f32,
+            hit_fuzz = 0.0f32,
+            hit_front_face = 1i32,
+            hit_refraction_index = 1.0f32,
+        };
+        #let ground_record : HitRecord = hit_sphere_record
+            (vec3 0.0f32 -1000.0f32 0.0f32)
+            1000.0f32
+            0i32
+            (vec3 0.5f32 0.5f32 0.5f32)
+            0.0f32
+            1.0f32
+            current_ray
+            initial_record;
+        #let scene_record : HitRecord = #loop
+            (current_a : i32 = -11i32)
+            (record_a : HitRecord = ground_record)
+        {
+            #if i32_gte current_a 11i32 {
+                #break record_a;
+            };
+            #let row_record : HitRecord = #loop
+                (current_b : i32 = -11i32)
+                (record_b : HitRecord = record_a)
+            {
+                #if i32_gte current_b 11i32 {
+                    #break record_b;
+                };
                 #let base_seed : i32 = scene_seed current_a current_b;
                 #let choose_mat : f32 = random_unit base_seed;
                 #let center_seed_x : i32 = xorshift32 base_seed;
@@ -368,7 +441,9 @@
                     0.2f32
                     (f32_add (f32_from_i32 current_b) (f32_mul 0.9f32 (random_unit center_seed_z)));
                 #let offset_from_large_sphere : Vec3 = vec3_sub center (vec3 4.0f32 0.2f32 0.0f32);
-                #let next_record : HitRecord = #if f32_lt 0.81f32 (vec3_length_squared offset_from_large_sphere) {
+                #let next_record : HitRecord = #if f32_lt
+                    0.81f32
+                    (vec3_length_squared offset_from_large_sphere) {
                     #let surface : SceneMaterial = #if f32_lt choose_mat 0.8f32 {
                         #let albedo_seed_r0 : i32 = xorshift32 center_seed_z;
                         #let albedo_seed_g0 : i32 = xorshift32 albedo_seed_r0;
@@ -376,17 +451,57 @@
                         #let albedo_seed_r1 : i32 = xorshift32 albedo_seed_b0;
                         #let albedo_seed_g1 : i32 = xorshift32 albedo_seed_r1;
                         #let albedo_seed_b1 : i32 = xorshift32 albedo_seed_g1;
-                        SceneMaterial { material = 0i32,
-                            albedo = vec3 (f32_mul (random_unit albedo_seed_r0) (random_unit albedo_seed_r1)) (f32_mul (random_unit albedo_seed_g0) (random_unit albedo_seed_g1)) (f32_mul (random_unit albedo_seed_b0) (random_unit albedo_seed_b1)), fuzz = 0.0f32 }
+                        SceneMaterial {
+                            material = 0i32,
+                            albedo =
+                                vec3
+                                    (
+                                        f32_mul
+                                            (random_unit albedo_seed_r0)
+                                            (random_unit albedo_seed_r1)
+                                    )
+                                    (
+                                        f32_mul
+                                            (random_unit albedo_seed_g0)
+                                            (random_unit albedo_seed_g1)
+                                    )
+                                    (
+                                        f32_mul
+                                            (random_unit albedo_seed_b0)
+                                            (random_unit albedo_seed_b1)
+                                    ),
+                            fuzz = 0.0f32
+                        }
                     } #else #if f32_lt choose_mat 0.95f32 {
                         #let albedo_seed_r : i32 = xorshift32 center_seed_z;
                         #let albedo_seed_g : i32 = xorshift32 albedo_seed_r;
                         #let albedo_seed_b : i32 = xorshift32 albedo_seed_g;
                         #let fuzz_seed : i32 = xorshift32 albedo_seed_b;
-                        SceneMaterial { material = 1i32,
-                            albedo = vec3 (f32_add 0.5f32 (f32_mul 0.5f32 (random_unit albedo_seed_r))) (f32_add 0.5f32 (f32_mul 0.5f32 (random_unit albedo_seed_g))) (f32_add 0.5f32 (f32_mul 0.5f32 (random_unit albedo_seed_b))), fuzz = f32_mul 0.5f32 (random_unit fuzz_seed) }
-                    } #else { SceneMaterial { material = 2i32, albedo = vec3 1.0f32 1.0f32 1.0f32, fuzz = 0.0f32 } };
-                    hit_sphere_record center 0.2f32 surface.material surface.albedo surface.fuzz 1.5f32 current_ray record_b
+                        SceneMaterial {
+                            material = 1i32,
+                            albedo =
+                                vec3
+                                    (f32_add 0.5f32 (f32_mul 0.5f32 (random_unit albedo_seed_r)))
+                                    (f32_add 0.5f32 (f32_mul 0.5f32 (random_unit albedo_seed_g)))
+                                    (f32_add 0.5f32 (f32_mul 0.5f32 (random_unit albedo_seed_b))),
+                            fuzz = f32_mul 0.5f32 (random_unit fuzz_seed)
+                        }
+                    } #else {
+                        SceneMaterial {
+                            material = 2i32,
+                            albedo = vec3 1.0f32 1.0f32 1.0f32,
+                            fuzz = 0.0f32
+                        }
+                    };
+                    hit_sphere_record
+                        center
+                        0.2f32
+                        surface.material
+                        surface.albedo
+                        surface.fuzz
+                        1.5f32
+                        current_ray
+                        record_b
                 } #else { record_b };
                 #continue (i32_add current_b 1i32) next_record;
             };
@@ -425,53 +540,95 @@
             #let hit_normal : Vec3 = record.hit_normal;
             #let scatter : Scatter = #if i32_eq record.hit_material 0i32 {
                 #let random : RandomVec3 = random_lambertian_direction hit_normal current_seed;
-                Scatter { value = random.value, state = random.state, ok = true }
+                Scatter {
+                    value = random.value,
+                    state = random.state,
+                    ok = true
+                }
             } #else #if i32_eq record.hit_material 1i32 {
                 #let reflected : Vec3 = unit_vector (reflect current_ray.direction hit_normal);
                 #let fuzz_random : RandomVec3 = random_unit_vector current_seed;
-                #let fuzzed : Vec3 = vec3_add reflected (vec3_mul record.hit_fuzz fuzz_random.value);
+                #let fuzzed : Vec3 = vec3_add
+                    reflected
+                    (vec3_mul record.hit_fuzz fuzz_random.value);
                 #if f32_lt 0.0f32 (vec3_dot fuzzed hit_normal) {
-                    Scatter { value = fuzzed, state = fuzz_random.state, ok = true }
-                } #else { Scatter { value = vec3 0.0f32 0.0f32 0.0f32, state = fuzz_random.state, ok = false } }
+                    Scatter {
+                        value = fuzzed,
+                        state = fuzz_random.state,
+                        ok = true
+                    }
+                } #else {
+                    Scatter {
+                        value = vec3 0.0f32 0.0f32 0.0f32,
+                        state = fuzz_random.state,
+                        ok = false
+                    }
+                }
             } #else {
                 #let ri_value : f32 = #if i32_eq record.hit_front_face 1i32 {
                     f32_div 1.0f32 record.hit_refraction_index
-                } #else {
-                    record.hit_refraction_index
-                };
+                } #else { record.hit_refraction_index };
                 #let unit_direction : Vec3 = unit_vector current_ray.direction;
-                #let cos_theta : f32 = f32_min (vec3_dot (vec3_neg unit_direction) hit_normal) 1.0f32;
+                #let cos_theta : f32 = f32_min
+                    (vec3_dot (vec3_neg unit_direction) hit_normal)
+                    1.0f32;
                 #let sin_theta : f32 = f32_sqrt (f32_sub 1.0f32 (f32_mul cos_theta cos_theta));
-                #let cannot_refract : i32 = #if f32_lt 1.0f32 (f32_mul ri_value sin_theta) {
-                    1i32
-                } #else {
-                    0i32
-                };
+                #let cannot_refract : i32 = #if f32_lt 1.0f32 (f32_mul ri_value sin_theta) { 1i32 }
+                    #else { 0i32 };
                 #let reflect_seed : i32 = xorshift32 current_seed;
                 #let reflect_random : f32 = random_unit reflect_seed;
-                #let should_reflect_value : i32 = #if f32_lt reflect_random (reflectance cos_theta ri_value) {
-                    1i32
-                } #else {
-                    cannot_refract
-                };
+                #let should_reflect_value : i32 = #if f32_lt
+                    reflect_random
+                    (reflectance cos_theta ri_value) { 1i32 } #else { cannot_refract };
                 #let direction : Vec3 = #if i32_eq should_reflect_value 1i32 {
                     reflect unit_direction hit_normal
                 } #else { refract unit_direction hit_normal ri_value };
-                Scatter { value = direction, state = reflect_seed, ok = true }
+                Scatter {
+                    value = direction,
+                    state = reflect_seed,
+                    ok = true
+                }
             };
             #if scatter.ok {
-                #continue (Ray { origin = hit_point, direction = scatter.value })
-                    (vec3 (f32_mul attenuation.x record.hit_albedo.x) (f32_mul attenuation.y record.hit_albedo.y) (f32_mul attenuation.z record.hit_albedo.z))
-                    scatter.state (i32_add current_depth 1i32);
-            } #else { #break (vec3 0.0f32 0.0f32 0.0f32); };
+                #continue
+                    (
+                        Ray {
+                            origin = hit_point,
+                            direction = scatter.value
+                        }
+                    )
+                    (
+                        vec3
+                            (f32_mul attenuation.x record.hit_albedo.x)
+                            (f32_mul attenuation.y record.hit_albedo.y)
+                            (f32_mul attenuation.z record.hit_albedo.z)
+                    )
+                    scatter.state
+                    (i32_add current_depth 1i32);
+            } #else {
+                #break (vec3 0.0f32 0.0f32 0.0f32);
+            };
         } #else {
             #let sky : Vec3 = ray_color current_ray;
-            #break (vec3 (f32_mul attenuation.x sky.x) (f32_mul attenuation.y sky.y) (f32_mul attenuation.z sky.z));
+            #break
+                (
+                    vec3
+                        (f32_mul attenuation.x sky.x)
+                        (f32_mul attenuation.y sky.y)
+                        (f32_mul attenuation.z sky.z)
+                );
         };
     }
 }
 
-#fn store_pixel_ptx : (framebuffer : DeviceView i32) -> (base : i32) -> (red : i32) -> (green : i32) -> (blue : i32) -> DeviceView i32 #with PTX {
+#fn store_pixel_ptx : (framebuffer : DeviceView i32) ->
+    (base : i32) ->
+    (red : i32) ->
+    (green : i32) ->
+    (blue : i32) ->
+    DeviceView i32
+    #with PTX
+{
     #let framebuffer <- device_set framebuffer base red;
     #let framebuffer <- device_set framebuffer (i32_add base 1i32) green;
     #let framebuffer <- device_set framebuffer (i32_add base 2i32) blue;
@@ -481,15 +638,16 @@
 #fn render_kernel : (framebuffer : DeviceView i32) -> DeviceView i32 #with PTX {
     #let x : i32 = i32_add (i32_mul ctaid_x ntid_x) tid_x;
     #let y : i32 = i32_add (i32_mul ctaid_y ntid_y) tid_y;
-    #if i32_gte x 6016i32 {
-        framebuffer
-    } #else #if i32_gte y 3384i32 {
-        framebuffer
-    } #else {
+    #if i32_gte x 6016i32 { framebuffer } #else #if i32_gte y 3384i32 { framebuffer } #else {
         #let base : i32 = pixel_base_ptx x y;
         #let samples_per_pixel : i32 = 100i32;
-        #let accumulated : Vec3 = #loop (current_sample : i32 = 0i32) (rgb : Vec3 = vec3 0.0f32 0.0f32 0.0f32) {
-            #if i32_gte current_sample samples_per_pixel { #break rgb; };
+        #let accumulated : Vec3 = #loop
+            (current_sample : i32 = 0i32)
+            (rgb : Vec3 = vec3 0.0f32 0.0f32 0.0f32)
+        {
+            #if i32_gte current_sample samples_per_pixel {
+                #break rgb;
+            };
 
             #let seed : i32 = sample_seed x y current_sample;
             #let random_x : f32 = random_unit seed;
@@ -500,13 +658,24 @@
             #let scatter_seed : i32 = xorshift32 (xorshift32 (xorshift32 defocus_seed));
             #let ray : Ray = camera_ray sample_x sample_y defocus_seed;
             #let color : Vec3 = ray_color_diffuse ray scatter_seed;
-            #continue (i32_add current_sample 1i32) (vec3 (f32_add rgb.x color.x) (f32_add rgb.y color.y) (f32_add rgb.z color.z));
+            #continue
+                (i32_add current_sample 1i32)
+                (vec3 (f32_add rgb.x color.x) (f32_add rgb.y color.y) (f32_add rgb.z color.z));
         };
 
         #let scale : f32 = 0.01f32;
-        #let framebuffer <- device_set framebuffer base (color_byte (linear_to_gamma (f32_mul scale accumulated.x)));
-        #let framebuffer <- device_set framebuffer (i32_add base 1i32) (color_byte (linear_to_gamma (f32_mul scale accumulated.y)));
-        #let framebuffer <- device_set framebuffer (i32_add base 2i32) (color_byte (linear_to_gamma (f32_mul scale accumulated.z)));
+        #let framebuffer <- device_set
+            framebuffer
+            base
+            (color_byte (linear_to_gamma (f32_mul scale accumulated.x)));
+        #let framebuffer <- device_set
+            framebuffer
+            (i32_add base 1i32)
+            (color_byte (linear_to_gamma (f32_mul scale accumulated.y)));
+        #let framebuffer <- device_set
+            framebuffer
+            (i32_add base 2i32)
+            (color_byte (linear_to_gamma (f32_mul scale accumulated.z)));
         framebuffer
     }
 }
@@ -523,7 +692,10 @@
     append_byte buffer len (u8_from_i32 (i32_add 48i32 digit))
 }
 
-#fn append_i32_decimal : (buffer : ArrayVL u8) -> (len : i32) -> (value : i32) -> (ArrayVL u8, i32) {
+#fn append_i32_decimal : (buffer : ArrayVL u8) ->
+    (len : i32) ->
+    (value : i32) ->
+    (ArrayVL u8, i32) {
     #if i32_gte value 100i32 {
         #let (buffer, len) = append_digit buffer len (i32_div value 100i32);
         #let (buffer, len) = append_digit buffer len (i32_div (i32_mod value 100i32) 10i32);
@@ -531,12 +703,17 @@
     } #else #if i32_gte value 10i32 {
         #let (buffer, len) = append_digit buffer len (i32_div value 10i32);
         append_digit buffer len (i32_mod value 10i32)
-    } #else {
-        append_digit buffer len value
-    }
+    } #else { append_digit buffer len value }
 }
 
-#fn write_pixel : (stdout : FileDescriptor) -> (buffer : ArrayVL u8) -> (red : i32) -> (green : i32) -> (blue : i32) -> ArrayVL u8 #with IO {
+#fn write_pixel : (stdout : StandardDescriptor) ->
+    (buffer : ArrayVL u8) ->
+    (red : i32) ->
+    (green : i32) ->
+    (blue : i32) ->
+    ArrayVL u8
+    #with IO
+{
     #let (buffer, len) = append_i32_decimal buffer 0i32 red;
     #let (buffer, len) = append_byte buffer len ' ';
     #let (buffer, len) = append_i32_decimal buffer len green;
@@ -551,7 +728,9 @@
 }
 
 #fn check_cuda : (status : i32) -> () #with IO {
-    #let _ <- #if i32_eq status 0i32 { () } #else { #let _ <- IO::panic "CUDA failed"; };
+    #let _ <- #if i32_eq status 0i32 { () } #else {
+        #let _ <- IO::panic "CUDA failed";
+    };
     ()
 }
 
@@ -573,18 +752,41 @@
     #let (status, device_framebuffer) <- IO::arrayvlptx_new i32 framebuffer_len;
     #let _ <- check_cuda status;
     // 6016 / 16 = 376, ceil(3384 / 16) = 212; launch returns only after synchronization.
-    #let (device_framebuffer, status) <- IO::cu_launch_kernel function device_framebuffer 376i32 212i32 1i32 16i32 16i32 1i32;
+    #let (device_framebuffer, status) <- IO::cu_launch_kernel
+        function
+        device_framebuffer
+        376i32
+        212i32
+        1i32
+        16i32
+        16i32
+        1i32;
     #let _ <- check_cuda status;
-    #let (device_framebuffer, framebuffer, status) <- IO::arrayvl_from_ptx device_framebuffer framebuffer framebuffer_len;
+    #let (device_framebuffer, framebuffer, status) <- IO::arrayvl_from_ptx
+        device_framebuffer
+        framebuffer
+        framebuffer_len;
     #let _ <- check_cuda status;
     #let _ <- IO::device_free device_framebuffer;
     #let stdout <- IO::stdout;
     #let written <- IO::sys_write stdout "P3\n6016 3384\n255\n" 17i32;
     #let line_buffer = arrayvl_new u8 16i32;
-    #let (framebuffer, line_buffer) <- #loop (y : i32 = 0i32) (framebuffer : ArrayVL i32 = framebuffer) (line_buffer : ArrayVL u8 = line_buffer) {
-        #if i32_gte y image_height { #break (framebuffer, line_buffer); };
-        #let (framebuffer, line_buffer) <- #loop (x : i32 = 0i32) (framebuffer : ArrayVL i32 = framebuffer) (line_buffer : ArrayVL u8 = line_buffer) {
-            #if i32_gte x image_width { #break (framebuffer, line_buffer); };
+    #let (framebuffer, line_buffer) <- #loop
+        (y : i32 = 0i32)
+        (framebuffer : ArrayVL i32 = framebuffer)
+        (line_buffer : ArrayVL u8 = line_buffer)
+    {
+        #if i32_gte y image_height {
+            #break (framebuffer, line_buffer);
+        };
+        #let (framebuffer, line_buffer) <- #loop
+            (x : i32 = 0i32)
+            (framebuffer : ArrayVL i32 = framebuffer)
+            (line_buffer : ArrayVL u8 = line_buffer)
+        {
+            #if i32_gte x image_width {
+                #break (framebuffer, line_buffer);
+            };
             #let base = pixel_base x y;
             #let (framebuffer, red) = array_get framebuffer base;
             #let (framebuffer, green) = array_get framebuffer (i32_add base 1i32);

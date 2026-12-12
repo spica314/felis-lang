@@ -1,0 +1,45 @@
+#use std_core::primitive::i32::i32_lt;
+#use std_core::primitive::i32::i32_gt;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_mul;
+#use std_core::primitive::i32::i32_div;
+#use std_core::primitive::i32::i32_sub;
+#use std_core::primitive::bool::bool_and;
+#use std_core::primitive::bool::bool_not;
+// Validate each factor before multiplication; never overflow on hostile i32s.
+// Maximum absolute position is one less than this model context capacity.
+#pub #fn context_capacity : (unit : ()) -> i32 { 32768i32 }
+
+#pub #fn rows_valid : (rows : i32) -> (width : i32) -> bool {
+    #if i32_lt rows 1i32 { false } #else #if i32_gt rows 4096i32 { false } #else #if i32_lt
+        width
+        1i32 { false } #else { bool_not (i32_gt width 6144i32) }
+}
+#pub #fn norm_valid : (rows : i32) -> (width : i32) -> (xn : i32) -> (wn : i32) -> bool {
+    #if rows_valid rows width { bool_and (i32_eq xn (i32_mul rows width)) (i32_eq wn width) } #else {
+        false
+    }
+}
+#pub #fn swiglu_valid : (rows : i32) -> (inner : i32) -> (xn : i32) -> bool {
+    #if rows_valid rows inner { i32_eq xn (i32_mul 2i32 (i32_mul rows inner)) } #else { false }
+}
+#pub #fn rotary_valid : (rows : i32) -> (dim : i32) -> (xn : i32) -> (tn : i32) -> bool {
+    #if rows_valid rows dim {
+        #if i32_gt dim 256i32 { false } #else {
+            bool_and
+                (i32_eq (i32_mul (i32_div dim 2i32) 2i32) dim)
+                (bool_and (i32_eq xn (i32_mul rows dim)) (i32_eq tn xn))
+        }
+    } #else { false }
+}
+// Contract predicates only; no cache implementation is claimed.
+#pub #fn full_attention_layer : (layer : i32) -> bool {
+    #if i32_lt layer 0i32 { false } #else #if i32_gt layer 15i32 { false } #else {
+        #if i32_eq layer 7i32 { true } #else { i32_eq layer 15i32 }
+    }
+}
+#pub #fn visible_key : (query : i32) -> (key : i32) -> (window : i32) -> bool {
+    #if i32_lt query 0i32 { false } #else #if i32_lt key 0i32 { false } #else #if i32_gt key query {
+        false
+    } #else #if i32_lt window 1i32 { false } #else { i32_lt (i32_sub query key) window }
+}

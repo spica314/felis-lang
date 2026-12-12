@@ -1,10 +1,11 @@
 #use std_core::io::IO;
 #use std_core::io::FileDescriptor;
+#use std_core::io::StandardDescriptor;
 
 #entrypoint main;
 
 #fn read_status : (fallback : i32) -> i32 #with IO {
-    #let _ : FileDescriptor <- IO::stdout;
+    #let _ : StandardDescriptor <- IO::stdout;
     fallback
 }
 

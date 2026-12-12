@@ -1,0 +1,118 @@
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_sub;
+#use std_core::primitive::i32::i32_mul;
+#use std_core::primitive::i32::i32_div;
+#use std_core::primitive::i32::i32_mod;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_lt;
+#use std_core::primitive::i32::i32_gte;
+#use std_core::primitive::i32::i32_gt;
+#use std_core::primitive::i32::i32_from_u8;
+#use std_core::primitive::u8::u8_eq;
+#use std_core::primitive::u8::u8_from_i32;
+#use std_core::primitive::bool::bool_and;
+#use std_core::primitive::bool::bool_or;
+#use std_core::primitive::array::ArrayVL;
+#use std_core::primitive::array::array_len;
+#use std_core::primitive::array::array_set;
+#use std_core::string::String;
+#use std_core::string::string_len;
+#use std_core::string::string_get_u8;
+#use std_core::result::Result;
+#use std_core::ascii::ascii_is_digit;
+
+#pub #type ParseIntError : Type[0] {
+    #pub invalid_range : ParseIntError,
+    #pub empty : ParseIntError,
+    #pub invalid_digit : ParseIntError,
+    #pub overflow : ParseIntError,
+}
+
+#pub #type FormatIntError : Type[0] {
+    #pub invalid_offset : FormatIntError,
+    #pub insufficient_capacity : FormatIntError,
+}
+
+#fn parse_i32_decimal : (source : String) ->
+    (start : i32) ->
+    (end : i32) ->
+    (String, Result i32 ParseIntError) {
+    #let (source, len) = string_len source;
+    #if bool_or (i32_lt start 0i32) (bool_or (i32_lt end start) (i32_gt end len)) {
+        (source, Result::err i32 ParseIntError ParseIntError::invalid_range)
+    } #else #if i32_eq start end { (source, Result::err i32 ParseIntError ParseIntError::empty) }
+        #else {
+        #let (source, first) = string_get_u8 source start;
+        #let negative = u8_eq first 45u8;
+        #let signed = bool_or negative (u8_eq first 43u8);
+        #let index = #if signed { i32_add start 1i32 } #else { start };
+        #let limit = #if negative { -2147483648i32 } #else { -2147483647i32 };
+        #if i32_eq index end {
+            (source, Result::err i32 ParseIntError ParseIntError::invalid_digit)
+        } #else {
+            // Keep the accumulator negative: MIN never needs a positive absolute value.
+            #loop (source : String = source) (index : i32 = index) (acc : i32 = 0i32) {
+                #if i32_eq index end {
+                    #let value = #if negative { acc } #else { i32_sub 0i32 acc };
+                    #break (source, Result::ok i32 ParseIntError value);
+                };
+                #let (source, byte) = string_get_u8 source index;
+                #if ascii_is_digit byte { () } #else {
+                    #break (source, Result::err i32 ParseIntError ParseIntError::invalid_digit);
+                };
+                #let digit = i32_sub (i32_from_u8 byte) 48i32;
+                #if i32_lt acc (i32_div limit 10i32) {
+                    #break (source, Result::err i32 ParseIntError ParseIntError::overflow);
+                };
+                #let multiplied = i32_mul acc 10i32;
+                #if i32_lt multiplied (i32_add limit digit) {
+                    #break (source, Result::err i32 ParseIntError ParseIntError::overflow);
+                };
+                #continue source (i32_add index 1i32) (i32_sub multiplied digit);
+            }
+        }
+    }
+}
+
+#fn write_i32_decimal_into : (dest : ArrayVL u8) ->
+    (offset : i32) ->
+    (value : i32) ->
+    (ArrayVL u8, Result i32 FormatIntError) {
+    #let (dest, capacity) = array_len dest;
+    #if bool_or (i32_lt offset 0i32) (i32_gt offset capacity) {
+        (dest, Result::err i32 FormatIntError FormatIntError::invalid_offset)
+    } #else {
+        #let negative = i32_lt value 0i32;
+        #let magnitude = #if negative { value } #else { i32_sub 0i32 value };
+        #let digits = #loop (remaining : i32 = magnitude) (count : i32 = 1i32) {
+            #if i32_gt remaining -10i32 {
+                #break count;
+            };
+            #continue (i32_div remaining 10i32) (i32_add count 1i32);
+        };
+        #let length = #if negative { i32_add digits 1i32 } #else { digits };
+        #if i32_gt length (i32_sub capacity offset) {
+            (dest, Result::err i32 FormatIntError FormatIntError::insufficient_capacity)
+        } #else {
+            // All validation precedes the first write. Fill digits from right to left.
+            #let dest = #if negative { array_set dest offset 45u8 } #else { dest };
+            #loop
+                (dest : ArrayVL u8 = dest)
+                (remaining : i32 = magnitude)
+                (position : i32 = i32_add offset length)
+            {
+                #let position = i32_sub position 1i32;
+                #let byte = u8_from_i32 (i32_sub 48i32 (i32_mod remaining 10i32));
+                #let dest = array_set dest position byte;
+                #let remaining = i32_div remaining 10i32;
+                #if i32_eq remaining 0i32 {
+                    #break (dest, Result::ok i32 FormatIntError length);
+                };
+                #continue dest remaining position;
+            }
+        }
+    }
+}
+
+#pub #use parse_i32_decimal;
+#pub #use write_i32_decimal_into;

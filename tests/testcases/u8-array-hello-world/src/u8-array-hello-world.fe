@@ -1,5 +1,6 @@
 #use std_core::io::IO;
 #use std_core::io::FileDescriptor;
+#use std_core::io::StandardDescriptor;
 #use std_core::primitive::array::array_new;
 #use std_core::primitive::array::array_set;
 #use std_core::primitive::array::array_free;
@@ -7,7 +8,7 @@
 #entrypoint main;
 
 #fn main : () #with IO {
-    #let stdout : FileDescriptor <- IO::stdout;
+    #let stdout : StandardDescriptor <- IO::stdout;
     #let bytes = array_new u8 13i32;
     #let bytes = array_set bytes 0i32 'h';
     #let bytes = array_set bytes 1i32 'e';

@@ -1,0 +1,16 @@
+// Complete generic binders and constraints form separate header sections.
+#impl (first_type_with_descriptive_name:Type[0]) (second_type_with_descriptive_name:Type[0]):PairTrait (Pair first_type_with_descriptive_name second_type_with_descriptive_name) #requires Clone first_type_with_descriptive_name #requires package::Copy second_type_with_descriptive_name{#fn copy:(value:i32)->i32{value}}
+// The function type and each requirement retain their own nested layouts.
+#pub #fn constrained:(first_type:Type[0])->(second_type:Type[0])->(value:Pair first_type second_type)->Pair first_type second_type #requires package::Clone (ContainerWithDescriptiveName first_type second_type) #requires Copy second_type #with IO{value}
+// Short declarations retain their flat headers.
+#impl (t:Type[0]):Clone (Box t) #requires Clone t{}
+#fn short:(t:Type[0])->(value:t)->t #requires Clone t{value}
+// Comments remain ordered, with line comments safe at section boundaries.
+#impl /* binders */ (first_type_parameter:Type[0]) // first binder
+(second_type_parameter:Type[0]):Trait (Pair first_type_parameter second_type_parameter) /* target */ #requires Clone first_type_parameter // first requirement
+#requires Copy second_type_parameter{#fn f:(){()}}
+// Requirements without generic binders, and nested declarations.
+#impl Trait Concrete #requires VeryLongTraitName (ContainerWithDescriptiveName FirstParameterWithDescriptiveName SecondParameterWithDescriptiveName){}
+#fn nested:(){#fn inner:(t:Type[0])->(value:t)->t #requires package::VeryLongTraitName (ContainerWithDescriptiveName t t) #with IO{value}()}
+// Arrow punctuation inside constraints does not split the declaration header.
+#fn higher_order:(t:Type[0])->(value:t)->t #requires Callable (ContainerWithDescriptiveName (t -> t) (t -> t)) #requires Clone t{value}

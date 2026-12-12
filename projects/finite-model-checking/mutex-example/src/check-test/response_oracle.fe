@@ -1,0 +1,94 @@
+#use std_core::primitive::bool::bool;
+#use std_core::primitive::bool::bool_and;
+#use std_core::primitive::bool::bool_or;
+#use std_core::primitive::bool::bool_not;
+#use std_core::primitive::bool::false;
+#use std_core::primitive::bool::true;
+#use std_core::primitive::i32::i32;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::u32::u32;
+#use std_core::primitive::u32::u32_add;
+#use std_core::primitive::u32::u32_div;
+#use std_core::primitive::u32::u32_eq;
+#use std_core::primitive::u32::u32_mod;
+
+#fn power_of_two : (index : u32) -> u32 {
+    #if u32_eq index 0u32 {
+        #return 1u32;
+    };
+    #if u32_eq index 1u32 { 2u32 } #else { 4u32 }
+}
+
+#fn member : (set : u32) -> (vertex : u32) -> bool {
+    u32_eq (u32_mod (u32_div set (power_of_two vertex)) 2u32) 1u32
+}
+
+#fn edge_row : (edges : u32) -> (source : u32) -> u32 {
+    #if u32_eq source 0u32 {
+        #return (u32_mod edges 8u32);
+    };
+    #if u32_eq source 1u32 { u32_mod (u32_div edges 8u32) 8u32 } #else { u32_div edges 64u32 }
+}
+
+#fn has_predecessor : (edges : u32) -> (frontier : u32) -> (target : u32) -> bool {
+    #loop (source : u32 = 0u32) {
+        #if u32_eq source 3u32 {
+            #break false;
+        };
+        #let row = edge_row edges source;
+        #if member frontier source {
+            #if bool_or (member row target) (bool_and (u32_eq row 0u32) (u32_eq source target)) {
+                #break true;
+            };
+        };
+        #continue (u32_add source 1u32);
+    }
+}
+
+#fn advance : (edges : u32) -> (frontier : u32) -> (excluded : u32) -> (keep : bool) -> u32 {
+    #loop (target : u32 = 0u32) (next : u32 = 0u32) {
+        #if u32_eq target 3u32 {
+            #break next;
+        };
+        #if bool_not (member excluded target) {
+            #if bool_or
+                (bool_and keep (member frontier target))
+                (has_predecessor edges frontier target) {
+                #continue (u32_add target 1u32) (u32_add next (power_of_two target));
+            };
+        };
+        #continue (u32_add target 1u32) next;
+    }
+}
+
+// On three vertices every reachable vertex has a path of length at most two.
+// Seed the second search with all reachable requests that do not satisfy the goal.
+#pub #fn oracle : (edges : u32) ->
+    (roots : u32) ->
+    (requests : u32) ->
+    (goals : u32) ->
+    (i32, bool) {
+    #let reach = advance edges (advance edges roots 0u32 true) 0u32 true;
+    #let (visited, unanswered) = #loop
+        (vertex : u32 = 0u32)
+        (visited : i32 = 0i32)
+        (unanswered : u32 = 0u32)
+    {
+        #if u32_eq vertex 3u32 {
+            #break (visited, unanswered);
+        };
+        #if member reach vertex {
+            #let unanswered = #if bool_and (member requests vertex) (bool_not (member goals vertex)) {
+                u32_add unanswered (power_of_two vertex)
+            } #else { unanswered };
+            #continue (u32_add vertex 1u32) (i32_add visited 1i32) unanswered;
+        };
+        #continue (u32_add vertex 1u32) visited unanswered;
+    };
+    // Three goal-free transitions visit four vertices, so one repeats.
+    // Conversely, an infinite goal-free run has such a three-step prefix.
+    #let one = advance edges unanswered goals false;
+    #let two = advance edges one goals false;
+    #let three = advance edges two goals false;
+    (visited, u32_eq three 0u32)
+}

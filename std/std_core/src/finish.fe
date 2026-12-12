@@ -1,0 +1,124 @@
+#use std_core::string::String;
+#use std_core::string::string_free;
+#use std_core::primitive::array::ArrayVL;
+#use std_core::primitive::array::array_free;
+#use std_core::primitive::vec::Vec;
+#use std_core::primitive::vec::vec_free;
+#use std_core::primitive::rc::Rc;
+#use std_core::primitive::rc::rc_release;
+#use std_core::primitive::i32::i32;
+#use std_core::primitive::i64::i64;
+#use std_core::primitive::u8::u8;
+#use std_core::primitive::u32::u32;
+#use std_core::primitive::u64::u64;
+#use std_core::primitive::f32::f32;
+#use std_core::primitive::bool::bool;
+
+// Ordinary pure trait: only explicit calls finish a value. No implicit Drop.
+#pub #trait Finish : (t : Type[0]) -> Type[0] {
+    finish : t -> (),
+}
+
+#impl Finish String {
+    #fn finish : (value : String) -> () { string_free value }
+}
+
+#impl Finish (ArrayVL i32) {
+    #fn finish : (value : ArrayVL i32) -> () { array_free value }
+}
+
+#impl Finish (Vec i32) {
+    #fn finish : (value : Vec i32) -> () { vec_free i32 value }
+}
+
+#impl Finish (Rc i32) {
+    #fn finish : (value : Rc i32) -> () { rc_release i32 value }
+}
+
+#impl Finish (ArrayVL i64) {
+    #fn finish : (value : ArrayVL i64) -> () { array_free value }
+}
+
+#impl Finish (Vec i64) {
+    #fn finish : (value : Vec i64) -> () { vec_free i64 value }
+}
+
+#impl Finish (Rc i64) {
+    #fn finish : (value : Rc i64) -> () { rc_release i64 value }
+}
+
+#impl Finish (ArrayVL u8) {
+    #fn finish : (value : ArrayVL u8) -> () { array_free value }
+}
+
+#impl Finish (Vec u8) {
+    #fn finish : (value : Vec u8) -> () { vec_free u8 value }
+}
+
+#impl Finish (Rc u8) {
+    #fn finish : (value : Rc u8) -> () { rc_release u8 value }
+}
+
+#impl Finish (ArrayVL u32) {
+    #fn finish : (value : ArrayVL u32) -> () { array_free value }
+}
+
+#impl Finish (Vec u32) {
+    #fn finish : (value : Vec u32) -> () { vec_free u32 value }
+}
+
+#impl Finish (Rc u32) {
+    #fn finish : (value : Rc u32) -> () { rc_release u32 value }
+}
+
+#impl Finish (ArrayVL u64) {
+    #fn finish : (value : ArrayVL u64) -> () { array_free value }
+}
+
+#impl Finish (Vec u64) {
+    #fn finish : (value : Vec u64) -> () { vec_free u64 value }
+}
+
+#impl Finish (Rc u64) {
+    #fn finish : (value : Rc u64) -> () { rc_release u64 value }
+}
+
+#impl Finish (ArrayVL f32) {
+    #fn finish : (value : ArrayVL f32) -> () { array_free value }
+}
+
+#impl Finish (Vec f32) {
+    #fn finish : (value : Vec f32) -> () { vec_free f32 value }
+}
+
+#impl Finish (Rc f32) {
+    #fn finish : (value : Rc f32) -> () { rc_release f32 value }
+}
+
+#impl Finish (Rc bool) {
+    #fn finish : (value : Rc bool) -> () { rc_release bool value }
+}
+
+#impl Finish i32 {
+    #fn finish : (value : i32) -> () { () }
+}
+
+#impl Finish i64 {
+    #fn finish : (value : i64) -> () { () }
+}
+
+#impl Finish u8 {
+    #fn finish : (value : u8) -> () { () }
+}
+
+#impl Finish u32 {
+    #fn finish : (value : u32) -> () { () }
+}
+
+#impl Finish u64 {
+    #fn finish : (value : u64) -> () { () }
+}
+
+#impl Finish bool {
+    #fn finish : (value : bool) -> () { () }
+}

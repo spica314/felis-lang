@@ -1,0 +1,108 @@
+// Append to the private tensor_ptx module to reuse its BF16 MMA primitives.
+#fn gate_pack_word : (a : f32) -> (b : f32) -> u32 #with PTX {
+ #let hi = u32_from_i32 (i32_bits_from_f32 a);
+ #let lo = u32_shr (u32_from_i32 (i32_bits_from_f32 b)) 16u32;
+ u32_add (u32_shl (u32_shr hi 16u32) 16u32) lo
+}
+
+#fn prefill_gate_two_planes : (x : DeviceView f32) -> (out : DeviceView u32)
+ -> (DeviceView f32,DeviceView u32) #with PTX {
+ #let word = i32_add (i32_mul ctaid_x ntid_x) tid_x;
+ #let index = i32_mul word 2i32;
+ #let (x,a) <- device_get x index;
+ #let (x,b) <- device_get x (i32_add index 1i32);
+ #let ah <- bf16_round a;
+ #let bh <- bf16_round b;
+ #let am <- bf16_round (f32_sub a ah);
+ #let bm <- bf16_round (f32_sub b bh);
+ #let out <- device_set out word (gate_pack_word bh ah);
+ #let out <- device_set out (i32_add word 196608i32) (gate_pack_word bm am);
+ (x,out)
+}
+#compile_ptx prefill_gate_two_planes #to prefill_gate_two_planes_ptx #with sm_80;
+
+#fn gate_fragment : (x : DeviceView u32) -> (index : i32) -> (DeviceView u32,(u32,u32,u32,u32)) #with PTX {
+ #let (x,a) <- device_get x index;
+ #let (x,b) <- device_get x (i32_add index 6144i32);
+ #let (x,c) <- device_get x (i32_add index 4i32);
+ #let (x,d) <- device_get x (i32_add index 6148i32);
+ (x,(a,b,c,d))
+}
+#fn gate_weight : (w : DeviceView u32) -> (index : i32) -> (DeviceView u32,(u32,u32)) #with PTX {
+ #let (w,a) <- device_get w index;
+ #let (w,b) <- device_get w (i32_add index 4i32);
+ (w,(a,b))
+}
+
+#fn gate_store : (out : DeviceView f32) -> (offset : i32)
+ -> (hi : (f32,f32,f32,f32)) -> (mid : (f32,f32,f32,f32)) -> (add : bool) -> DeviceView f32 #with PTX {
+ #let (h0,h1,h2,h3) = hi;
+ #let (m0,m1,m2,m3) = mid;
+ #let (out,a,b,c,d) <- #if add {
+  #let (out,a) <- device_get out offset;
+  #let (out,b) <- device_get out (i32_add offset 1i32);
+  #let (out,c) <- device_get out (i32_add offset 98304i32);
+  #let (out,d) <- device_get out (i32_add offset 98305i32);
+  (out,a,b,c,d)
+ } #else { (out,m0,m1,m2,m3) };
+ #let out <- device_set out offset (f32_add h0 a);
+ #let out <- device_set out (i32_add offset 1i32) (f32_add h1 b);
+ #let out <- device_set out (i32_add offset 98304i32) (f32_add h2 c);
+ #let out <- device_set out (i32_add offset 98305i32) (f32_add h3 d);
+ out
+}
+
+#fn prefill_gate_product : (x : DeviceView u32) -> (w : DeviceView u32) -> (out : DeviceView f32)
+ -> (phase : i32) -> (dual : bool) -> (DeviceView u32,DeviceView u32,DeviceView f32) #with PTX {
+ #let lane_row = i32_div lane_id 4i32;
+ #let lane_word = i32_mod lane_id 4i32;
+ #let x_tile = i32_mod ctaid_x 1536i32;
+ #let row = i32_add (i32_mul (i32_div ctaid_x 1536i32) 32i32) lane_row;
+ #let col = i32_add (i32_mul x_tile 8i32) (i32_mul lane_word 2i32);
+ #let x_origin = i32_add (i32_add (i32_mul row 768i32) lane_word) (i32_mul phase 196608i32);
+ #let w_origin = i32_add (i32_mul (i32_add (i32_mul x_tile 8i32) lane_row) 768i32) lane_word;
+ #let offset = i32_add (i32_mul row 12288i32) col;
+ #let zeros = (0.0f32,0.0f32,0.0f32,0.0f32);
+ #let (x,w,hi_top,hi_bottom,mid_top,mid_bottom) <- #loop
+  (x : DeviceView u32 = x) (w : DeviceView u32 = w) (k : i32 = 0i32)
+  (hi_top : (f32,f32,f32,f32) = zeros) (hi_bottom : (f32,f32,f32,f32) = zeros)
+  (mid_top : (f32,f32,f32,f32) = zeros) (mid_bottom : (f32,f32,f32,f32) = zeros) {
+  #if i32_gte k 768i32 { #break (x,w,hi_top,hi_bottom,mid_top,mid_bottom); };
+  #let (w,b) <- gate_weight w (i32_add w_origin k);
+  #let x_index = i32_add x_origin k;
+  #let (x,a) <- gate_fragment x x_index;
+  #let hi_top <- mma_bf16 a b hi_top;
+  #let (x,a) <- gate_fragment x (i32_add x_index 12288i32);
+  #let hi_bottom <- mma_bf16 a b hi_bottom;
+  #let (x,mid_top,mid_bottom) <- #if dual {
+   #let mid_index = i32_add x_index 196608i32;
+   #let (x,a) <- gate_fragment x mid_index;
+   #let mid_top <- mma_bf16 a b mid_top;
+   #let (x,a) <- gate_fragment x (i32_add mid_index 12288i32);
+   #let mid_bottom <- mma_bf16 a b mid_bottom;
+   (x,mid_top,mid_bottom)
+  } #else { (x,mid_top,mid_bottom) };
+  #continue x w (i32_add k 8i32) hi_top hi_bottom mid_top mid_bottom;
+ };
+ #let add = i32_eq phase 1i32;
+ #let out <- gate_store out offset hi_top mid_top add;
+ #let out <- gate_store out (i32_add offset 196608i32) hi_bottom mid_bottom add;
+ (x,w,out)
+}
+#fn prefill_gate_dual : (x : DeviceView u32) -> (w : DeviceView u32) -> (out : DeviceView f32)
+ -> (DeviceView u32,DeviceView u32,DeviceView f32) #with PTX {
+ prefill_gate_product x w out 0i32 true
+}
+#fn prefill_gate_single : (x : DeviceView u32) -> (w : DeviceView u32) -> (out : DeviceView f32) -> (term : i32)
+ -> (DeviceView u32,DeviceView u32,DeviceView f32) #with PTX {
+ prefill_gate_product x w out term false
+}
+#compile_ptx prefill_gate_dual #to prefill_gate_dual_ptx #with sm_80 #block_x 32;
+#compile_ptx prefill_gate_single #to prefill_gate_single_ptx #with sm_80 #block_x 32;
+
+#pub #fn load_prefill_gate_probe : (unit : ()) -> () #with IO {
+ #let (_,_) <- IO::cu_module_load_data prefill_gate_two_planes_ptx;
+ #let (_,_) <- IO::cu_module_load_data prefill_gate_dual_ptx;
+ #let (_,_) <- IO::cu_module_load_data prefill_gate_single_ptx;
+ ()
+}

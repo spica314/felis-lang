@@ -1,0 +1,6 @@
+{
+    "name": "string-search",
+    "felis-bin-entrypoints": [
+        "src/string-search.fe"
+    ]
+}

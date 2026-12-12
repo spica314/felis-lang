@@ -1,0 +1,126 @@
+#use std_core::primitive::i32::i32;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_lt;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i64::i64;
+#use std_core::primitive::i64::i64_eq;
+#use std_core::primitive::u8::u8;
+#use std_core::primitive::u8::u8_eq;
+#use std_core::primitive::u32::u32;
+#use std_core::primitive::u32::u32_eq;
+#use std_core::primitive::u64::u64;
+#use std_core::primitive::u64::u64_eq;
+#use std_core::primitive::u64::u64_mod;
+#use std_core::primitive::u64::u64_shr;
+#use std_core::primitive::u64::u64_mul;
+#use std_core::primitive::u64::u64_xor;
+#use std_core::primitive::u64::u64_from_i32;
+#use std_core::primitive::u64::u64_from_i64;
+#use std_core::primitive::u64::u64_from_u8;
+#use std_core::primitive::u64::u64_from_u32;
+#use std_core::primitive::bool::bool;
+#use std_core::primitive::bool::true;
+#use std_core::primitive::bool::false;
+#use std_core::primitive::bool::bool_not;
+#use std_core::string::String;
+#use std_core::string::string_eq;
+#use std_core::string::string_len;
+#use std_core::string::string_get_u8;
+
+// Runtime key contracts; algebraic laws are obligations of each implementation.
+#pub #trait KeyEq : (t : Type[0]) -> Type[0] {
+    key_eq : t -> t -> (t, t, bool),
+}
+#pub #trait KeyHash : (t : Type[0]) -> Type[0] {
+    key_hash : t -> (t, u64),
+}
+
+// FNV-1a over exactly width little-endian bytes. Unsigned arithmetic wraps.
+#fn hash_integer : (bits : u64) -> (width : i32) -> u64 {
+    #loop (bits : u64 = bits) (index : i32 = 0i32) (hash : u64 = 14695981039346656037u64) {
+        #if i32_lt index width {
+            #let byte = u64_mod bits 256u64;
+            #continue
+                (u64_shr bits 8u64)
+                (i32_add index 1i32)
+                (u64_mul (u64_xor hash byte) 1099511628211u64);
+        } #else {
+            #break hash;
+        }
+    }
+}
+
+#impl KeyEq i32 {
+    #fn key_eq : (left : i32) -> (right : i32) -> (i32, i32, bool) {
+        (left, right, i32_eq left right)
+    }
+}
+#impl KeyHash i32 {
+    #fn key_hash : (value : i32) -> (i32, u64) { (value, hash_integer (u64_from_i32 value) 4i32) }
+}
+
+#impl KeyEq i64 {
+    #fn key_eq : (left : i64) -> (right : i64) -> (i64, i64, bool) {
+        (left, right, i64_eq left right)
+    }
+}
+#impl KeyHash i64 {
+    #fn key_hash : (value : i64) -> (i64, u64) { (value, hash_integer (u64_from_i64 value) 8i32) }
+}
+
+#impl KeyEq u8 {
+    #fn key_eq : (left : u8) -> (right : u8) -> (u8, u8, bool) { (left, right, u8_eq left right) }
+}
+#impl KeyHash u8 {
+    #fn key_hash : (value : u8) -> (u8, u64) { (value, hash_integer (u64_from_u8 value) 1i32) }
+}
+
+#impl KeyEq u32 {
+    #fn key_eq : (left : u32) -> (right : u32) -> (u32, u32, bool) {
+        (left, right, u32_eq left right)
+    }
+}
+#impl KeyHash u32 {
+    #fn key_hash : (value : u32) -> (u32, u64) { (value, hash_integer (u64_from_u32 value) 4i32) }
+}
+
+#impl KeyEq u64 {
+    #fn key_eq : (left : u64) -> (right : u64) -> (u64, u64, bool) {
+        (left, right, u64_eq left right)
+    }
+}
+#impl KeyHash u64 {
+    #fn key_hash : (value : u64) -> (u64, u64) { (value, hash_integer value 8i32) }
+}
+
+#impl KeyEq bool {
+    #fn key_eq : (left : bool) -> (right : bool) -> (bool, bool, bool) {
+        (left, right, #if left { right } #else { bool_not right })
+    }
+}
+#impl KeyHash bool {
+    #fn key_hash : (value : bool) -> (bool, u64) {
+        (value, hash_integer (#if value { 1u64 } #else { 0u64 }) 1i32)
+    }
+}
+#impl KeyEq String {
+    #fn key_eq : (left : String) -> (right : String) -> (String, String, bool) {
+        string_eq left right
+    }
+}
+#impl KeyHash String {
+    #fn key_hash : (value : String) -> (String, u64) {
+        #let (value, length) = string_len value;
+        #loop (value : String = value) (index : i32 = 0i32) (hash : u64 = 14695981039346656037u64) {
+            #if i32_lt index length {
+                #let (value, byte) = string_get_u8 value index;
+                #continue
+                    value
+                    (i32_add index 1i32)
+                    (u64_mul (u64_xor hash (u64_from_u8 byte)) 1099511628211u64);
+            } #else {
+                #break (value, hash);
+            }
+        }
+    }
+}

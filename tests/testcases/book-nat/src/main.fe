@@ -1,0 +1,29 @@
+#use std_core::io::IO;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_sub;
+// Executable local copy: standard mathematical source is parsed separately.
+#type Nat : Type[0] {
+    zero : Nat,
+    succ : Nat -> Nat,
+}
+
+#fn nat_add : (x : Nat) -> (y : Nat) -> Nat {
+    #match x {
+        Nat::zero => y,
+        Nat::succ p => { Nat::succ (nat_add p y) }
+    }
+}
+
+#fn count : (n : Nat) -> i32 {
+    #match n {
+        Nat::zero => 0i32,
+        Nat::succ tail => i32_add 1i32 (count tail),
+    }
+}
+#entrypoint main;
+#fn main : () #with IO {
+    #let result = count (nat_add Nat::zero (Nat::succ (Nat::succ Nat::zero)));
+    #let result = i32_add result (count (nat_add (Nat::succ Nat::zero) (Nat::succ Nat::zero)));
+    #let _ <- IO::sys_exit (i32_sub result 4i32);
+    ()
+}

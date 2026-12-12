@@ -26,6 +26,4 @@
 
 #entrypoint main;
 
-#fn main : () #with IO {
-    ()
-}
+#fn main : () #with IO { () }

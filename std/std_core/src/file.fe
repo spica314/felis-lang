@@ -1,0 +1,183 @@
+#use std_core::primitive::i32::i32_lt;
+#use std_core::primitive::i32::i32_gt;
+#use std_core::primitive::i32::i32_gte;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_sub;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_mul;
+#use std_core::primitive::array::arrayvl_new;
+#use std_core::primitive::array::arrayvl_resize;
+#use std_core::primitive::array::array_len;
+#use std_core::primitive::array::array_get;
+#use std_core::primitive::array::array_set;
+#use std_core::primitive::array::array_free;
+#use std_core::io::IO;
+#use std_core::io::FileDescriptor;
+#use std_core::io::StandardDescriptor;
+#use std_core::primitive::bool::bool_or;
+#use std_core::path::PathBuf;
+#use std_core::primitive::array::ArrayVL;
+#use std_core::result::Result;
+
+#pub #type ReadFileError : Type[0] {
+    #pub invalid_limit : ReadFileError,
+    #pub open_failed : i32 -> ReadFileError,
+    #pub read_failed : i32 -> ReadFileError,
+    #pub limit_exceeded : ReadFileError,
+}
+
+// Precondition: 0 <= capacity < required <= maximum <= i32::MAX.
+// Check before doubling; never compute maximum + 1.
+#fn read_file_capacity : (capacity : i32) -> (required : i32) -> (maximum : i32) -> i32 {
+    #let doubled = #if i32_gt capacity (i32_sub maximum capacity) { maximum } #else {
+        i32_mul capacity 2i32
+    };
+    #if i32_lt doubled required { required } #else { doubled }
+}
+
+#pub #fn read_file_bytes : (path : PathBuf) ->
+    (maximum : i32) ->
+    (PathBuf, Result (ArrayVL u8) ReadFileError)
+    #with IO
+{
+    #let (path, result) <- #if i32_lt maximum 0i32 {
+        (path, Result::err (ArrayVL u8) ReadFileError ReadFileError::invalid_limit)
+    } #else {
+        #let (path, opened) <- IO::sys_open path 0i32 0i32;
+        #let (path, result) <- #match opened {
+            Result::err _ _ fd_code =>
+                {
+                    (
+                        path,
+                        Result::err (ArrayVL u8) ReadFileError (ReadFileError::open_failed fd_code)
+                    )
+                },
+            Result::ok _ _ fd =>
+                {
+                    #let dest = arrayvl_new u8 0i32;
+                    #let scratch = arrayvl_new u8 4096i32;
+                    #let (fd, dest, scratch, status) <- #loop
+                        (fd : FileDescriptor = fd)
+                        (dest : ArrayVL u8 = dest)
+                        (scratch : ArrayVL u8 = scratch)
+                        (offset : i32 = 0i32)
+                    {
+                        #let at_limit = i32_eq offset maximum;
+                        #let remaining = i32_sub maximum offset;
+                        #let request = #if at_limit { 1i32 } #else {
+                            #if i32_gt remaining 4096i32 { 4096i32 } #else { remaining }
+                        };
+                        #let (fd, scratch, count) <- IO::sys_read fd scratch request;
+                        #if i32_lt count 0i32 {
+                            #break
+                                (
+                                    fd,
+                                    dest,
+                                    scratch,
+                                    Result::err i32 ReadFileError (ReadFileError::read_failed count)
+                                );
+                        } #else {
+                            #if i32_eq count 0i32 {
+                                #break (fd, dest, scratch, Result::ok i32 ReadFileError offset);
+                            } #else {
+                                #if at_limit {
+                                    #break
+                                        (
+                                            fd,
+                                            dest,
+                                            scratch,
+                                            Result::err
+                                                i32
+                                                ReadFileError
+                                                ReadFileError::limit_exceeded
+                                        );
+                                } #else {
+                                    // sys_read guarantees 0 < count <= request <= remaining.
+                                    #let required = i32_add offset count;
+                                    #let (dest, capacity) = array_len dest;
+                                    #let dest = #if i32_gt required capacity {
+                                        arrayvl_resize
+                                            dest
+                                            (read_file_capacity capacity required maximum)
+                                    } #else { dest };
+                                    #let (dest, scratch) = #loop
+                                        (dest : ArrayVL u8 = dest)
+                                        (scratch : ArrayVL u8 = scratch)
+                                        (index : i32 = 0i32)
+                                    {
+                                        #if i32_gte index count {
+                                            #break (dest, scratch);
+                                        };
+                                        #let (scratch, byte) = array_get scratch index;
+                                        #let dest = array_set dest (i32_add offset index) byte;
+                                        #continue dest scratch (i32_add index 1i32);
+                                    };
+                                    #continue fd dest scratch (i32_add offset count);
+                                };
+                            };
+                        };
+                    };
+                    #let _ <- IO::sys_close fd;
+                    array_free scratch;
+                    #let result = #match status {
+                        Result::ok _ _ length =>
+                            Result::ok (ArrayVL u8) ReadFileError (arrayvl_resize dest length),
+                        Result::err _ _ error =>
+                            {
+                                array_free dest;
+                                Result::err (ArrayVL u8) ReadFileError error
+                            },
+                    };
+                    (path, result)
+                },
+        };
+        (path, result)
+    };
+    (path, result)
+}
+
+#pub #type WriteAllError : Type[0] {
+    #pub invalid_length : WriteAllError,
+    #pub os : i32 -> i32 -> WriteAllError,
+    #pub zero_progress : i32 -> WriteAllError,
+}
+
+// Bounded standard-stream counterpart to net::send_all. Positive short writes
+// compact the remaining prefix; every ordinary outcome returns the buffer owner.
+#pub #fn write_all_standard : (fd : StandardDescriptor) ->
+    (buffer : ArrayVL u8) ->
+    (length : i32) ->
+    (ArrayVL u8, Result i32 WriteAllError)
+    #with IO
+{
+    #let (buffer, capacity) = array_len buffer;
+    #if bool_or (i32_lt length 0i32) (i32_gt length capacity) {
+        (buffer, Result::err i32 WriteAllError WriteAllError::invalid_length)
+    } #else {
+        #loop (buffer : ArrayVL u8 = buffer) (sent : i32 = 0i32) {
+            #if i32_eq sent length {
+                #break (buffer, Result::ok i32 WriteAllError sent);
+            };
+            #let remaining = i32_sub length sent;
+            #let (buffer, count) <- IO::sys_write fd buffer remaining;
+            #if i32_eq count -4i32 {
+                #continue buffer sent;
+            };
+            #if i32_lt count 0i32 {
+                #break (buffer, Result::err i32 WriteAllError (WriteAllError::os count sent));
+            };
+            #if i32_eq count 0i32 {
+                #break (buffer, Result::err i32 WriteAllError (WriteAllError::zero_progress sent));
+            };
+            #let left = i32_sub remaining count;
+            #let buffer = #loop (buffer : ArrayVL u8 = buffer) (index : i32 = 0i32) {
+                #if i32_eq index left {
+                    #break buffer;
+                };
+                #let (buffer, byte) = array_get buffer (i32_add index count);
+                #continue (array_set buffer index byte) (i32_add index 1i32);
+            };
+            #continue buffer (i32_add sent count);
+        }
+    }
+}

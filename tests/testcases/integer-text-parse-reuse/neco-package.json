@@ -1,0 +1,6 @@
+{
+    "name": "integer-text-parse-reuse",
+    "felis-bin-entrypoints": [
+        "src/integer-text-parse-reuse.fe"
+    ]
+}

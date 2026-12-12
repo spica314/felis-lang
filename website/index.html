@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Felis, an experimental programming language exploring values, ownership, and explicit resource operations.">
+  <title>The Felis Programming Language</title>
+  <link rel="icon" href="./favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <header>
+    <p class="wordmark">Felis</p>
+    <h1>The Felis Programming Language</h1>
+    <p class="tagline">A language for correct, efficient computation.</p>
+  </header>
+  <main>
+    <section aria-labelledby="about">
+      <h2 id="about">Computation, with explicit ownership</h2>
+      <p>Felis explores values, ownership, and explicit resource operations.
+        Its compiler, neco, is being developed in Rust, with native CPU execution
+        and CUDA/PTX examples written in Felis.</p>
+      <p>Felis is a hobbyist-created, experimental language. Correctness and
+        efficiency are design goals: the compiler supports a limited subset,
+        and its checks do not prove arbitrary programs correct or establish
+        general GPU safety.</p>
+    </section>
+    <nav aria-labelledby="start">
+      <h2 id="start">Start here</h2>
+      <ul>
+        <li><a href="https://github.com/spica314/felis-lang/blob/main/README.md">Build neco from source</a> — prerequisites and build instructions.</li>
+        <li><a href="https://github.com/spica314/felis-lang/blob/main/docs/the-felis-programming-language/src/SUMMARY.md">The Felis Programming Language</a> — the book and examples.</li>
+        <li><a href="https://github.com/spica314/felis-lang/blob/main/docs/README.md">Documentation index</a> — language, ownership, IO, and library guides.</li>
+        <li><a href="https://github.com/spica314/felis-lang/blob/main/docs/compiler-ir.md">Compiler boundaries</a> — supported source forms and verification limits.</li>
+        <li><a href="https://github.com/spica314/felis-lang/blob/main/tests/README.md">Test guide</a> — native, CUDA, and audit prerequisites.</li>
+      </ul>
+    </nav>
+  </main>
+  <footer><a href="https://github.com/spica314/felis-lang">Browse the source on GitHub</a></footer>
+</body>
+</html>

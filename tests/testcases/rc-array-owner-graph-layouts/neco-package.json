@@ -1,0 +1,6 @@
+{
+    "name": "rc-array-owner-graph-layouts",
+    "felis-bin-entrypoints": [
+        "src/rc-array-owner-graph-layouts.fe"
+    ]
+}

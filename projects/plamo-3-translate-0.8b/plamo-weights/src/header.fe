@@ -1,0 +1,345 @@
+// Flat fixed-schema JSON validator with owned arrays only. No retained JSON AST.
+// Accepts arbitrary tensor/descriptor field order and JSON whitespace; names and
+// keys are unescaped ASCII, as in the pinned checkpoint. All numbers are unsigned
+// decimal integers (no leading zeros), bounded before accumulation.
+#use std_core::primitive::array::ArrayVL;
+#use std_core::primitive::array::arrayvl_new;
+#use std_core::primitive::array::array_get;
+#use std_core::primitive::array::array_set;
+#use std_core::primitive::array::array_free;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_sub;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_lt;
+#use std_core::primitive::i32::i32_lte;
+#use std_core::primitive::i32::i32_gt;
+#use std_core::primitive::i32::i32_gte;
+#use std_core::primitive::i32::i32_from_u8;
+#use std_core::primitive::i64::i64_add;
+#use std_core::primitive::i64::i64_mul;
+#use std_core::primitive::i64::i64_div;
+#use std_core::primitive::i64::i64_sub;
+#use std_core::primitive::i64::i64_gt;
+#use std_core::primitive::i64::i64_eq;
+#use std_core::primitive::i64::i64_from_i32;
+#use std_core::primitive::u8::u8_eq;
+#use std_core::primitive::bool::bool_and;
+#use std_core::primitive::bool::bool_or;
+#use std_core::primitive::bool::bool_not;
+#use std_core::primitive::static_bytes::StaticBytes;
+#use std_core::primitive::static_bytes::static_bytes_get;
+#use std_core::primitive::static_bytes::static_bytes_len;
+#use plamo-weights::schema::schema_name_len;
+#use plamo-weights::schema::schema_name_byte;
+#use plamo-weights::schema::schema_rank;
+#use plamo-weights::schema::schema_dimension;
+#use plamo-weights::schema::schema_start;
+#use plamo-weights::schema::schema_end;
+
+#fn skip : (a : ArrayVL u8) -> (n : i32) -> (p : i32) -> (ArrayVL u8, i32) {
+    #loop (a : ArrayVL u8 = a) (p : i32 = p) {
+        #if i32_gte p n {
+            #break (a, p);
+        };
+        #let (a, b) = array_get a p;
+        #let b = i32_from_u8 b;
+        #if bool_not
+            (
+                bool_or
+                    (i32_eq b 32i32)
+                    (bool_or (i32_eq b 9i32) (bool_or (i32_eq b 10i32) (i32_eq b 13i32)))
+            ) {
+            #break (a, p);
+        };
+        #continue a (i32_add p 1i32);
+    }
+}
+#fn character : (a : ArrayVL u8) -> (n : i32) -> (p : i32) -> (c : i32) -> (ArrayVL u8, i32, bool) {
+    #let (a, p) = skip a n p;
+    #if i32_gte p n { (a, p, false) } #else {
+        #let (a, b) = array_get a p;
+        (a, i32_add p 1i32, i32_eq (i32_from_u8 b) c)
+    }
+}
+#fn quoted : (a : ArrayVL u8) -> (n : i32) -> (p : i32) -> (ArrayVL u8, i32, i32, i32, bool) {
+    #let (a, p, ok) = character a n p 34i32;
+    #let start = p;
+    #if bool_not ok { (a, p, start, start, false) } #else {
+        #let (a, end, ok) = #loop (a : ArrayVL u8 = a) (p : i32 = p) {
+            #if i32_gte p n {
+                #break (a, p, false);
+            };
+            #let (a, b) = array_get a p;
+            #let b = i32_from_u8 b;
+            #if i32_eq b 34i32 {
+                #break (a, p, true);
+            };
+            #if bool_or (i32_lt b 32i32) (bool_or (i32_gte b 127i32) (i32_eq b 92i32)) {
+                #break (a, p, false);
+            };
+            #continue a (i32_add p 1i32);
+        };
+        (a, i32_add end 1i32, start, end, ok)
+    }
+}
+#fn equals : (a : ArrayVL u8) ->
+    (start : i32) ->
+    (end : i32) ->
+    (text : StaticBytes) ->
+    (ArrayVL u8, bool) {
+    #if bool_not (i32_eq (i32_sub end start) (static_bytes_len text)) { (a, false) } #else {
+        #loop (a : ArrayVL u8 = a) (i : i32 = 0i32) {
+            #if i32_gte i (static_bytes_len text) {
+                #break (a, true);
+            };
+            #let (a, b) = array_get a (i32_add start i);
+            #if bool_not (u8_eq b (static_bytes_get text i)) {
+                #break (a, false);
+            };
+            #continue a (i32_add i 1i32);
+        }
+    }
+}
+#fn literal : (a : ArrayVL u8) ->
+    (n : i32) ->
+    (p : i32) ->
+    (text : StaticBytes) ->
+    (ArrayVL u8, i32, bool) {
+    #let (a, p, start, end, ok) = quoted a n p;
+    #if ok {
+        #let (a, equal) = equals a start end text;
+        (a, p, equal)
+    } #else { (a, p, false) }
+}
+#fn number : (a : ArrayVL u8) -> (n : i32) -> (p : i32) -> (ArrayVL u8, i32, i64, bool) {
+    #let (a, p) = skip a n p;
+    #loop
+        (a : ArrayVL u8 = a)
+        (p : i32 = p)
+        (value : i64 = 0i64)
+        (digits : i32 = 0i32)
+        (zero : bool = false)
+    {
+        #if i32_gte p n {
+            #break (a, p, value, i32_gt digits 0i32);
+        };
+        #let (a, b) = array_get a p;
+        #let b = i32_from_u8 b;
+        #if bool_or (i32_lt b 48i32) (i32_gt b 57i32) {
+            #break (a, p, value, i32_gt digits 0i32);
+        };
+        #let digit = i64_from_i32 (i32_sub b 48i32);
+        #if bool_or zero (i64_gt value (i64_div (i64_sub 9223372036854775807i64 digit) 10i64)) {
+            #break (a, p, 0i64, false);
+        };
+        #continue
+            a
+            (i32_add p 1i32)
+            (i64_add (i64_mul value 10i64) digit)
+            (i32_add digits 1i32)
+            (bool_and (i32_eq digits 0i32) (i32_eq b 48i32));
+    }
+}
+#fn find_id : (a : ArrayVL u8) -> (start : i32) -> (end : i32) -> (ArrayVL u8, i32) {
+    #loop (a : ArrayVL u8 = a) (id : i32 = 0i32) {
+        #if i32_gte id 163i32 {
+            #break (a, -1i32);
+        };
+        #let len = schema_name_len id;
+        #let (a, equal) = #if i32_eq len (i32_sub end start) {
+            #loop (a : ArrayVL u8 = a) (i : i32 = 0i32) {
+                #if i32_gte i len {
+                    #break (a, true);
+                };
+                #let (a, b) = array_get a (i32_add start i);
+                #if bool_not (u8_eq b (schema_name_byte id i)) {
+                    #break (a, false);
+                };
+                #continue a (i32_add i 1i32);
+            }
+        } #else { (a, false) };
+        #if equal {
+            #break (a, id);
+        };
+        #continue a (i32_add id 1i32);
+    }
+}
+#fn shape : (a : ArrayVL u8) -> (n : i32) -> (p : i32) -> (id : i32) -> (ArrayVL u8, i32, bool) {
+    #let (a, p, ok) = character a n p 91i32;
+    #loop (a : ArrayVL u8 = a) (p : i32 = p) (axis : i32 = 0i32) (ok : bool = ok) {
+        #if bool_not ok {
+            #break (a, p, false);
+        };
+        #if i32_gte axis (schema_rank id) {
+            #let (a, p, ok) = character a n p 93i32;
+            #break (a, p, ok);
+        };
+        #let (a, p, ok) = #if i32_gt axis 0i32 { character a n p 44i32 } #else { (a, p, true) };
+        #let (a, p, v, good) = number a n p;
+        #continue
+            a
+            p
+            (i32_add axis 1i32)
+            (bool_and ok (bool_and good (i64_eq v (schema_dimension id axis))));
+    }
+}
+#fn offsets : (a : ArrayVL u8) -> (n : i32) -> (p : i32) -> (id : i32) -> (ArrayVL u8, i32, bool) {
+    #let (a, p, aok) = character a n p 91i32;
+    #let (a, p, start, bok) = number a n p;
+    #let (a, p, cok) = character a n p 44i32;
+    #let (a, p, end, dok) = number a n p;
+    #let (a, p, eok) = character a n p 93i32;
+    (
+        a,
+        p,
+        bool_and
+            aok
+            (
+                bool_and
+                    bok
+                    (
+                        bool_and
+                            cok
+                            (
+                                bool_and
+                                    dok
+                                    (
+                                        bool_and
+                                            eok
+                                            (
+                                                bool_and
+                                                    (i64_eq start (schema_start id))
+                                                    (i64_eq end (schema_end id))
+                                            )
+                                    )
+                            )
+                    )
+            )
+    )
+}
+#fn descriptor : (a : ArrayVL u8) ->
+    (n : i32) ->
+    (p : i32) ->
+    (id : i32) ->
+    (ArrayVL u8, i32, bool) {
+    #let (a, p, ok) = character a n p 123i32;
+    #loop
+        (a : ArrayVL u8 = a)
+        (p : i32 = p)
+        (count : i32 = 0i32)
+        (dtype : bool = false)
+        (dims : bool = false)
+        (range : bool = false)
+        (ok : bool = ok)
+    {
+        #if bool_not ok {
+            #break (a, p, false);
+        };
+        #if i32_eq count 3i32 {
+            #let (a, p, ok) = character a n p 125i32;
+            #break (a, p, bool_and ok (bool_and dtype (bool_and dims range)));
+        };
+        #let (a, p, ok) = #if i32_gt count 0i32 { character a n p 44i32 } #else { (a, p, true) };
+        #let (a, p, start, end, good) = quoted a n p;
+        #if bool_not (bool_and ok good) {
+            #break (a, p, false);
+        };
+        #let (a, is_dtype) = equals a start end "dtype";
+        #let (a, is_shape) = equals a start end "shape";
+        #let (a, is_offsets) = equals a start end "data_offsets";
+        #let (a, p, ok) = character a n p 58i32;
+        #if bool_not ok {
+            #break (a, p, false);
+        };
+        #if bool_and is_dtype (bool_not dtype) {
+            #let (a, p, ok) = literal a n p "BF16";
+            #continue a p (i32_add count 1i32) true dims range ok;
+        };
+        #if bool_and is_shape (bool_not dims) {
+            #let (a, p, ok) = shape a n p id;
+            #continue a p (i32_add count 1i32) dtype true range ok;
+        };
+        #if bool_and is_offsets (bool_not range) {
+            #let (a, p, ok) = offsets a n p id;
+            #continue a p (i32_add count 1i32) dtype dims true ok;
+        };
+        #break (a, p, false);
+    }
+}
+#fn metadata : (a : ArrayVL u8) -> (n : i32) -> (p : i32) -> (ArrayVL u8, i32, bool) {
+    #let (a, p, aok) = character a n p 123i32;
+    #let (a, p, bok) = literal a n p "format";
+    #let (a, p, cok) = character a n p 58i32;
+    #let (a, p, dok) = literal a n p "pt";
+    #let (a, p, eok) = character a n p 125i32;
+    (a, p, bool_and aok (bool_and bok (bool_and cok (bool_and dok eok))))
+}
+#use std_core::primitive::array::array_len;
+#pub #fn validate : (a : ArrayVL u8) -> (n : i32) -> (ArrayVL u8, bool) {
+    #let (a, capacity) = array_len a;
+    #if bool_or (i32_lt n 1i32) (bool_or (i32_gt n capacity) (i32_gt n 1048576i32)) { (a, false) }
+        #else {
+        #let seen = #loop (seen : ArrayVL i32 = arrayvl_new i32 163i32) (i : i32 = 0i32) {
+            #if i32_gte i 163i32 {
+                #break seen;
+            };
+            #continue (array_set seen i 0i32) (i32_add i 1i32);
+        };
+        #let (a, p, ok) = character a n 0i32 123i32;
+        #let (a, seen, valid) = #loop
+            (a : ArrayVL u8 = a)
+            (seen : ArrayVL i32 = seen)
+            (p : i32 = p)
+            (count : i32 = 0i32)
+            (md : bool = false)
+            (ok : bool = ok)
+        {
+            #if bool_not ok {
+                #break (a, seen, false);
+            };
+            #let (a, q) = skip a n p;
+            #if i32_gte q n {
+                #break (a, seen, false);
+            };
+            #let (a, b) = array_get a q;
+            #if u8_eq b 125u8 {
+                #let (a, end) = skip a n (i32_add q 1i32);
+                #break (a, seen, bool_and (i32_eq end n) (i32_eq count 163i32));
+            };
+            #if i32_gte count 164i32 {
+                #break (a, seen, false);
+            };
+            #let (a, p, ok) = #if bool_or (i32_gt count 0i32) md { character a n p 44i32 } #else {
+                (a, p, true)
+            };
+            #let (a, p, start, end, good) = quoted a n p;
+            #if bool_not (bool_and ok good) {
+                #break (a, seen, false);
+            };
+            #let (a, is_md) = equals a start end "__metadata__";
+            #let (a, id) = find_id a start end;
+            #let (a, p, ok) = character a n p 58i32;
+            #if bool_not ok {
+                #break (a, seen, false);
+            };
+            #if is_md {
+                #if md {
+                    #break (a, seen, false);
+                };
+                #let (a, p, ok) = metadata a n p;
+                #continue a seen p count true ok;
+            };
+            #if i32_lt id 0i32 {
+                #break (a, seen, false);
+            };
+            #let (seen, previous) = array_get seen id;
+            #if i32_eq previous 1i32 {
+                #break (a, seen, false);
+            };
+            #let (a, p, ok) = descriptor a n p id;
+            #continue a (array_set seen id 1i32) p (i32_add count 1i32) md ok;
+        };
+        array_free seen;
+        (a, valid)
+    }
+}

@@ -1,0 +1,176 @@
+#use finite_model::Action;
+#use finite_model::Model;
+#use finite_model::response::Response;
+#use finite_model::response::ResponseState;
+#use std_core::option::Option;
+#use std_core::result::Result;
+#use std_core::primitive::bool::bool;
+#use std_core::primitive::bool::bool_and;
+#use std_core::primitive::bool::false;
+#use std_core::primitive::bool::true;
+#use std_core::primitive::i32::i32;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::static_bytes::StaticBytes;
+#use std_core::primitive::u64::u64;
+#use std_core::primitive::u64::u64_eq;
+
+#pub #type Phase : Type[0] {
+    #pub idle : Phase,
+    #pub checked : Phase,
+    #pub critical : Phase,
+}
+
+#pub #struct State : Type[0] {
+    #pub split : bool,
+    #pub held : bool,
+    #pub p0 : Phase,
+    #pub p1 : Phase,
+}
+
+#pub #fn initial : (split : bool) -> State {
+    State {
+        split = split,
+        held = false,
+        p0 = Phase::idle,
+        p1 = Phase::idle
+    }
+}
+
+#fn update_process : (state : State) ->
+    (process : i32) ->
+    (phase : Phase) ->
+    (held : bool) ->
+    State {
+    #if i32_eq process 0i32 {
+        State {
+            split = state.split,
+            held = held,
+            p0 = phase,
+            p1 = state.p1
+        }
+    } #else {
+        State {
+            split = state.split,
+            held = held,
+            p0 = state.p0,
+            p1 = phase
+        }
+    }
+}
+
+#fn edge : (state : State) ->
+    (process : i32) ->
+    (name : StaticBytes) ->
+    (phase : Phase) ->
+    (held : bool) ->
+    Option (Action, State) {
+    Option::some
+        (Action, State)
+        (
+            Action {
+                name = name,
+                argument = Option::some i32 process
+            },
+            update_process state process phase held
+        )
+}
+
+#fn step_process : (state : State) -> (process : i32) -> Option (Action, State) {
+    #let phase = #if i32_eq process 0i32 { state.p0 } #else { state.p1 };
+    #match phase {
+        Phase::critical => edge state process "release" Phase::idle false,
+        Phase::checked => edge state process "acquire" Phase::critical true,
+        Phase::idle =>
+            {
+                #if state.held { Option::none (Action, State) } #else #if state.split {
+                    edge state process "check" Phase::checked false
+                } #else { edge state process "check_and_acquire" Phase::critical true }
+            },
+    }
+}
+
+#fn bool_equal : (a : bool) -> (b : bool) -> bool {
+    #if a { b } #else { #if b { false } #else { true } }
+}
+
+#fn phase_code : (phase : Phase) -> i32 {
+    #match phase {
+        Phase::idle => 0i32,
+        Phase::checked => 1i32,
+        Phase::critical => 2i32,
+    }
+}
+
+#impl Model State {
+    #fn initial_at : (settings : State) -> (ordinal : u64) -> Result (Option State) StaticBytes {
+        Result::ok
+            (Option State)
+            StaticBytes
+            (
+                #if u64_eq ordinal 0u64 { Option::some State (initial settings.split) } #else {
+                    Option::none State
+                }
+            )
+    }
+
+    #fn next_at : (settings : State) ->
+        (state : State) ->
+        (ordinal : u64) ->
+        Result (Option (Action, State)) StaticBytes {
+        #let next = #match step_process state 0i32 {
+            Option::none _ =>
+                {
+                    #if u64_eq ordinal 0u64 { step_process state 1i32 } #else {
+                        Option::none (Action, State)
+                    }
+                },
+            Option::some _ first =>
+                {
+                    #if u64_eq ordinal 0u64 { Option::some (Action, State) first } #else #if u64_eq
+                        ordinal
+                        1u64 { step_process state 1i32 } #else { Option::none (Action, State) }
+                },
+        };
+        Result::ok (Option (Action, State)) StaticBytes next
+    }
+
+    #fn same_state : (a : State) -> (b : State) -> bool {
+        bool_and
+            (bool_equal a.split b.split)
+            (
+                bool_and
+                    (bool_equal a.held b.held)
+                    (
+                        bool_and
+                            (i32_eq (phase_code a.p0) (phase_code b.p0))
+                            (i32_eq (phase_code a.p1) (phase_code b.p1))
+                    )
+            )
+    }
+
+    #fn invariant_failure : (settings : State) ->
+        (state : State) ->
+        Result (Option StaticBytes) StaticBytes {
+        #let failure = #if bool_and
+            (i32_eq (phase_code state.p0) 2i32)
+            (i32_eq (phase_code state.p1) 2i32) { Option::some StaticBytes "mutual_exclusion" }
+            #else { Option::none StaticBytes };
+        Result::ok (Option StaticBytes) StaticBytes failure
+    }
+
+    #fn terminal : (settings : State) -> (state : State) -> Result bool StaticBytes {
+        // Processes repeatedly try to enter. A state with no edges would be a deadlock.
+        Result::ok bool StaticBytes false
+    }
+}
+
+// In this model each process can always try again after release.
+#impl Response State {
+    #fn classify : (settings : State) -> (state : State) -> Result ResponseState StaticBytes {
+        #let role = #match state.p0 {
+            Phase::critical => ResponseState::goal,
+            _ => ResponseState::request,
+        };
+        Result::ok ResponseState StaticBytes role
+    }
+}

@@ -1,0 +1,6 @@
+{
+    "name": "string-append-source-reuse",
+    "felis-bin-entrypoints": [
+        "src/main.fe"
+    ]
+}

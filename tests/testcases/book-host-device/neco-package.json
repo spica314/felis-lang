@@ -1,0 +1,10 @@
+{
+  "name": "book-host-device",
+  "felis-bin-entrypoints": [
+    "src/main.fe"
+  ],
+  "native-link-mode": "libc-start",
+  "native-libraries": [
+    "cuda"
+  ]
+}

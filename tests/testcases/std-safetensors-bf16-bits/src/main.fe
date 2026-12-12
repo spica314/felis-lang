@@ -1,0 +1,92 @@
+#use std_core::io::IO;
+#use std_core::path::pathbuf_new;
+#use std_core::path::pathbuf_push;
+#use std_core::string::string_from_static;
+#use std_core::string::string_free;
+#use std_core::primitive::array::array_get;
+#use std_core::primitive::array::array_len;
+#use std_core::primitive::array::array_free;
+#use std_core::primitive::i32::i32;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_gte;
+#use std_core::primitive::i32::i32_shl;
+#use std_core::primitive::i32::i32_bits_from_f32;
+#use std_core::primitive::bool::bool_and;
+#use std_core::result::Result;
+#use std_safetensors::SafetensorsF32Tensor;
+#entrypoint main;
+#fn main : () #with IO {
+    #let path = pathbuf_new 32i32;
+    #let filename = string_from_static "fixture.safetensors";
+    #let (path, filename) = pathbuf_push path filename;
+    string_free filename;
+    #let names = std_safetensors::safetensors_selection_new ();
+    #let names = std_safetensors::safetensors_selection_push names "f32";
+    #let names = std_safetensors::safetensors_selection_push names "bits";
+    #let result <- std_safetensors::safetensors_read_bf16_f32_batch path names 65537i32;
+    #let ok = #match result {
+        Result::err _ _ _ => false,
+        Result::ok _ _ batch =>
+            {
+                #let (batch, f32_tensor) = std_safetensors::safetensors_f32_batch_get batch 0i32;
+                #let f32_ok = #match f32_tensor {
+                    Result::err _ _ _ => false,
+                    Result::ok _ _ tensor =>
+                        #match tensor {
+                            SafetensorsF32Tensor::tensor name shape values =>
+                                {
+                                    #let (values, value) = array_get values 0i32;
+                                    array_free name;
+                                    array_free shape;
+                                    array_free values;
+                                    i32_eq (i32_bits_from_f32 value) 1065353217i32
+                                },
+                        },
+                };
+                #let (batch, tensor) = std_safetensors::safetensors_f32_batch_get batch 1i32;
+                std_safetensors::safetensors_f32_batch_free batch;
+                #match tensor {
+                    Result::err _ _ _ => false,
+                    Result::ok _ _ tensor =>
+                        #match tensor {
+                            SafetensorsF32Tensor::tensor name shape values =>
+                                {
+                                    array_free name;
+                                    array_free shape;
+                                    #let (values, n) = array_len values;
+                                    #let (values, ok) = #loop
+                                        (
+                                            values : std_core::primitive::array::ArrayVL
+                                                std_core::primitive::f32::f32 = values
+                                        )
+                                        (i : i32 = 0i32)
+                                        (ok : bool = bool_and f32_ok (i32_eq n 65536i32))
+                                    {
+                                        #if i32_gte i n {
+                                            #break (values, ok);
+                                        };
+                                        #let (values, value) = array_get values i;
+                                        #continue
+                                            values
+                                            (i32_add i 1i32)
+                                            (
+                                                bool_and
+                                                    ok
+                                                    (
+                                                        i32_eq
+                                                            (i32_bits_from_f32 value)
+                                                            (i32_shl i 16i32)
+                                                    )
+                                            );
+                                    };
+                                    array_free values;
+                                    ok
+                                },
+                        },
+                }
+            },
+    };
+    #let _ <- IO::sys_exit (#if ok { 42i32 } #else { 1i32 });
+    ()
+}

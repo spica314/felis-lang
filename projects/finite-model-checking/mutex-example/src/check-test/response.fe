@@ -1,0 +1,285 @@
+#use #package::response_graph::Graph;
+#use #package::response_graph::Mode;
+#use #package::response_oracle::oracle;
+#use #package::test_support::bytes_equal;
+#use #package::test_support::expect;
+#use finite_model::Model;
+#use finite_model::response::Response;
+#use finite_model::response::Cycle;
+#use finite_model::IncompleteReason;
+#use finite_model::response::Lasso;
+#use finite_model::response::ResponseOutcome;
+#use finite_model::response::ResponseReport;
+#use finite_model::response::ResponseState;
+#use finite_model::Trace;
+#use finite_model::TraceStep;
+#use finite_model::Violation;
+#use finite_model::response::check_response;
+#use finite_model::response::lasso_free;
+#use finite_model::trace_free;
+#use finite_model::trace_len;
+#use finite_model::trace_next;
+#use std_core::io::IO;
+#use std_core::option::Option;
+#use std_core::result::Result;
+#use std_core::primitive::bool::bool;
+#use std_core::primitive::bool::bool_and;
+#use std_core::primitive::bool::bool_not;
+#use std_core::primitive::bool::bool_or;
+#use std_core::primitive::bool::false;
+#use std_core::primitive::bool::true;
+#use std_core::primitive::i32::i32;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_lt;
+#use std_core::primitive::u32::u32;
+#use std_core::primitive::u32::u32_add;
+#use std_core::primitive::u32::u32_eq;
+#use std_core::primitive::u64::u64;
+#use std_core::primitive::u64::u64_add;
+
+#fn is_initial : (settings : Graph) -> (state : Graph) -> bool {
+    #loop (index : u64 = 0u64) {
+        #match (Model::initial_at Graph settings index) {
+            Result::ok _ _ (Option::some _ initial) =>
+                {
+                    #if Model::same_state Graph initial state {
+                        #break true;
+                    };
+                    #continue (u64_add index 1u64);
+                },
+            _ =>
+                {
+                    #break false;
+                },
+        };
+    }
+}
+
+#fn is_non_goal : (settings : Graph) -> (state : Graph) -> bool {
+    #match (Response::classify Graph settings state) {
+        Result::ok _ _ ResponseState::request => true,
+        Result::ok _ _ ResponseState::other => true,
+        _ => false,
+    }
+}
+
+#fn replay_graph_trace : (settings : Graph) ->
+    (initial : Graph) ->
+    (trace : Trace Graph) ->
+    (avoid_goal : bool) ->
+    (Graph, bool) {
+    #loop (trace : Trace Graph = trace) (current : Graph = initial) {
+        #let (trace, step) = trace_next Graph trace;
+        #match step {
+            Option::none _ =>
+                {
+                    trace_free Graph trace;
+                    #break (current, true);
+                },
+            Option::some _ (TraceStep::step _ action ordinal recorded) =>
+                {
+                    #let valid = #match (Model::next_at Graph settings current ordinal) {
+                        Result::ok _ _ (Option::some _ (actual, candidate)) =>
+                            {
+                                #match (action.argument, actual.argument) {
+                                    (Option::some _ a, Option::some _ b) =>
+                                        bool_and
+                                            (Model::same_state Graph candidate recorded)
+                                            (
+                                                bool_and
+                                                    (i32_eq a b)
+                                                    (bytes_equal action.name actual.name)
+                                            ),
+                                    _ => false,
+                                }
+                            },
+                        _ => false,
+                    };
+                    #if bool_and
+                        valid
+                        (bool_or (bool_not avoid_goal) (is_non_goal settings recorded)) {
+                        #continue trace recorded;
+                    };
+                    trace_free Graph trace;
+                    #break (recorded, false);
+                },
+        };
+    }
+}
+
+#fn valid_lasso : (settings : Graph) -> (lasso : Lasso Graph) -> bool {
+    #match lasso {
+        Lasso::lasso _ initial to_request to_loop cycle =>
+            {
+                #let (request, request_replay) = replay_graph_trace
+                    settings
+                    initial
+                    to_request
+                    false;
+                #let (entry, loop_replay) = replay_graph_trace settings request to_loop true;
+                #let valid_loop = #match cycle {
+                    Cycle::terminal_stutter _ =>
+                        {
+                            #match
+                                (
+                                    Model::next_at Graph settings entry 0u64,
+                                    Model::terminal Graph settings entry
+                                ) {
+                                (Result::ok _ _ (Option::none _), Result::ok _ _ terminal) =>
+                                    terminal,
+                                _ => false,
+                            }
+                        },
+                    Cycle::transitions _ trace =>
+                        {
+                            #let (trace, length) = trace_len Graph trace;
+                            #let (end, loop_edges) = replay_graph_trace settings entry trace true;
+                            bool_and
+                                (i32_lt 0i32 length)
+                                (bool_and loop_edges (Model::same_state Graph entry end))
+                        },
+                };
+                #let is_request = #match (Response::classify Graph settings request) {
+                    Result::ok _ _ ResponseState::request => true,
+                    _ => false,
+                };
+                bool_and
+                    (bool_and (is_initial settings initial) (bool_and request_replay is_request))
+                    (bool_and loop_replay valid_loop)
+            },
+    }
+}
+
+#fn verify_case : (edges : u32) -> (roots : u32) -> (requests : u32) -> (goals : u32) -> ()
+    #with IO
+{
+    #let settings = Graph::config edges roots requests goals Mode::normal;
+    #let (expected_count, expected_holds) = oracle edges roots requests goals;
+    #let (count, holds, valid) = #match (check_response Graph settings 3i32) {
+        ResponseReport::report _ _ _ count (ResponseOutcome::holds _) => (count, true, true),
+        ResponseReport::report _ _ _ count (ResponseOutcome::counterexample _ lasso) =>
+            (count, false, valid_lasso settings lasso),
+        ResponseReport::report _ _ _ count (ResponseOutcome::safety_violation _ _ _ trace) =>
+            {
+                trace_free Graph trace;
+                (count, false, false)
+            },
+        ResponseReport::report _ _ _ count (ResponseOutcome::incomplete _ _) =>
+            (count, false, false),
+    };
+    #let _ <- expect valid 70i32;
+    #let _ <- expect (i32_eq count expected_count) 71i32;
+    #let same = #if expected_holds { holds } #else { bool_not holds };
+    expect same 72i32
+}
+
+#fn verify_oracle : (unit : ()) -> () #with IO {
+    #loop (edges : u32 = 0u32) (requests : u32 = 0u32) (goals : u32 = 0u32) {
+        #if u32_eq edges 512u32 {
+            #break ();
+        };
+        #let _ <- verify_case edges 1u32 requests goals;
+        #if u32_eq goals 7u32 {
+            #if u32_eq requests 7u32 {
+                #continue (u32_add edges 1u32) 0u32 0u32;
+            };
+            #continue edges (u32_add requests 1u32) 0u32;
+        };
+        #continue edges requests (u32_add goals 1u32);
+    }
+}
+
+#fn unexpected : (outcome : ResponseOutcome Graph) -> bool {
+    #match outcome {
+        ResponseOutcome::holds _ => false,
+        ResponseOutcome::incomplete _ _ => false,
+        ResponseOutcome::counterexample _ lasso =>
+            {
+                lasso_free Graph lasso;
+                false
+            },
+        ResponseOutcome::safety_violation _ _ _ trace =>
+            {
+                trace_free Graph trace;
+                false
+            },
+    }
+}
+
+#fn verify_errors : (unit : ()) -> () #with IO {
+    // 0 -> 1 -> 2. Vertex 2 can report an invariant or classification error.
+    #let safety = Graph::config 34u32 1u32 1u32 0u32 Mode::invariant;
+    #let safety_ok = #match (check_response Graph safety 3i32) {
+        ResponseReport::report _ _ limit count
+            (ResponseOutcome::safety_violation _ (Violation::invariant name) initial trace) =>
+            {
+                #let (trace, length) = trace_len Graph trace;
+                #let (end, valid) = replay_graph_trace safety initial trace false;
+                bool_and
+                    (bool_and (i32_eq limit 3i32) (i32_eq count 3i32))
+                    (
+                        bool_and
+                            (bytes_equal name "test invariant")
+                            (
+                                bool_and
+                                    (i32_eq length 2i32)
+                                    (
+                                        bool_and
+                                            valid
+                                            (Model::same_state Graph end (Graph::vertex 2u32))
+                                    )
+                            )
+                    )
+            },
+        ResponseReport::report _ _ _ _ outcome => unexpected outcome,
+    };
+    #let _ <- expect safety_ok 73i32;
+    #let deadlock = Graph::config 0u32 1u32 1u32 0u32 Mode::deadlock;
+    #let deadlock_ok = #match (check_response Graph deadlock 3i32) {
+        ResponseReport::report _ _ _ count
+            (ResponseOutcome::safety_violation _ (Violation::deadlock) initial trace) =>
+            {
+                #let (trace, length) = trace_len Graph trace;
+                trace_free Graph trace;
+                bool_and
+                    (i32_eq count 1i32)
+                    (
+                        bool_and
+                            (i32_eq length 0i32)
+                            (Model::same_state Graph initial (Graph::vertex 0u32))
+                    )
+            },
+        ResponseReport::report _ _ _ _ outcome => unexpected outcome,
+    };
+    #let _ <- expect deadlock_ok 74i32;
+    #let error = Graph::config 34u32 1u32 1u32 0u32 Mode::response_error;
+    #let classified = #match (check_response Graph error 3i32) {
+        ResponseReport::report _ _ _ count
+            (ResponseOutcome::incomplete _ (IncompleteReason::evaluation_error cause)) =>
+            bool_and (i32_eq count 3i32) (bytes_equal cause "test response error"),
+        ResponseReport::report _ _ _ _ outcome => unexpected outcome,
+    };
+    #let _ <- expect classified 75i32;
+    #let state_limit = #match (check_response Graph error 2i32) {
+        ResponseReport::report _ _ limit count
+            (ResponseOutcome::incomplete _ IncompleteReason::state_limit) =>
+            bool_and (i32_eq limit 2i32) (i32_eq count 2i32),
+        ResponseReport::report _ _ _ _ outcome => unexpected outcome,
+    };
+    #let _ <- expect state_limit 76i32;
+    #let invalid = #match (check_response Graph error -1i32) {
+        ResponseReport::report _ _ limit count
+            (ResponseOutcome::incomplete _ IncompleteReason::invalid_limit) =>
+            bool_and (i32_eq limit -1i32) (i32_eq count 0i32),
+        ResponseReport::report _ _ _ _ outcome => unexpected outcome,
+    };
+    expect invalid 77i32
+}
+
+#pub #fn verify_graph_response : (unit : ()) -> () #with IO {
+    #let _ <- verify_errors ();
+    // Distinct roots, and no initial states.
+    #let _ <- verify_case 272u32 5u32 4u32 1u32;
+    #let _ <- verify_case 511u32 0u32 7u32 0u32;
+    verify_oracle ()
+}

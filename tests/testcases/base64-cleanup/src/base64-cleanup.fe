@@ -1,0 +1,226 @@
+#use std_core::base64::Base64Alphabet;
+#use std_core::base64::Base64Padding;
+#use std_core::base64::Base64Error;
+#use std_core::base64::base64_encoded_len;
+#use std_core::base64::base64_decoded_len;
+#use std_core::base64::base64_encode_into;
+#use std_core::base64::base64_decode_into;
+#use std_core::result::Result;
+#use std_core::string::String;
+#use std_core::string::string_from_arrayvl;
+#use std_core::string::string_free;
+#use std_core::string::string_get_u8;
+#use std_core::string::string_len;
+#use std_core::string::string_capacity;
+#use std_core::primitive::array::ArrayVL;
+#use std_core::primitive::array::arrayvl_new;
+#use std_core::primitive::array::array_set;
+#use std_core::primitive::array::array_get;
+#use std_core::primitive::array::array_free;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_sub;
+#use std_core::primitive::i32::i32_lt;
+#use std_core::primitive::i32::i32_gte;
+#use std_core::primitive::u8::u8_eq;
+#use std_core::primitive::bool::bool_and;
+#use std_core::io::IO;
+
+#entrypoint main;
+#fn result_code : (result : Result i32 Base64Error) -> i32 {
+    #match result {
+        Result::ok _ _ value => value,
+        Result::err _ _ error =>
+            #match error {
+                Base64Error::invalid_offset => -1i32,
+                Base64Error::invalid_input => -2i32,
+                Base64Error::output_too_large => -3i32,
+                Base64Error::insufficient_capacity => -4i32,
+            },
+    }
+}
+#fn filled : (capacity : i32) -> ArrayVL u8 {
+    #loop (array : ArrayVL u8 = arrayvl_new u8 capacity) (i : i32 = 0i32) {
+        #if i32_eq i capacity {
+            #break array;
+        };
+        #continue (array_set array i 165u8) (i32_add i 1i32);
+    }
+}
+#fn verify_source : (source : String) -> (expected : String) -> bool {
+    #let (source, len) = string_len source;
+    #let (expected, expected_len) = string_len expected;
+    #let (source, capacity) = string_capacity source;
+    #let (source, expected, valid) = #loop
+        (source : String = source)
+        (expected : String = expected)
+        (i : i32 = 0i32)
+        (valid : bool = bool_and (i32_eq len expected_len) (i32_eq capacity (i32_add len 3i32)))
+    {
+        #if i32_eq i len {
+            #break (source, expected, valid);
+        };
+        #let (source, byte) = string_get_u8 source i;
+        #let (expected, wanted) = string_get_u8 expected i;
+        #continue source expected (i32_add i 1i32) (bool_and valid (u8_eq byte wanted));
+    };
+    string_free source;
+    string_free expected;
+    valid
+}
+#fn check : (source : String) ->
+    (original : String) ->
+    (expected : String) ->
+    (decode : bool) ->
+    (alphabet : Base64Alphabet) ->
+    (padding : Base64Padding) ->
+    (capacity : i32) ->
+    (offset : i32) ->
+    (code : i32) ->
+    bool {
+    #let (source, length_result) = #if decode { base64_decoded_len source alphabet padding } #else {
+        #let (source, len) = string_len source;
+        (source, base64_encoded_len len padding)
+    };
+    #let length = result_code length_result;
+    #let (source, dest, result) = #if decode {
+        base64_decode_into source (filled capacity) offset alphabet padding
+    } #else { base64_encode_into source (filled capacity) offset alphabet padding };
+    #let actual = result_code result;
+    #let (expected, expected_len) = string_len expected;
+    #let length_valid = #if i32_eq code -2i32 { i32_eq length -2i32 } #else { i32_eq 0i32 0i32 };
+    #let valid = bool_and
+        length_valid
+        (
+            bool_and
+                (i32_eq actual code)
+                (#if i32_gte code 0i32 { i32_eq length code } #else { i32_eq 0i32 0i32 })
+        );
+    #let (dest, expected, valid) = #loop
+        (dest : ArrayVL u8 = dest)
+        (expected : String = expected)
+        (i : i32 = 0i32)
+        (valid : bool = valid)
+    {
+        #if i32_eq i capacity {
+            #break (dest, expected, valid);
+        };
+        #let relative = i32_sub i offset;
+        #let (expected, wanted) = #if bool_and
+            (i32_gte code 0i32)
+            (bool_and (i32_gte relative 0i32) (i32_lt relative expected_len)) {
+            string_get_u8 expected relative
+        } #else { (expected, 165u8) };
+        #let (dest, byte) = array_get dest i;
+        #continue dest expected (i32_add i 1i32) (bool_and valid (u8_eq byte wanted));
+    };
+    array_free dest;
+    string_free expected;
+
+    #let source_valid = verify_source source original;
+    bool_and valid source_valid
+}
+#fn bytes_0 : (unit : ()) -> String {
+    #let array = filled 3i32;
+    string_from_arrayvl array 0i32
+}
+
+#fn bytes_1 : (unit : ()) -> String {
+    #let array = filled 4i32;
+    #let array = array_set array 0i32 102u8;
+    string_from_arrayvl array 1i32
+}
+
+#fn bytes_2 : (unit : ()) -> String {
+    #let array = filled 7i32;
+    #let array = array_set array 0i32 90u8;
+    #let array = array_set array 1i32 103u8;
+    #let array = array_set array 2i32 61u8;
+    #let array = array_set array 3i32 61u8;
+    string_from_arrayvl array 4i32
+}
+
+#fn main : () #with IO {
+    #let valid = check
+        (bytes_1 ())
+        (bytes_1 ())
+        (bytes_2 ())
+        (i32_eq 0i32 1i32)
+        Base64Alphabet::standard
+        Base64Padding::required
+        6i32
+        1i32
+        4i32;
+    #let valid = bool_and
+        valid
+        (
+            check
+                (bytes_2 ())
+                (bytes_2 ())
+                (bytes_1 ())
+                (i32_eq 1i32 1i32)
+                Base64Alphabet::standard
+                Base64Padding::required
+                3i32
+                1i32
+                1i32
+        );
+    #let valid = bool_and
+        valid
+        (
+            check
+                (bytes_1 ())
+                (bytes_1 ())
+                (bytes_0 ())
+                (i32_eq 1i32 1i32)
+                Base64Alphabet::standard
+                Base64Padding::required
+                4i32
+                1i32
+                -2i32
+        );
+    #let valid = bool_and
+        valid
+        (
+            check
+                (bytes_2 ())
+                (bytes_2 ())
+                (bytes_0 ())
+                (i32_eq 1i32 1i32)
+                Base64Alphabet::standard
+                Base64Padding::required
+                0i32
+                0i32
+                -4i32
+        );
+    #let valid = bool_and
+        valid
+        (
+            check
+                (bytes_1 ())
+                (bytes_1 ())
+                (bytes_0 ())
+                (i32_eq 0i32 1i32)
+                Base64Alphabet::standard
+                Base64Padding::required
+                0i32
+                0i32
+                -4i32
+        );
+    #let valid = bool_and
+        valid
+        (
+            check
+                (bytes_1 ())
+                (bytes_1 ())
+                (bytes_0 ())
+                (i32_eq 1i32 1i32)
+                Base64Alphabet::standard
+                Base64Padding::required
+                0i32
+                -1i32
+                -1i32
+        );
+    #let _ : () <- IO::sys_exit (#if valid { 0i32 } #else { 1i32 });
+    ()
+}

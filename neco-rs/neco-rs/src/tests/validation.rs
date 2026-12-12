@@ -3,8 +3,7 @@ use std::path::{Path, PathBuf};
 use neco_rs_parser::{NativeLinkMode, ParsedPackage, ParsedRoot, parse_root};
 
 use crate::cli::select_binary_from_package;
-use crate::ir::{ExitCodeExpr, I32Expr, Operation};
-use crate::lowering::lower_package_to_program;
+use crate::compiler_pipeline::lower_package_to_ssa;
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -35,8 +34,10 @@ fn parse_inline_binary_package(name: &str, source: &str) -> ParsedPackage {
             felis_test_entrypoints: Vec::new(),
             native_link_mode: NativeLinkMode::KernelStart,
             native_libraries: Vec::new(),
+            native_library_sonames: Default::default(),
         },
         source_files: vec![neco_rs_parser::ParsedSourceFile {
+            source: None,
             path: source_path,
             role: neco_rs_parser::SourceFileRole::BinaryEntrypoint,
             tokens,
@@ -52,13 +53,11 @@ fn lowers_exit_fixture_to_program() {
         panic!("expected package root");
     };
 
-    let program = lower_package_to_program(&package).expect("lower fixture");
+    let program = lower_package_to_ssa(&package).expect("lower fixture");
     assert_eq!(
-        program.operations,
-        vec![Operation::Exit(ExitCodeExpr::I32(I32Expr::Literal(42)))]
+        super::codegen_cli::run_source_module(&program, "exit-42"),
+        42
     );
-    assert!(program.data.is_empty());
-    assert!(program.arrays.is_empty());
 }
 
 #[test]
@@ -68,8 +67,9 @@ fn rejects_workspace_dependency_without_workspace() {
         panic!("expected package root");
     };
 
-    let error = lower_package_to_program(&package)
-        .expect_err("lowering must reject workspace dependencies without workspace");
+    let error = lower_package_to_ssa(&package)
+        .err()
+        .expect("lowering must reject workspace dependencies without workspace");
     assert!(
         error
             .to_string()
@@ -96,8 +96,9 @@ fn rejects_unknown_package_qualified_use() {
 "#,
     );
 
-    let error =
-        lower_package_to_program(&package).expect_err("lowering must reject unknown package use");
+    let error = lower_package_to_ssa(&package)
+        .err()
+        .expect("lowering must reject unknown package use");
     assert!(
         error
             .to_string()
@@ -125,8 +126,9 @@ fn rejects_array_method_get() {
 "#,
     );
 
-    let _error =
-        lower_package_to_program(&package).expect_err("lowering must reject array `.> get`");
+    let _error = lower_package_to_ssa(&package)
+        .err()
+        .expect("lowering must reject array `.> get`");
 }
 
 #[test]
@@ -147,8 +149,9 @@ fn rejects_array_method_set() {
 "#,
     );
 
-    let _error =
-        lower_package_to_program(&package).expect_err("lowering must reject array `.> set`");
+    let _error = lower_package_to_ssa(&package)
+        .err()
+        .expect("lowering must reject array `.> set`");
 }
 
 #[test]
@@ -170,8 +173,9 @@ fn rejects_array_method_len() {
 "#,
     );
 
-    let _error =
-        lower_package_to_program(&package).expect_err("lowering must reject array `.> len`");
+    let _error = lower_package_to_ssa(&package)
+        .err()
+        .expect("lowering must reject array `.> len`");
 }
 
 #[test]
@@ -195,8 +199,9 @@ fn rejects_duplicate_struct_fields() {
 "#,
     );
 
-    let error = lower_package_to_program(&package)
-        .expect_err("lowering must reject duplicate struct fields");
+    let error = lower_package_to_ssa(&package)
+        .err()
+        .expect("lowering must reject duplicate struct fields");
     assert!(
         error
             .to_string()
@@ -224,8 +229,9 @@ fn rejects_invalid_struct_kind_annotation() {
 "#,
     );
 
-    let error =
-        lower_package_to_program(&package).expect_err("lowering must reject invalid struct kind");
+    let error = lower_package_to_ssa(&package)
+        .err()
+        .expect("lowering must reject invalid struct kind");
     assert!(
         error
             .to_string()
@@ -253,8 +259,9 @@ fn rejects_invalid_type_kind_annotation() {
 "#,
     );
 
-    let error =
-        lower_package_to_program(&package).expect_err("lowering must reject invalid type kind");
+    let error = lower_package_to_ssa(&package)
+        .err()
+        .expect("lowering must reject invalid type kind");
     assert!(
         error
             .to_string()
@@ -281,8 +288,9 @@ fn rejects_invalid_constructor_result_type() {
 "#,
     );
 
-    let error =
-        lower_package_to_program(&package).expect_err("lowering must reject constructor typo");
+    let error = lower_package_to_ssa(&package)
+        .err()
+        .expect("lowering must reject constructor typo");
     assert!(
         error
             .to_string()
@@ -313,8 +321,9 @@ fn rejects_struct_and_type_name_collision() {
 "#,
     );
 
-    let error =
-        lower_package_to_program(&package).expect_err("lowering must reject type-name collision");
+    let error = lower_package_to_ssa(&package)
+        .err()
+        .expect("lowering must reject type-name collision");
     assert!(
         error
             .to_string()
@@ -346,8 +355,9 @@ fn rejects_duplicate_pure_functions() {
 "#,
     );
 
-    let error = lower_package_to_program(&package)
-        .expect_err("lowering must reject duplicate pure functions");
+    let error = lower_package_to_ssa(&package)
+        .err()
+        .expect("lowering must reject duplicate pure functions");
     assert!(
         error
             .to_string()
@@ -380,8 +390,9 @@ fn rejects_duplicate_statement_functions() {
 "#,
     );
 
-    let error = lower_package_to_program(&package)
-        .expect_err("lowering must reject duplicate statement functions");
+    let error = lower_package_to_ssa(&package)
+        .err()
+        .expect("lowering must reject duplicate statement functions");
     assert!(
         error
             .to_string()
@@ -395,5 +406,5 @@ fn lowers_recursive_pure_function_over_runtime_type_rc_value() {
     let root = repo_root().join("tests/testcases/type-rc-parser-basic");
     let package = selected_fixture_package(&root, "type-rc-parser-basic");
 
-    lower_package_to_program(&package).expect("lowering recursive pure call");
+    lower_package_to_ssa(&package).expect("lowering recursive pure call");
 }

@@ -1,0 +1,6 @@
+{
+    "name": "rc-array-reject-unused-vec-get",
+    "felis-bin-entrypoints": [
+        "src/rc-array-reject-unused-vec-get.fe"
+    ]
+}

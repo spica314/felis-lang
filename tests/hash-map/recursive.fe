@@ -1,0 +1,59 @@
+#use std_core::collections::hash_map::HashMap;
+#use std_core::collections::hash_map::hash_map_new;
+#use std_core::collections::hash_map::hash_map_with_capacity;
+#use std_core::collections::hash_map::hash_map_len;
+#use std_core::collections::hash_map::hash_map_capacity;
+#use std_core::collections::hash_map::hash_map_insert;
+#use std_core::collections::hash_map::hash_map_remove;
+#use std_core::collections::hash_map::hash_map_contains_key;
+#use std_core::collections::hash_map::hash_map_pop_entry;
+#use std_core::collections::hash_map::hash_map_free_empty;
+#use std_core::option::Option;
+#use std_core::io::IO;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_lt;
+#use std_core::primitive::bool::bool;
+#use std_core::primitive::bool::bool_and;
+#use std_core::primitive::bool::true;
+#use std_core::primitive::bool::false;
+#use std_core::primitive::rc::Rc;
+#use std_core::primitive::rc::rc_new;
+#use std_core::primitive::rc::rc_read_shared;
+#use std_core::primitive::rc::rc_release;
+#use std_core::string::String;
+#use std_core::string::string_new;
+#use std_core::string::string_free;
+#type Chain : Type[0] { end : Chain, link : i32 -> Rc Chain -> Chain, }
+#type Value : Type[0] { node : String -> Rc Chain -> Value, }
+#fn dispose : (p : Option (i32,Value)) -> i32 {
+ #match p { Option::none _ => 0i32, Option::some _ pair => {
+  #let (k,value) = pair;
+  #match value { Value::node text root => {
+   string_free text;
+   #let (root,payload) = rc_read_shared Chain root; rc_release Chain root;
+   #match payload { Chain::end => 0i32, Chain::link n child => {rc_release Chain child; n}, }
+  }, }
+ }, }
+}
+#entrypoint main;
+#fn main : () #with IO {
+ #let m = hash_map_new i32 Value ();
+ #let root = rc_new Chain (Chain::link 37i32 (rc_new Chain Chain::end));
+ #let (m,p) = hash_map_insert i32 Value m 0i32 (Value::node (string_new 1i32) root);
+ #let zero = dispose p;
+#let (m,p) = hash_map_insert i32 Value m 1i32 (Value::node (string_new 0i32) (rc_new Chain Chain::end)); #let zero = i32_add zero (dispose p);
+#let (m,p) = hash_map_insert i32 Value m 2i32 (Value::node (string_new 0i32) (rc_new Chain Chain::end)); #let zero = i32_add zero (dispose p);
+#let (m,p) = hash_map_insert i32 Value m 3i32 (Value::node (string_new 0i32) (rc_new Chain Chain::end)); #let zero = i32_add zero (dispose p);
+#let (m,p) = hash_map_insert i32 Value m 4i32 (Value::node (string_new 0i32) (rc_new Chain Chain::end)); #let zero = i32_add zero (dispose p);
+#let (m,q,p) = hash_map_remove i32 Value m 0i32;
+ #let n = dispose p;
+ #let (m,sum) = #loop (m : HashMap i32 Value = m) (sum : i32 = zero) {
+  #let (m,p) = hash_map_pop_entry i32 Value m;
+  #match p { Option::none _ => { #break (m,sum); }, Option::some _ pair => {
+   #continue m (i32_add sum (dispose (Option::some (i32,Value) pair)));
+  }, };
+ };
+ hash_map_free_empty i32 Value m;
+ #let _ <- IO::sys_exit (i32_add n sum); ()
+}

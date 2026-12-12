@@ -1,0 +1,6 @@
+{
+    "name": "trait-declarations",
+    "felis-bin-entrypoints": [
+        "src/main.fe"
+    ]
+}

@@ -1,0 +1,415 @@
+#use #package::math::eq::eq::Eq;
+#use #package::math::eq::eq::eq_congr;
+#use #package::math::eq::eq::eq_trans;
+#use #package::math::nat::nat::Nat;
+#use #package::math::nat::nat_add::nat_add;
+#use #package::math::nat::nat_add::nat_add_x_zero_eq_x;
+#use #package::math::nat::nat_add::nat_add_x_succ_y_eq_succ_add_x_y;
+
+// A finite owning list. append/reverse transfer each element exactly once.
+#pub #type List : (a : Type[0]) -> Type[0] {
+    #pub nil : (a : Type[0]) -> List a,
+    #pub cons : (a : Type[0]) -> a -> List a -> List a,
+}
+#pub #fn append : (a : Type[0]) -> (xs : List a) -> (ys : List a) -> List a {
+    #match xs {
+        List::nil => ys,
+        List::cons x tail => List::cons a x (append a tail ys),
+    }
+}
+#pub #fn reverse : (a : Type[0]) -> (xs : List a) -> List a {
+    #match xs {
+        List::nil => List::nil a,
+        List::cons x tail => append a (reverse a tail) (List::cons a x (List::nil a)),
+    }
+}
+#pub #theorem append_nil : (a : Type[0]) ->
+    (xs : List a) ->
+    Eq[0] (List a) (append a xs (List::nil a)) xs {
+    #fn proof : (a : Type[0]) -> (xs : List a) -> Eq[0] (List a) (append a xs (List::nil a)) xs {
+        #match xs {
+            List::nil => Eq[0]::eq_refl (List a) (List::nil a),
+            List::cons x tail =>
+                eq_congr
+                    [0]
+                    [0]
+                    (List a)
+                    (List a)
+                    (List::cons a x)
+                    (append a tail (List::nil a))
+                    tail
+                    (proof a tail),
+        }
+    }
+}
+#pub #theorem append_assoc : (a : Type[0]) ->
+    (xs : List a) ->
+    (ys : List a) ->
+    (zs : List a) ->
+    Eq[0] (List a) (append a (append a xs ys) zs) (append a xs (append a ys zs)) {
+    #fn proof : (a : Type[0]) ->
+        (xs : List a) ->
+        (ys : List a) ->
+        (zs : List a) ->
+        Eq[0] (List a) (append a (append a xs ys) zs) (append a xs (append a ys zs)) {
+        #match xs {
+            List::nil => Eq[0]::eq_refl (List a) (append a ys zs),
+            List::cons x tail =>
+                eq_congr
+                    [0]
+                    [0]
+                    (List a)
+                    (List a)
+                    (List::cons a x)
+                    (append a (append a tail ys) zs)
+                    (append a tail (append a ys zs))
+                    (proof a tail ys zs),
+        }
+    }
+}
+#pub #theorem reverse_append : (a : Type[0]) ->
+    (xs : List a) ->
+    (ys : List a) ->
+    Eq[0] (List a) (reverse a (append a xs ys)) (append a (reverse a ys) (reverse a xs)) {
+    #fn proof : (a : Type[0]) ->
+        (xs : List a) ->
+        (ys : List a) ->
+        Eq[0] (List a) (reverse a (append a xs ys)) (append a (reverse a ys) (reverse a xs)) {
+        #match xs {
+            List::nil =>
+                #package::math::eq::eq::eq_sym
+                    [0]
+                    (List a)
+                    (append a (reverse a ys) (List::nil a))
+                    (reverse a ys)
+                    (append_nil a (reverse a ys)),
+            List::cons x tail =>
+                {
+                    #let one = List::cons a x (List::nil a);
+                    #fn add_one : (zs : List a) -> List a { append a zs one }
+                    #let first = eq_congr
+                        [0]
+                        [0]
+                        (List a)
+                        (List a)
+                        add_one
+                        (reverse a (append a tail ys))
+                        (append a (reverse a ys) (reverse a tail))
+                        (proof a tail ys);
+                    eq_trans
+                        [0]
+                        (List a)
+                        (append a (reverse a (append a tail ys)) one)
+                        (append a (append a (reverse a ys) (reverse a tail)) one)
+                        (append a (reverse a ys) (append a (reverse a tail) one))
+                        first
+                        (append_assoc a (reverse a ys) (reverse a tail) one)
+                }
+        }
+    }
+}
+#pub #theorem reverse_reverse : (a : Type[0]) ->
+    (xs : List a) ->
+    Eq[0] (List a) (reverse a (reverse a xs)) xs {
+    #fn proof : (a : Type[0]) -> (xs : List a) -> Eq[0] (List a) (reverse a (reverse a xs)) xs {
+        #match xs {
+            List::nil => Eq[0]::eq_refl (List a) (List::nil a),
+            List::cons x tail =>
+                {
+                    #let one = List::cons a x (List::nil a);
+                    #let first = reverse_append a (reverse a tail) one;
+                    #let second = eq_congr
+                        [0]
+                        [0]
+                        (List a)
+                        (List a)
+                        (List::cons a x)
+                        (reverse a (reverse a tail))
+                        tail
+                        (proof a tail);
+                    eq_trans
+                        [0]
+                        (List a)
+                        (reverse a (append a (reverse a tail) one))
+                        (List::cons a x (reverse a (reverse a tail)))
+                        (List::cons a x tail)
+                        first
+                        second
+                }
+        }
+    }
+}
+
+// Return the original elements and their count together; no generic owner is dropped.
+#pub #fn length : (a : Type[0]) -> (xs : List a) -> (List a, Nat) {
+    #match xs {
+        List::nil => (List::nil a, Nat::zero),
+        List::cons x tail =>
+            {
+                #let (tail, n) = length a tail;
+                (List::cons a x tail, Nat::succ n)
+            },
+    }
+}
+
+// This is structural equality of the returned list, including every element.
+#pub #theorem length_owner : (a : Type[0]) ->
+    (xs : List a) ->
+    Eq
+        [0]
+        (List a)
+        (
+            {
+                #let (ys, _) = length a xs;
+                ys
+            }
+        )
+        xs {
+    #fn proof : (a : Type[0]) ->
+        (xs : List a) ->
+        Eq
+            [0]
+            (List a)
+            (
+                {
+                    #let (ys, _) = length a xs;
+                    ys
+                }
+            )
+            xs {
+        #match xs {
+            List::nil => Eq[0]::eq_refl (List a) (List::nil a),
+            List::cons x tail =>
+                eq_congr
+                    [0]
+                    [0]
+                    (List a)
+                    (List a)
+                    (List::cons a x)
+                    (
+                        {
+                            #let (ys, _) = length a tail;
+                            ys
+                        }
+                    )
+                    tail
+                    (proof a tail),
+        }
+    }
+}
+
+// The logical length is the second projection of this same owner-return body.
+// Wildcards here occur in erased propositions/proofs, never in runtime code.
+#pub #theorem append_length : (a : Type[0]) ->
+    (xs : List a) ->
+    (ys : List a) ->
+    Eq
+        [0]
+        Nat
+        (
+            {
+                #let (_, n) = length a (append a xs ys);
+                n
+            }
+        )
+        (
+            nat_add
+                (
+                    {
+                        #let (_, n) = length a xs;
+                        n
+                    }
+                )
+                (
+                    {
+                        #let (_, n) = length a ys;
+                        n
+                    }
+                )
+        ) {
+    #fn proof : (a : Type[0]) ->
+        (xs : List a) ->
+        (ys : List a) ->
+        Eq
+            [0]
+            Nat
+            (
+                {
+                    #let (_, n) = length a (append a xs ys);
+                    n
+                }
+            )
+            (
+                nat_add
+                    (
+                        {
+                            #let (_, n) = length a xs;
+                            n
+                        }
+                    )
+                    (
+                        {
+                            #let (_, n) = length a ys;
+                            n
+                        }
+                    )
+            ) {
+        #match xs {
+            List::nil =>
+                Eq
+                    [0]::eq_refl
+                    Nat
+                    (
+                        {
+                            #let (_, n) = length a ys;
+                            n
+                        }
+                    ),
+            List::cons x tail =>
+                eq_congr
+                    [0]
+                    [0]
+                    Nat
+                    Nat
+                    Nat::succ
+                    (
+                        {
+                            #let (_, n) = length a (append a tail ys);
+                            n
+                        }
+                    )
+                    (
+                        nat_add
+                            (
+                                {
+                                    #let (_, n) = length a tail;
+                                    n
+                                }
+                            )
+                            (
+                                {
+                                    #let (_, n) = length a ys;
+                                    n
+                                }
+                            )
+                    )
+                    (proof a tail ys),
+        }
+    }
+}
+#pub #theorem reverse_length : (a : Type[0]) ->
+    (xs : List a) ->
+    Eq
+        [0]
+        Nat
+        (
+            {
+                #let (_, n) = length a (reverse a xs);
+                n
+            }
+        )
+        (
+            {
+                #let (_, n) = length a xs;
+                n
+            }
+        ) {
+    #fn proof : (a : Type[0]) ->
+        (xs : List a) ->
+        Eq
+            [0]
+            Nat
+            (
+                {
+                    #let (_, n) = length a (reverse a xs);
+                    n
+                }
+            )
+            (
+                {
+                    #let (_, n) = length a xs;
+                    n
+                }
+            ) {
+        #match xs {
+            List::nil => Eq[0]::eq_refl Nat Nat::zero,
+            List::cons x tail =>
+                {
+                    #let one = List::cons a x (List::nil a);
+                    #let n = (
+                        {
+                            #let (_, n) = length a (reverse a tail);
+                            n
+                        }
+                    );
+                    #let add_one = eq_trans
+                        [0]
+                        Nat
+                        (nat_add n (Nat::succ Nat::zero))
+                        (Nat::succ (nat_add n Nat::zero))
+                        (Nat::succ n)
+                        (nat_add_x_succ_y_eq_succ_add_x_y n Nat::zero)
+                        (
+                            eq_congr
+                                [0]
+                                [0]
+                                Nat
+                                Nat
+                                Nat::succ
+                                (nat_add n Nat::zero)
+                                n
+                                (nat_add_x_zero_eq_x n)
+                        );
+                    #let first = eq_trans
+                        [0]
+                        Nat
+                        (
+                            {
+                                #let (_, n) = length a (append a (reverse a tail) one);
+                                n
+                            }
+                        )
+                        (nat_add n (Nat::succ Nat::zero))
+                        (Nat::succ n)
+                        (append_length a (reverse a tail) one)
+                        add_one;
+                    eq_trans
+                        [0]
+                        Nat
+                        (
+                            {
+                                #let (_, n) = length a (append a (reverse a tail) one);
+                                n
+                            }
+                        )
+                        (Nat::succ n)
+                        (
+                            Nat::succ
+                                (
+                                    {
+                                        #let (_, n) = length a tail;
+                                        n
+                                    }
+                                )
+                        )
+                        first
+                        (
+                            eq_congr
+                                [0]
+                                [0]
+                                Nat
+                                Nat
+                                Nat::succ
+                                n
+                                (
+                                    {
+                                        #let (_, n) = length a tail;
+                                        n
+                                    }
+                                )
+                                (proof a tail)
+                        )
+                },
+        }
+    }
+}

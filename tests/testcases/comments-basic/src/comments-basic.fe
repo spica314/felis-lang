@@ -1,14 +1,17 @@
 #use std_core::io::IO; // import IO
 #use std_core::io::FileDescriptor;
+#use std_core::io::StandardDescriptor;
 
 /* comments can appear between top-level items */
 #entrypoint main;
 
 /* comments can also wrap statement boundaries */
 #fn main : () #with IO {
-    #let stdout : FileDescriptor <- IO::stdout; // stdout fd
-    #let _ : i32 <- IO::sys_write stdout
-        /* comments can appear before a literal */
-        "Hello, world!\n" 14i32; /* trailing block comment */
+    #let stdout : StandardDescriptor <- IO::stdout; // stdout fd
+    #let _ : i32 <- IO::sys_write
+        stdout
+    /* comments can appear before a literal */
+        "Hello, world!\n"
+        14i32; /* trailing block comment */
     ()
 }

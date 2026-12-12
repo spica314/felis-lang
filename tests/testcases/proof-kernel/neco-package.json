@@ -1,0 +1,5 @@
+{
+  "name": "proof-kernel",
+  "felis-lib-entrypoint": "src/lib.fe",
+  "dependencies": {}
+}

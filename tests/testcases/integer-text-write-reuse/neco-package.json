@@ -1,0 +1,6 @@
+{
+    "name": "integer-text-write-reuse",
+    "felis-bin-entrypoints": [
+        "src/integer-text-write-reuse.fe"
+    ]
+}

@@ -1,0 +1,182 @@
+#use std_core::primitive::static_bytes::static_bytes_len;
+#use std_core::io::IO;
+#use std_core::io::FileDescriptor;
+#use std_core::result::Result;
+#use std_core::primitive::u8::u8;
+#use std_core::primitive::array::ArrayVL;
+#use std_core::primitive::array::arrayvl_new;
+#use std_core::primitive::array::array_get;
+#use std_core::primitive::array::array_set;
+#use std_core::primitive::array::array_free;
+#use std_core::primitive::i32::i32;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_sub;
+#use std_core::primitive::i32::i32_mul;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_lt;
+#use std_core::primitive::i32::i32_gte;
+#use std_core::primitive::i32::i32_lte;
+#use std_core::primitive::i32::i32_from_u8;
+#use std_core::primitive::bool::bool_and;
+#use std_core::primitive::bool::bool_not;
+#use std_core::string::String;
+#use std_core::string::string_from_static;
+#use std_core::string::string_len;
+#use std_core::string::string_get_u8;
+#use std_core::string::string_free;
+
+#fn append : (out : ArrayVL u8) -> (at : i32) -> (s : String) -> (ArrayVL u8, i32) {
+    #let (s, n) = string_len s;
+    #let (out, s) = #loop (out : ArrayVL u8 = out) (s : String = s) (i : i32 = 0i32) {
+        #if i32_eq i n {
+            #break (out, s);
+        };
+        #let (s, b) = string_get_u8 s i;
+        #continue (array_set out (i32_add at i) b) s (i32_add i 1i32);
+    };
+    string_free s;
+    (out, i32_add at n)
+}
+
+#pub #fn send : (fd : FileDescriptor) -> (out : ArrayVL u8) -> (n : i32) -> (FileDescriptor, bool)
+    #with IO
+{
+    #let (fd, out, r) <- std_core::net::send_all fd out n;
+    array_free out;
+    (
+        fd,
+        #match r {
+            Result::ok _ _ _ => true,
+            Result::err _ _ _ => false,
+        }
+    )
+}
+#pub #fn send_literal : (fd : FileDescriptor) -> (s : StaticBytes) -> (FileDescriptor, bool)
+    #with IO
+{
+    #let (out, n) = append (arrayvl_new u8 (static_bytes_len s)) 0i32 (string_from_static s);
+    send fd out n
+}
+#pub #fn models : (unit : ()) -> (ArrayVL u8, i32) {
+    #let text =
+        "{\"object\":\"list\",\"data\":[{\"id\":\"plamo-3-translate-0.8b\",\"object\":\"model\",\"created\":0,\"owned_by\":\"local\"}]}";
+    append (arrayvl_new u8 (static_bytes_len text)) 0i32 (string_from_static text)
+}
+
+// reason=0 means a streaming content chunk. A terminal chunk carries no content.
+#pub #fn completion : (text : ArrayVL u8) ->
+    (n : i32) ->
+    (id : i32) ->
+    (stream : bool) ->
+    (first : bool) ->
+    (reason : i32) ->
+    (ArrayVL u8, i32) {
+    #let limit = i32_add (i32_mul n 6i32) 384i32;
+    #let (out, at) = append
+        (arrayvl_new u8 limit)
+        0i32
+        (
+            string_from_static
+                (
+                    #if stream { "data: {\"id\":\"chatcmpl-plamo-" } #else {
+                        "{\"id\":\"chatcmpl-plamo-"
+                    }
+                )
+        );
+    #let (out, num) = std_core::integer_text::write_i32_decimal_into out at id;
+    #let at = #match num {
+        Result::ok _ _ size => i32_add at size,
+        Result::err _ _ _ => at,
+    };
+    #let (out, at) = append
+        out
+        at
+        (
+            string_from_static
+                (
+                    #if stream {
+                        "\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"plamo-3-translate-0.8b\",\"choices\":[{\"index\":0,\"delta\":"
+                    } #else {
+                        "\",\"object\":\"chat.completion\",\"created\":0,\"model\":\"plamo-3-translate-0.8b\",\"choices\":[{\"index\":0,\"message\":"
+                    }
+                )
+        );
+    #let (out, at) = #if bool_and stream (bool_not (i32_eq reason 0i32)) {
+        array_free text;
+        append out at (string_from_static (#if first { "{\"role\":\"assistant\"}" } #else { "{}" }))
+    } #else {
+        #let (out, at) = append
+            out
+            at
+            (
+                string_from_static
+                    (
+                        #if first { "{\"role\":\"assistant\",\"content\":\"" } #else {
+                            "{\"content\":\""
+                        }
+                    )
+            );
+        #let (text, out, r) = std_json::json_escape_utf8_into text n out at (i32_sub limit 64i32);
+        array_free text;
+        #match r {
+            Result::ok _ _ end => append out end (string_from_static "\"}"),
+            Result::err _ _ _ => (out, -1i32),
+        }
+    };
+    #if i32_lt at 0i32 { (out, -1i32) } #else {
+        #let ending = #if i32_eq reason 2i32 { ",\"finish_reason\":\"stop\"}]}" } #else #if i32_eq
+            reason
+            1i32 { ",\"finish_reason\":\"length\"}]}" } #else { ",\"finish_reason\":null}]}" };
+        #let (out, at) = append out at (string_from_static ending);
+        #if stream { append out at (string_from_static "\n\n") } #else { (out, at) }
+    }
+}
+
+// A malformed run ending at n with a valid lead is the only case where
+// utf8_next has consumed fewer bytes because the sequence is still incomplete.
+#pub #fn ready_end : (raw : ArrayVL u8) ->
+    (n : i32) ->
+    (start : i32) ->
+    (last : bool) ->
+    (ArrayVL u8, i32) {
+    #if last { (raw, n) } #else {
+        #loop (raw : ArrayVL u8 = raw) (p : i32 = start) {
+            #if i32_gte p n {
+                #break (raw, n);
+            };
+            #let (raw, cp, next) = std_core::utf8::utf8_next raw n p;
+            #let (raw, lead) = array_get raw p;
+            #let lead = i32_from_u8 lead;
+            #if bool_and
+                (bool_and (i32_lt cp 0i32) (i32_eq next n))
+                (bool_and (i32_gte lead 194i32) (i32_lte lead 244i32)) {
+                #break (raw, p);
+            };
+            #continue raw next;
+        }
+    }
+}
+
+#pub #fn text_range : (raw : ArrayVL u8) ->
+    (start : i32) ->
+    (end : i32) ->
+    (ArrayVL u8, ArrayVL u8, i32) {
+    #let n = i32_sub end start;
+    #let (raw, part) = #loop
+        (raw : ArrayVL u8 = raw)
+        (part : ArrayVL u8 = arrayvl_new u8 n)
+        (i : i32 = 0i32)
+    {
+        #if i32_eq i n {
+            #break (raw, part);
+        };
+        #let (raw, b) = array_get raw (i32_add start i);
+        #continue raw (array_set part i b) (i32_add i 1i32);
+    };
+    #let (part, r) = std_core::utf8::utf8_replace part n;
+    array_free part;
+    #match r {
+        Result::ok _ _ (text, size) => (raw, text, size),
+        Result::err _ _ _ => (raw, arrayvl_new u8 0i32, -1i32),
+    }
+}

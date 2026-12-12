@@ -1,0 +1,6 @@
+{
+    "name": "rc-array-reject-unselected-get",
+    "felis-bin-entrypoints": [
+        "src/rc-array-reject-unselected-get.fe"
+    ]
+}

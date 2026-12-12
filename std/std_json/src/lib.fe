@@ -1,226 +1,1682 @@
-#use std_core::primitive::rc::Rc;
+#use std_core::primitive::array::ArrayVL;
+#use std_core::primitive::vec::Vec;
+#use std_core::primitive::leak_box::LeakBox;
 #use std_core::string::String;
 #use std_core::result::Result;
+#use std_core::primitive::bool::bool_and;
+#use std_core::primitive::bool::bool_not;
+#use std_core::primitive::bool::bool_or;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_div;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_from_u8;
+#use std_core::primitive::i32::i32_gte;
+#use std_core::primitive::i32::i32_gt;
+#use std_core::primitive::i32::i32_lt;
+#use std_core::primitive::i32::i32_lte;
+#use std_core::primitive::i32::i32_mod;
+#use std_core::primitive::i32::i32_sub;
+#use std_core::primitive::i64::i64;
+#use std_core::primitive::i64::i64_div;
+#use std_core::primitive::i64::i64_eq;
+#use std_core::primitive::i64::i64_from_i32;
+#use std_core::primitive::i64::i64_lt;
+#use std_core::primitive::i64::i64_mul;
+#use std_core::primitive::i64::i64_sub;
+#use std_core::primitive::u8::u8_from_i32;
 
 #pub #type Json : Type[0] {
-    null : Json,
-    json_true : Json,
-    json_false : Json,
-    number_i32 : i32 -> Json,
-    string : Rc JsonString -> Json,
-    array : Rc JsonArray -> Json,
-    object : Rc JsonObject -> Json,
+    #pub null : Json,
+    #pub json_true : Json,
+    #pub json_false : Json,
+    #pub number_i32 : i32 -> Json,
+    #pub number_i64 : i64 -> Json,
+    #pub string : LeakBox JsonString -> Json,
+    #pub array : LeakBox JsonArray -> Json,
+    #pub object : LeakBox JsonObject -> Json,
 }
 #pub #type JsonString : Type[0] {
-    string_empty : JsonString,
-    string_cons : u8 -> Rc JsonString -> JsonString,
+    #pub string_empty : JsonString,
+    #pub string_cons : u8 -> LeakBox JsonString -> JsonString,
 }
 #pub #type JsonArray : Type[0] {
-    array_empty : JsonArray,
-    array_cons : Rc Json -> Rc JsonArray -> JsonArray,
+    #pub array_empty : JsonArray,
+    #pub array_cons : LeakBox Json -> LeakBox JsonArray -> JsonArray,
 }
 #pub #type JsonObject : Type[0] {
-    object_empty : JsonObject,
-    object_cons : Rc JsonString -> Rc Json -> Rc JsonObject -> JsonObject,
+    #pub object_empty : JsonObject,
+    #pub object_cons : LeakBox JsonString -> LeakBox Json -> LeakBox JsonObject -> JsonObject,
 }
-#pub #type JsonParseError : Type[0] { unknown_error : JsonParseError, }
+#pub #type JsonParseError : Type[0] {
+    #pub unknown_error : JsonParseError,
+    #pub invalid_json : JsonParseError,
+    #pub resource_limit_exceeded : JsonParseError,
+}
 
-// These reads explicitly retain each child handle in the returned payload.
-#bind_builtin "rc_read:Json" #as json_read;
-#bind_builtin "rc_read:JsonString" #as json_string_read;
-#bind_builtin "rc_read:JsonArray" #as json_array_read;
-#bind_builtin "rc_read:JsonObject" #as json_object_read;
-#pub #use json_read;
-#pub #use json_string_read;
-#pub #use json_array_read;
-#pub #use json_object_read;
+// A private flat owner for read-only parsing. Its logical length is separate
+// from spare array capacity; public parsers still consume/return String.
+#struct JsonSource : Type[0] {
+    bytes : ArrayVL u8,
+    length : i32,
+}
+#fn json_source_new : (source : String) -> JsonSource {
+    #let (source, length) = std_core::string::string_len source;
+    JsonSource {
+        bytes = std_core::string::string_as_arrayvl source,
+        length = length
+    }
+}
+#fn json_source_return : (source : JsonSource) -> String {
+    #let JsonSource {
+        bytes = bytes,
+        length = length
+    }
+    = source;
+    std_core::string::string_from_vec (std_core::primitive::vec::vec_from_arrayvl u8 bytes length)
+}
+#fn json_source_len : (source : JsonSource) -> (JsonSource, i32) {
+    #let JsonSource {
+        bytes = bytes,
+        length = length
+    }
+    = source;
+    (
+        JsonSource {
+            bytes = bytes,
+            length = length
+        },
+        length
+    )
+}
+#fn json_source_get : (source : JsonSource) -> (index : i32) -> (JsonSource, u8) {
+    #let JsonSource {
+        bytes = bytes,
+        length = length
+    }
+    = source;
+    #let (bytes, capacity) = std_core::primitive::array::array_len bytes;
+    #let checked = #if i32_gte index length { capacity } #else { index };
+    #let (bytes, byte) = std_core::primitive::array::array_get bytes checked;
+    (
+        JsonSource {
+            bytes = bytes,
+            length = length
+        },
+        byte
+    )
+}
 
-#fn json_skip_spaces : (source : String) -> (len : i32) -> (index : i32) -> (String, i32) {
-    #loop (source : String = source) (index : i32 = index) {
-        #if i32_gte index len { #break (source, index); };
-        #let (source, b) = std_core::string::string_get_u8 source index;
-        #let space = bool_or (u8_eq b ' ') (bool_or (u8_eq b '\n') (bool_or (u8_eq b '\r') (u8_eq b '\t')));
-        #if space { #continue source (i32_add index 1i32); };
+#fn json_skip_spaces : (source : JsonSource) -> (len : i32) -> (index : i32) -> (JsonSource, i32) {
+    #loop (source : JsonSource = source) (index : i32 = index) {
+        #if i32_gte index len {
+            #break (source, index);
+        };
+        #let (source, b) = json_source_get source index;
+        #let space = bool_or
+            (u8_eq b ' ')
+            (bool_or (u8_eq b '\n') (bool_or (u8_eq b '\r') (u8_eq b '\t')));
+        #if space {
+            #continue source (i32_add index 1i32);
+        };
         #break (source, index);
     }
 }
 
-#fn json_reverse_string_into : (value : Rc JsonString) -> (result : Rc JsonString) -> Rc JsonString {
-    #let (value, fields) = json_string_read value;
-    rc_release JsonString value;
+#fn json_reverse_string_into : (value : LeakBox JsonString) ->
+    (result : LeakBox JsonString) ->
+    LeakBox JsonString {
+    #let fields = leak_box_read JsonString value;
     #match fields {
         JsonString::string_empty => result,
-        JsonString::string_cons byte tail => json_reverse_string_into tail (rc_new JsonString (JsonString::string_cons byte result)),
+        JsonString::string_cons byte tail =>
+            json_reverse_string_into
+                tail
+                (leak_box_new JsonString (JsonString::string_cons byte result)),
     }
 }
-#fn json_reverse_string : (value : Rc JsonString) -> Rc JsonString {
-    json_reverse_string_into value (rc_new JsonString (JsonString::string_empty))
+#fn json_reverse_string : (value : LeakBox JsonString) -> LeakBox JsonString {
+    json_reverse_string_into value (leak_box_new JsonString (JsonString::string_empty))
 }
 
-#fn json_parse_string_at : (source : String) -> (len : i32) -> (start : i32) -> (String, i32, Rc JsonString, bool) {
-    #let value = rc_new JsonString (JsonString::string_empty);
+#fn json_parse_string_at : (source : JsonSource) ->
+    (len : i32) ->
+    (start : i32) ->
+    (JsonSource, i32, LeakBox JsonString, bool) {
+    #let value = leak_box_new JsonString (JsonString::string_empty);
     #let (source, index, value, success) = #loop
-        (source : String = source) (index : i32 = i32_add start 1i32) (value : Rc JsonString = value) {
-        #if i32_gte index len { #break (source, index, value, false); };
-        #let (source, b) = std_core::string::string_get_u8 source index;
-        #if u8_eq b '"' { #break (source, i32_add index 1i32, value, true); };
-        #if i32_lt (i32_from_u8 b) 32i32 { #break (source, index, value, false); };
+        (source : JsonSource = source)
+        (index : i32 = i32_add start 1i32)
+        (value : LeakBox JsonString = value)
+    {
+        #if i32_gte index len {
+            #break (source, index, value, false);
+        };
+        #let (source, b) = json_source_get source index;
+        #if u8_eq b '"' {
+            #break (source, i32_add index 1i32, value, true);
+        };
+        #if i32_lt (i32_from_u8 b) 32i32 {
+            #break (source, index, value, false);
+        };
         #if u8_eq b '\\' {
             #let index = i32_add index 1i32;
-            #if i32_gte index len { #break (source, index, value, false); };
-            #let (source, escaped) = std_core::string::string_get_u8 source index;
-            #let (byte, valid) = #if u8_eq escaped 'n' { ('\n', true) }
-                #else { #if u8_eq escaped 'r' { ('\r', true) }
-                #else { #if u8_eq escaped 't' { ('\t', true) }
-                #else { #if u8_eq escaped 'b' { (8u8, true) }
-                #else { #if u8_eq escaped 'f' { (12u8, true) }
-                #else { (escaped, bool_or (u8_eq escaped '"') (bool_or (u8_eq escaped '\\') (u8_eq escaped '/'))) } } } } };
+            #if i32_gte index len {
+                #break (source, index, value, false);
+            };
+            #let (source, escaped) = json_source_get source index;
+            #let (byte, valid) = #if u8_eq escaped 'n' { ('\n', true) } #else {
+                #if u8_eq escaped 'r' { ('\r', true) } #else {
+                    #if u8_eq escaped 't' { ('\t', true) } #else {
+                        #if u8_eq escaped 'b' { (8u8, true) } #else {
+                            #if u8_eq escaped 'f' { (12u8, true) } #else {
+                                (
+                                    escaped,
+                                    bool_or
+                                        (u8_eq escaped '"')
+                                        (bool_or (u8_eq escaped '\\') (u8_eq escaped '/'))
+                                )
+                            }
+                        }
+                    }
+                }
+            };
             #if valid {
-                #continue source (i32_add index 1i32) (rc_new JsonString (JsonString::string_cons byte value));
-            } #else { #break (source, index, value, false); };
+                #continue
+                    source
+                    (i32_add index 1i32)
+                    (leak_box_new JsonString (JsonString::string_cons byte value));
+            } #else {
+                #break (source, index, value, false);
+            };
         } #else {
-            #continue source (i32_add index 1i32) (rc_new JsonString (JsonString::string_cons b value));
+            #continue
+                source
+                (i32_add index 1i32)
+                (leak_box_new JsonString (JsonString::string_cons b value));
         };
     };
     (source, index, json_reverse_string value, success)
 }
 
-#fn json_match_static : (source : String) -> (len : i32) -> (start : i32) -> (expected : StaticBytes) -> (String, i32, bool) {
+#fn json_match_static : (source : JsonSource) ->
+    (len : i32) ->
+    (start : i32) ->
+    (expected : StaticBytes) ->
+    (JsonSource, i32, bool) {
     #let count = static_bytes_len expected;
-    #if i32_gt count (i32_sub len start) { (source, start, false) }
-    #else {
-        #loop (source : String = source) (offset : i32 = 0i32) {
-            #if i32_eq offset count { #break (source, i32_add start count, true); };
-            #let (source, byte) = std_core::string::string_get_u8 source (i32_add start offset);
+    #if i32_gt count (i32_sub len start) { (source, start, false) } #else {
+        #loop (source : JsonSource = source) (offset : i32 = 0i32) {
+            #if i32_eq offset count {
+                #break (source, i32_add start count, true);
+            };
+            #let (source, byte) = json_source_get source (i32_add start offset);
             #let expected_byte = static_bytes_get expected offset;
-            #if u8_eq byte expected_byte { #continue source (i32_add offset 1i32); };
+            #if u8_eq byte expected_byte {
+                #continue source (i32_add offset 1i32);
+            };
             #break (source, start, false);
         }
     }
 }
 
-#fn json_parse_scalar_at : (source : String) -> (len : i32) -> (start : i32) -> (String, i32, Rc Json, bool) {
-    #let (source, first) = std_core::string::string_get_u8 source start;
+#fn json_parse_scalar_at : (source : JsonSource) ->
+    (len : i32) ->
+    (start : i32) ->
+    (JsonSource, i32, LeakBox Json, bool) {
+    #let (source, first) = json_source_get source start;
     #if u8_eq first '"' {
         #let (source, index, text, valid) = json_parse_string_at source len start;
-        (source, index, rc_new Json (Json::string text), valid)
-    } #else { #if u8_eq first 'n' {
-        #let (source, index, valid) = json_match_static source len start "null";
-        (source, index, rc_new Json (Json::null), valid)
-    } #else { #if u8_eq first 't' {
-        #let (source, index, valid) = json_match_static source len start "true";
-        (source, index, rc_new Json (Json::json_true), valid)
-    } #else { #if u8_eq first 'f' {
-        #let (source, index, valid) = json_match_static source len start "false";
-        (source, index, rc_new Json (Json::json_false), valid)
+        (source, index, leak_box_new Json (Json::string text), valid)
     } #else {
-        #let negative = u8_eq first '-';
-        #let digit_start = #if negative { i32_add start 1i32 } #else { start };
-        #let (source, index, number) = #loop (source : String = source) (index : i32 = digit_start) (number : i32 = 0i32) {
-            #if i32_gte index len { #break (source, index, number); };
-            #let (source, byte) = std_core::string::string_get_u8 source index;
-            #let digit = i32_sub (i32_from_u8 byte) 48i32;
-            #if bool_and (i32_gte digit 0i32) (i32_lt digit 10i32) {
-                #continue source (i32_add index 1i32) (i32_add (i32_mul number 10i32) digit);
-            };
-            #break (source, index, number);
-        };
-        #let number = #if negative { i32_sub 0i32 number } #else { number };
-        (source, index, rc_new Json (Json::number_i32 number), i32_gt index digit_start)
-    } } } }
+        #if u8_eq first 'n' {
+            #let (source, index, valid) = json_match_static source len start "null";
+            (source, index, leak_box_new Json (Json::null), valid)
+        } #else {
+            #if u8_eq first 't' {
+                #let (source, index, valid) = json_match_static source len start "true";
+                (source, index, leak_box_new Json (Json::json_true), valid)
+            } #else {
+                #if u8_eq first 'f' {
+                    #let (source, index, valid) = json_match_static source len start "false";
+                    (source, index, leak_box_new Json (Json::json_false), valid)
+                } #else {
+                    #let negative = u8_eq first '-';
+                    #let digit_start = #if negative { i32_add start 1i32 } #else { start };
+                    #let (source, index, number) = #loop
+                        (source : JsonSource = source)
+                        (index : i32 = digit_start)
+                        (number : i32 = 0i32)
+                    {
+                        #if i32_gte index len {
+                            #break (source, index, number);
+                        };
+                        #let (source, byte) = json_source_get source index;
+                        #let digit = i32_sub (i32_from_u8 byte) 48i32;
+                        #if bool_and (i32_gte digit 0i32) (i32_lt digit 10i32) {
+                            #continue
+                                source
+                                (i32_add index 1i32)
+                                (i32_add (i32_mul number 10i32) digit);
+                        };
+                        #break (source, index, number);
+                    };
+                    #let number = #if negative { i32_sub 0i32 number } #else { number };
+                    (
+                        source,
+                        index,
+                        leak_box_new Json (Json::number_i32 number),
+                        i32_gt index digit_start
+                    )
+                }
+            }
+        }
+    }
 }
 
-#fn json_reverse_array_into : (items : Rc JsonArray) -> (result : Rc JsonArray) -> Rc JsonArray {
-    #let (items, fields) = json_array_read items;
-    rc_release JsonArray items;
+#fn json_reverse_array_into : (items : LeakBox JsonArray) ->
+    (result : LeakBox JsonArray) ->
+    LeakBox JsonArray {
+    #let fields = leak_box_read JsonArray items;
     #match fields {
         JsonArray::array_empty => result,
-        JsonArray::array_cons value tail => json_reverse_array_into tail (rc_new JsonArray (JsonArray::array_cons value result)),
+        JsonArray::array_cons value tail =>
+            json_reverse_array_into
+                tail
+                (leak_box_new JsonArray (JsonArray::array_cons value result)),
     }
 }
-#fn json_reverse_array : (items : Rc JsonArray) -> Rc JsonArray {
-    json_reverse_array_into items (rc_new JsonArray (JsonArray::array_empty))
+#fn json_reverse_array : (items : LeakBox JsonArray) -> LeakBox JsonArray {
+    json_reverse_array_into items (leak_box_new JsonArray (JsonArray::array_empty))
 }
 
-#fn json_parse_array_at : (source : String) -> (len : i32) -> (start : i32) -> (String, i32, Rc Json, bool) {
-    #let items = rc_new JsonArray (JsonArray::array_empty);
+#fn json_parse_array_at : (source : JsonSource) ->
+    (len : i32) ->
+    (start : i32) ->
+    (JsonSource, i32, LeakBox Json, bool) {
+    #let items = leak_box_new JsonArray (JsonArray::array_empty);
     #let (source, index, items, success) = #loop
-        (source : String = source) (index : i32 = i32_add start 1i32) (items : Rc JsonArray = items) (empty_allowed : bool = true) {
+        (source : JsonSource = source)
+        (index : i32 = i32_add start 1i32)
+        (items : LeakBox JsonArray = items)
+        (empty_allowed : bool = true)
+    {
         #let (source, index) = json_skip_spaces source len index;
-        #if i32_gte index len { #break (source, index, items, false); };
-        #let (source, first) = std_core::string::string_get_u8 source index;
-        #if bool_and empty_allowed (u8_eq first ']') { #break (source, i32_add index 1i32, items, true); };
+        #if i32_gte index len {
+            #break (source, index, items, false);
+        };
+        #let (source, first) = json_source_get source index;
+        #if bool_and empty_allowed (u8_eq first ']') {
+            #break (source, i32_add index 1i32, items, true);
+        };
         #let (source, index, value, success) = json_parse_value_at source len index;
-        #let items = rc_new JsonArray (JsonArray::array_cons value items);
-        #if bool_not success { #break (source, index, items, false); };
+        #let items = leak_box_new JsonArray (JsonArray::array_cons value items);
+        #if bool_not success {
+            #break (source, index, items, false);
+        };
         #let (source, index) = json_skip_spaces source len index;
-        #if i32_gte index len { #break (source, index, items, false); };
-        #let (source, separator) = std_core::string::string_get_u8 source index;
-        #if u8_eq separator ']' { #break (source, i32_add index 1i32, items, true); };
-        #if u8_eq separator ',' { #continue source (i32_add index 1i32) items false; };
+        #if i32_gte index len {
+            #break (source, index, items, false);
+        };
+        #let (source, separator) = json_source_get source index;
+        #if u8_eq separator ']' {
+            #break (source, i32_add index 1i32, items, true);
+        };
+        #if u8_eq separator ',' {
+            #continue source (i32_add index 1i32) items false;
+        };
         #break (source, index, items, false);
     };
-    (source, index, rc_new Json (Json::array (json_reverse_array items)), success)
+    (source, index, leak_box_new Json (Json::array (json_reverse_array items)), success)
 }
 
-#fn json_reverse_object_into : (items : Rc JsonObject) -> (result : Rc JsonObject) -> Rc JsonObject {
-    #let (items, fields) = json_object_read items;
-    rc_release JsonObject items;
+#fn json_reverse_object_into : (items : LeakBox JsonObject) ->
+    (result : LeakBox JsonObject) ->
+    LeakBox JsonObject {
+    #let fields = leak_box_read JsonObject items;
     #match fields {
         JsonObject::object_empty => result,
-        JsonObject::object_cons key value tail => json_reverse_object_into tail (rc_new JsonObject (JsonObject::object_cons key value result)),
+        JsonObject::object_cons key value tail =>
+            json_reverse_object_into
+                tail
+                (leak_box_new JsonObject (JsonObject::object_cons key value result)),
     }
 }
-#fn json_reverse_object : (items : Rc JsonObject) -> Rc JsonObject {
-    json_reverse_object_into items (rc_new JsonObject (JsonObject::object_empty))
+#fn json_reverse_object : (items : LeakBox JsonObject) -> LeakBox JsonObject {
+    json_reverse_object_into items (leak_box_new JsonObject (JsonObject::object_empty))
 }
 
-#fn json_parse_object_at : (source : String) -> (len : i32) -> (start : i32) -> (String, i32, Rc Json, bool) {
-    #let items = rc_new JsonObject (JsonObject::object_empty);
+#fn json_parse_object_at : (source : JsonSource) ->
+    (len : i32) ->
+    (start : i32) ->
+    (JsonSource, i32, LeakBox Json, bool) {
+    #let items = leak_box_new JsonObject (JsonObject::object_empty);
     #let (source, index, items, success) = #loop
-        (source : String = source) (index : i32 = i32_add start 1i32) (items : Rc JsonObject = items) (empty_allowed : bool = true) {
+        (source : JsonSource = source)
+        (index : i32 = i32_add start 1i32)
+        (items : LeakBox JsonObject = items)
+        (empty_allowed : bool = true)
+    {
         #let (source, index) = json_skip_spaces source len index;
-        #if i32_gte index len { #break (source, index, items, false); };
-        #let (source, first) = std_core::string::string_get_u8 source index;
-        #if bool_and empty_allowed (u8_eq first '}') { #break (source, i32_add index 1i32, items, true); };
-        #if bool_not (u8_eq first '"') { #break (source, index, items, false); };
+        #if i32_gte index len {
+            #break (source, index, items, false);
+        };
+        #let (source, first) = json_source_get source index;
+        #if bool_and empty_allowed (u8_eq first '}') {
+            #break (source, i32_add index 1i32, items, true);
+        };
+        #if bool_not (u8_eq first '"') {
+            #break (source, index, items, false);
+        };
         #let (source, index, key, success) = json_parse_string_at source len index;
-        #if bool_not success { rc_release JsonString key; #break (source, index, items, false); };
+        #if bool_not success {
+            #break (source, index, items, false);
+        };
         #let (source, index) = json_skip_spaces source len index;
-        #if i32_gte index len { rc_release JsonString key; #break (source, index, items, false); };
-        #let (source, separator) = std_core::string::string_get_u8 source index;
-        #if bool_not (u8_eq separator ':') { rc_release JsonString key; #break (source, index, items, false); };
+        #if i32_gte index len {
+            #break (source, index, items, false);
+        };
+        #let (source, separator) = json_source_get source index;
+        #if bool_not (u8_eq separator ':') {
+            #break (source, index, items, false);
+        };
         #let (source, index, value, success) = json_parse_value_at source len (i32_add index 1i32);
-        #let items = rc_new JsonObject (JsonObject::object_cons key value items);
-        #if bool_not success { #break (source, index, items, false); };
+        #let items = leak_box_new JsonObject (JsonObject::object_cons key value items);
+        #if bool_not success {
+            #break (source, index, items, false);
+        };
         #let (source, index) = json_skip_spaces source len index;
-        #if i32_gte index len { #break (source, index, items, false); };
-        #let (source, separator) = std_core::string::string_get_u8 source index;
-        #if u8_eq separator '}' { #break (source, i32_add index 1i32, items, true); };
-        #if u8_eq separator ',' { #continue source (i32_add index 1i32) items false; };
+        #if i32_gte index len {
+            #break (source, index, items, false);
+        };
+        #let (source, separator) = json_source_get source index;
+        #if u8_eq separator '}' {
+            #break (source, i32_add index 1i32, items, true);
+        };
+        #if u8_eq separator ',' {
+            #continue source (i32_add index 1i32) items false;
+        };
         #break (source, index, items, false);
     };
-    (source, index, rc_new Json (Json::object (json_reverse_object items)), success)
+    (source, index, leak_box_new Json (Json::object (json_reverse_object items)), success)
 }
 
-#fn json_parse_value_at : (source : String) -> (len : i32) -> (start : i32) -> (String, i32, Rc Json, bool) {
+#fn json_parse_value_at : (source : JsonSource) ->
+    (len : i32) ->
+    (start : i32) ->
+    (JsonSource, i32, LeakBox Json, bool) {
     #let (source, start) = json_skip_spaces source len start;
-    #if i32_gte start len { (source, start, rc_new Json (Json::null), false) }
-    #else {
-        #let (source, first) = std_core::string::string_get_u8 source start;
-        #if u8_eq first '[' { json_parse_array_at source len start }
-        #else { #if u8_eq first '{' { json_parse_object_at source len start }
-        #else { json_parse_scalar_at source len start } }
+    #if i32_gte start len { (source, start, leak_box_new Json (Json::null), false) } #else {
+        #let (source, first) = json_source_get source start;
+        #if u8_eq first '[' { json_parse_array_at source len start } #else {
+            #if u8_eq first '{' { json_parse_object_at source len start } #else {
+                json_parse_scalar_at source len start
+            }
+        }
     }
 }
 
-#pub #fn json_parse : (source : String) -> (String, Result (Rc Json) JsonParseError) {
-    #let (source, len) = std_core::string::string_len source;
+#fn json_parse_source : (source : JsonSource) ->
+    (JsonSource, Result (LeakBox Json) JsonParseError) {
+    #let (source, len) = json_source_len source;
     #let (source, index, value, success) = json_parse_value_at source len 0i32;
     #let (source, index) = json_skip_spaces source len index;
-    #if bool_and success (i32_eq index len) { (source, Result::ok (Rc Json) JsonParseError value) }
-    #else {
-        rc_release Json value;
-        (source, Result::err (Rc Json) JsonParseError (JsonParseError::unknown_error))
+    #if bool_and success (i32_eq index len) {
+        (source, Result::ok (LeakBox Json) JsonParseError value)
+    } #else { (source, Result::err (LeakBox Json) JsonParseError (JsonParseError::unknown_error)) }
+}
+
+// The header parser is deliberately smaller than a general-purpose JSON parser.
+// These limits bound its recursive descent and the LeakBox-backed output tree.
+#pub #fn json_header_max_input_len : (unit : ()) -> i32 { 1048576i32 }
+#pub #fn json_header_max_depth : (unit : ()) -> i32 { 4i32 }
+#pub #fn json_header_max_values : (unit : ()) -> i32 { 4096i32 }
+#pub #fn json_header_max_array_values : (unit : ()) -> i32 { 64i32 }
+#pub #fn json_header_max_object_values : (unit : ()) -> i32 { 512i32 }
+#pub #fn json_header_max_string_bytes : (unit : ()) -> i32 { 32768i32 }
+#pub #fn json_header_max_string_len : (unit : ()) -> i32 { 512i32 }
+
+#fn json_header_depth_within_limit : (source : JsonSource) -> (len : i32) -> (JsonSource, bool) {
+    #let max_depth = json_header_max_depth ();
+    #let (source, _, _, _, _, within_limit) = #loop
+        (source : JsonSource = source)
+        (index : i32 = 0i32)
+        (depth : i32 = 0i32)
+        (in_string : bool = false)
+        (escaped : bool = false)
+        (within_limit : bool = true)
+    {
+        #if bool_not within_limit {
+            #break (source, index, depth, in_string, escaped, false);
+        };
+        #if i32_gte index len {
+            #break (source, index, depth, in_string, escaped, true);
+        };
+        #let (source, byte) = json_source_get source index;
+        #if in_string {
+            #if escaped {
+                #continue source (i32_add index 1i32) depth true false true;
+            };
+            #if u8_eq byte '\\' {
+                #continue source (i32_add index 1i32) depth true true true;
+            };
+            #if u8_eq byte '"' {
+                #continue source (i32_add index 1i32) depth false false true;
+            };
+            #continue source (i32_add index 1i32) depth true false true;
+        };
+        #if u8_eq byte '"' {
+            #continue source (i32_add index 1i32) depth true false true;
+        };
+        #if bool_or (u8_eq byte '[') (u8_eq byte '{') {
+            #let next_depth = i32_add depth 1i32;
+            #continue
+                source
+                (i32_add index 1i32)
+                next_depth
+                false
+                false
+                (i32_lte next_depth max_depth);
+        };
+        #if bool_or (u8_eq byte ']') (u8_eq byte '}') {
+            #continue source (i32_add index 1i32) (i32_sub depth 1i32) false false true;
+        };
+        #continue source (i32_add index 1i32) depth false false true;
+    };
+    (source, within_limit)
+}
+
+#fn json_header_is_digit : (byte : u8) -> (i32, bool) {
+    #let value = i32_from_u8 byte;
+    #if bool_and (i32_gte value 48i32) (i32_lte value 57i32) { (i32_sub value 48i32, true) } #else {
+        (0i32, false)
+    }
+}
+
+#fn json_header_digit_at : (source : JsonSource) ->
+    (len : i32) ->
+    (index : i32) ->
+    (JsonSource, bool) {
+    #if i32_lt index len {
+        #let (source, byte) = json_source_get source index;
+        #let (_, valid) = json_header_is_digit byte;
+        (source, valid)
+    } #else { (source, false) }
+}
+
+#fn json_header_is_continuation : (byte : u8) -> bool {
+    #let value = i32_from_u8 byte;
+    bool_and (i32_gte value 128i32) (i32_lte value 191i32)
+}
+
+// Validate the complete byte source before parsing so raw string bytes are
+// always complete UTF-8 scalar encodings and non-ASCII outside strings is still
+// rejected later by the JSON grammar.
+#fn json_header_validate_utf8 : (source : JsonSource) -> (len : i32) -> (JsonSource, bool) {
+    #loop (source : JsonSource = source) (index : i32 = 0i32) {
+        #if i32_gte index len {
+            #break (source, true);
+        };
+        #let (source, lead) = json_source_get source index;
+        #let value = i32_from_u8 lead;
+        #if i32_lt value 128i32 {
+            #continue source (i32_add index 1i32);
+        };
+        #if bool_and (i32_gte value 194i32) (i32_lte value 223i32) {
+            #if i32_lt (i32_sub len index) 2i32 {
+                #break (source, false);
+            };
+            #let (source, second) = json_source_get source (i32_add index 1i32);
+            #if json_header_is_continuation second {
+                #continue source (i32_add index 2i32);
+            } #else {
+                #break (source, false);
+            };
+        };
+        #if bool_and (i32_gte value 224i32) (i32_lte value 239i32) {
+            #if i32_lt (i32_sub len index) 3i32 {
+                #break (source, false);
+            };
+            #let (source, second) = json_source_get source (i32_add index 1i32);
+            #let (source, third) = json_source_get source (i32_add index 2i32);
+            #let second_value = i32_from_u8 second;
+            #let second_continuation = json_header_is_continuation second;
+            #let third_continuation = json_header_is_continuation third;
+            #let second_valid = #if i32_eq value 224i32 {
+                #let in_range = i32_gte second_value 160i32;
+                bool_and second_continuation in_range
+            } #else {
+                #if i32_eq value 237i32 {
+                    #let in_range = i32_lt second_value 160i32;
+                    bool_and second_continuation in_range
+                } #else { second_continuation }
+            };
+            #if bool_and second_valid third_continuation {
+                #continue source (i32_add index 3i32);
+            } #else {
+                #break (source, false);
+            };
+        };
+        #if bool_and (i32_gte value 240i32) (i32_lte value 244i32) {
+            #if i32_lt (i32_sub len index) 4i32 {
+                #break (source, false);
+            };
+            #let (source, second) = json_source_get source (i32_add index 1i32);
+            #let (source, third) = json_source_get source (i32_add index 2i32);
+            #let (source, fourth) = json_source_get source (i32_add index 3i32);
+            #let second_value = i32_from_u8 second;
+            #let second_continuation = json_header_is_continuation second;
+            #let third_continuation = json_header_is_continuation third;
+            #let fourth_continuation = json_header_is_continuation fourth;
+            #let second_valid = #if i32_eq value 240i32 {
+                #let in_range = i32_gte second_value 144i32;
+                bool_and second_continuation in_range
+            } #else {
+                #if i32_eq value 244i32 {
+                    #let in_range = i32_lt second_value 144i32;
+                    bool_and second_continuation in_range
+                } #else { second_continuation }
+            };
+            #let remaining_continuations = bool_and third_continuation fourth_continuation;
+            #if bool_and second_valid remaining_continuations {
+                #continue source (i32_add index 4i32);
+            } #else {
+                #break (source, false);
+            };
+        };
+        #break (source, false);
+    }
+}
+
+#fn json_header_hex_value : (byte : u8) -> (i32, bool) {
+    #let value = i32_from_u8 byte;
+    #if bool_and (i32_gte value 48i32) (i32_lte value 57i32) { (i32_sub value 48i32, true) } #else {
+        #if bool_and (i32_gte value 65i32) (i32_lte value 70i32) {
+            (i32_add (i32_sub value 65i32) 10i32, true)
+        } #else {
+            #if bool_and (i32_gte value 97i32) (i32_lte value 102i32) {
+                (i32_add (i32_sub value 97i32) 10i32, true)
+            } #else { (0i32, false) }
+        }
+    }
+}
+
+// start points at the first of exactly four hexadecimal digits. Status is 0
+// for success and 1 for malformed input.
+#fn json_header_parse_hex4 : (source : JsonSource) ->
+    (len : i32) ->
+    (start : i32) ->
+    (JsonSource, i32, i32, i32) {
+    #if i32_lt (i32_sub len start) 4i32 { (source, start, 0i32, 1i32) } #else {
+        #loop (source : JsonSource = source) (offset : i32 = 0i32) (value : i32 = 0i32) {
+            #if i32_eq offset 4i32 {
+                #break (source, i32_add start 4i32, value, 0i32);
+            };
+            #let (source, byte) = json_source_get source (i32_add start offset);
+            #let (digit, valid) = json_header_hex_value byte;
+            #if valid {
+                #continue source (i32_add offset 1i32) (i32_add (i32_mul value 16i32) digit);
+            } #else {
+                #break (source, start, 0i32, 1i32);
+            };
+        }
+    }
+}
+
+// Both tree and cursor parsing use the same bounded Unicode decoder. The
+// tree budget can be smaller than one string, but never enlarges its 512 bytes.
+#fn json_header_parse_string_at : (source : JsonSource) ->
+    (len : i32) ->
+    (start : i32) ->
+    (remaining_string_bytes : i32) ->
+    (JsonSource, i32, i32, LeakBox JsonString, i32) {
+    #let JsonSource {
+        bytes = bytes,
+        length = length
+    }
+    = source;
+    #let budget = #if i32_lt remaining_string_bytes 512i32 { remaining_string_bytes } #else {
+        512i32
+    };
+    #let (bytes, index, remaining, decoded, status) = json_cursor_string_at bytes len start budget;
+    #let used = i32_sub budget remaining;
+    #let (decoded, value) = #loop
+        (decoded : ArrayVL u8 = decoded)
+        (index : i32 = used)
+        (value : LeakBox JsonString = leak_box_new JsonString (JsonString::string_empty))
+    {
+        #if i32_eq index 0i32 {
+            #break (decoded, value);
+        };
+        #let index = i32_sub index 1i32;
+        #let (decoded, byte) = std_core::primitive::array::array_get decoded index;
+        #continue decoded index (leak_box_new JsonString (JsonString::string_cons byte value));
+    };
+    std_core::primitive::array::array_free decoded;
+    (
+        JsonSource {
+            bytes = bytes,
+            length = length
+        },
+        index,
+        i32_sub remaining_string_bytes used,
+        value,
+        status
+    )
+}
+
+#fn json_header_parse_number_at : (source : JsonSource) ->
+    (len : i32) ->
+    (start : i32) ->
+    (JsonSource, i32, i64, i32) {
+    #let (source, first) = json_source_get source start;
+    #let negative = u8_eq first '-';
+    #let digit_start = #if negative { i32_add start 1i32 } #else { start };
+    #if i32_gte digit_start len { (source, digit_start, 0i64, 1i32) } #else {
+        #let (source, first_digit_byte) = json_source_get source digit_start;
+        #let (first_digit, first_is_digit) = json_header_is_digit first_digit_byte;
+        #if bool_not first_is_digit { (source, digit_start, 0i64, 1i32) } #else {
+            #if i32_eq first_digit 0i32 {
+                #let next_index = i32_add digit_start 1i32;
+                #let (source, next_is_digit) = json_header_digit_at source len next_index;
+                #if next_is_digit { (source, next_index, 0i64, 1i32) } #else {
+                    (source, next_index, 0i64, 0i32)
+                }
+            } #else {
+                #let lower_bound = #if negative { -9223372036854775808i64 } #else {
+                    -9223372036854775807i64
+                };
+                #let lower_div_10 = i64_div lower_bound 10i64;
+                #let last_digit_limit = #if negative { 8i32 } #else { 7i32 };
+                #let (source, index, value, status) = #loop
+                    (source : JsonSource = source)
+                    (index : i32 = digit_start)
+                    (value : i64 = 0i64)
+                {
+                    #if i32_gte index len {
+                        #break (source, index, value, 0i32);
+                    };
+                    #let (source, byte) = json_source_get source index;
+                    #let (digit, is_digit) = json_header_is_digit byte;
+                    #if bool_not is_digit {
+                        #break (source, index, value, 0i32);
+                    };
+                    #let digit_i64 = i64_from_i32 digit;
+                    #let overflow = bool_or
+                        (i64_lt value lower_div_10)
+                        (bool_and (i64_eq value lower_div_10) (i32_gt digit last_digit_limit));
+                    #if overflow {
+                        #break (source, index, 0i64, 1i32);
+                    };
+                    #continue source (i32_add index 1i32) (i64_sub (i64_mul value 10i64) digit_i64);
+                };
+                #let parsed = #if negative { value } #else { i64_sub 0i64 value };
+                (source, index, parsed, status)
+            }
+        }
+    }
+}
+
+#fn json_header_parse_scalar_at : (source : JsonSource) ->
+    (len : i32) ->
+    (start : i32) ->
+    (remaining_string_bytes : i32) ->
+    (JsonSource, i32, i32, LeakBox Json, i32) {
+    #let (source, first) = json_source_get source start;
+    #if u8_eq first '"' {
+        #let (source, index, remaining_string_bytes, text, status) = json_header_parse_string_at
+            source
+            len
+            start
+            remaining_string_bytes;
+        (source, index, remaining_string_bytes, leak_box_new Json (Json::string text), status)
+    } #else {
+        #if u8_eq first 'n' {
+            #let (source, index, valid) = json_match_static source len start "null";
+            (
+                source,
+                index,
+                remaining_string_bytes,
+                leak_box_new Json (Json::null),
+                #if valid { 0i32 } #else { 1i32 }
+            )
+        } #else {
+            #if u8_eq first 't' {
+                #let (source, index, valid) = json_match_static source len start "true";
+                (
+                    source,
+                    index,
+                    remaining_string_bytes,
+                    leak_box_new Json (Json::json_true),
+                    #if valid { 0i32 } #else { 1i32 }
+                )
+            } #else {
+                #if u8_eq first 'f' {
+                    #let (source, index, valid) = json_match_static source len start "false";
+                    (
+                        source,
+                        index,
+                        remaining_string_bytes,
+                        leak_box_new Json (Json::json_false),
+                        #if valid { 0i32 } #else { 1i32 }
+                    )
+                } #else {
+                    #let (source, index, number, status) = json_header_parse_number_at
+                        source
+                        len
+                        start;
+                    #let value = #if i32_eq status 0i32 {
+                        leak_box_new Json (Json::number_i64 number)
+                    } #else { leak_box_new Json (Json::null) };
+                    (source, index, remaining_string_bytes, value, status)
+                }
+            }
+        }
+    }
+}
+
+#fn json_header_reverse_array : (items : LeakBox JsonArray) -> LeakBox JsonArray {
+    #let result = leak_box_new JsonArray (JsonArray::array_empty);
+    #let result = #loop (items : LeakBox JsonArray = items) (result : LeakBox JsonArray = result) {
+        #let fields = leak_box_read JsonArray items;
+        #let (finished, next_items, next_result) = #match fields {
+            JsonArray::array_empty =>
+                (true, leak_box_new JsonArray (JsonArray::array_empty), result),
+            JsonArray::array_cons value tail =>
+                (false, tail, leak_box_new JsonArray (JsonArray::array_cons value result)),
+        };
+        #if finished {
+            #break next_result;
+        };
+        #continue next_items next_result;
+    };
+    result
+}
+
+#fn json_header_reverse_object : (items : LeakBox JsonObject) -> LeakBox JsonObject {
+    #let result = leak_box_new JsonObject (JsonObject::object_empty);
+    #let result = #loop
+        (items : LeakBox JsonObject = items)
+        (result : LeakBox JsonObject = result)
+    {
+        #let fields = leak_box_read JsonObject items;
+        #let (finished, next_items, next_result) = #match fields {
+            JsonObject::object_empty =>
+                (true, leak_box_new JsonObject (JsonObject::object_empty), result),
+            JsonObject::object_cons key value tail =>
+                (false, tail, leak_box_new JsonObject (JsonObject::object_cons key value result)),
+        };
+        #if finished {
+            #break next_result;
+        };
+        #continue next_items next_result;
+    };
+    result
+}
+
+#fn json_header_parse_array_at : (source : JsonSource) ->
+    (len : i32) ->
+    (start : i32) ->
+    (depth : i32) ->
+    (remaining_values : i32) ->
+    (remaining_string_bytes : i32) ->
+    (JsonSource, i32, i32, i32, LeakBox Json, i32) {
+    #let items = leak_box_new JsonArray (JsonArray::array_empty);
+    #let (source, index, remaining_values, remaining_string_bytes, items, status) = #loop
+        (source : JsonSource = source)
+        (index : i32 = i32_add start 1i32)
+        (remaining_values : i32 = remaining_values)
+        (remaining_string_bytes : i32 = remaining_string_bytes)
+        (items : LeakBox JsonArray = items)
+        (empty_allowed : bool = true)
+        (remaining_container_values : i32 = json_header_max_array_values ())
+    {
+        #let (source, index) = json_skip_spaces source len index;
+        #if i32_gte index len {
+            #break (source, index, remaining_values, remaining_string_bytes, items, 1i32);
+        };
+        #let (source, first) = json_source_get source index;
+        #if u8_eq first ']' {
+            #if empty_allowed {
+                #break
+                    (
+                        source,
+                        i32_add index 1i32,
+                        remaining_values,
+                        remaining_string_bytes,
+                        items,
+                        0i32
+                    );
+            } #else {
+                #break (source, index, remaining_values, remaining_string_bytes, items, 1i32);
+            };
+        };
+        #if i32_eq remaining_container_values 0i32 {
+            #break (source, index, remaining_values, remaining_string_bytes, items, 2i32);
+        };
+        #let (source, index, remaining_values, remaining_string_bytes, value, child_status) =
+            json_header_parse_value_at
+                source
+                len
+                index
+                depth
+                remaining_values
+                remaining_string_bytes;
+        #let items = leak_box_new JsonArray (JsonArray::array_cons value items);
+        #if bool_not (i32_eq child_status 0i32) {
+            #break (source, index, remaining_values, remaining_string_bytes, items, child_status);
+        };
+        #let (source, index) = json_skip_spaces source len index;
+        #if i32_gte index len {
+            #break (source, index, remaining_values, remaining_string_bytes, items, 1i32);
+        };
+        #let (source, separator) = json_source_get source index;
+        #if u8_eq separator ']' {
+            #break
+                (source, i32_add index 1i32, remaining_values, remaining_string_bytes, items, 0i32);
+        };
+        #if u8_eq separator ',' {
+            #continue
+                source
+                (i32_add index 1i32)
+                remaining_values
+                remaining_string_bytes
+                items
+                false
+                (i32_sub remaining_container_values 1i32);
+        };
+        #break (source, index, remaining_values, remaining_string_bytes, items, 1i32);
+    };
+    (
+        source,
+        index,
+        remaining_values,
+        remaining_string_bytes,
+        leak_box_new Json (Json::array (json_header_reverse_array items)),
+        status
+    )
+}
+
+#fn json_header_parse_object_at : (source : JsonSource) ->
+    (len : i32) ->
+    (start : i32) ->
+    (depth : i32) ->
+    (remaining_values : i32) ->
+    (remaining_string_bytes : i32) ->
+    (JsonSource, i32, i32, i32, LeakBox Json, i32) {
+    #let items = leak_box_new JsonObject (JsonObject::object_empty);
+    #let (source, index, remaining_values, remaining_string_bytes, items, status) = #loop
+        (source : JsonSource = source)
+        (index : i32 = i32_add start 1i32)
+        (remaining_values : i32 = remaining_values)
+        (remaining_string_bytes : i32 = remaining_string_bytes)
+        (items : LeakBox JsonObject = items)
+        (empty_allowed : bool = true)
+        (remaining_container_values : i32 = json_header_max_object_values ())
+    {
+        #let (source, index) = json_skip_spaces source len index;
+        #if i32_gte index len {
+            #break (source, index, remaining_values, remaining_string_bytes, items, 1i32);
+        };
+        #let (source, first) = json_source_get source index;
+        #if u8_eq first '}' {
+            #if empty_allowed {
+                #break
+                    (
+                        source,
+                        i32_add index 1i32,
+                        remaining_values,
+                        remaining_string_bytes,
+                        items,
+                        0i32
+                    );
+            } #else {
+                #break (source, index, remaining_values, remaining_string_bytes, items, 1i32);
+            };
+        };
+        #if i32_eq remaining_container_values 0i32 {
+            #break (source, index, remaining_values, remaining_string_bytes, items, 2i32);
+        };
+        #if bool_not (u8_eq first '"') {
+            #break (source, index, remaining_values, remaining_string_bytes, items, 1i32);
+        };
+        #let (source, index, remaining_string_bytes, key, key_status) = json_header_parse_string_at
+            source
+            len
+            index
+            remaining_string_bytes;
+        #if bool_not (i32_eq key_status 0i32) {
+            #break (source, index, remaining_values, remaining_string_bytes, items, key_status);
+        };
+        #let (source, index) = json_skip_spaces source len index;
+        #if i32_gte index len {
+            #break (source, index, remaining_values, remaining_string_bytes, items, 1i32);
+        };
+        #let (source, separator) = json_source_get source index;
+        #if bool_not (u8_eq separator ':') {
+            #break (source, index, remaining_values, remaining_string_bytes, items, 1i32);
+        };
+        #let (source, index, remaining_values, remaining_string_bytes, value, child_status) =
+            json_header_parse_value_at
+                source
+                len
+                (i32_add index 1i32)
+                depth
+                remaining_values
+                remaining_string_bytes;
+        #let items = leak_box_new JsonObject (JsonObject::object_cons key value items);
+        #if bool_not (i32_eq child_status 0i32) {
+            #break (source, index, remaining_values, remaining_string_bytes, items, child_status);
+        };
+        #let (source, index) = json_skip_spaces source len index;
+        #if i32_gte index len {
+            #break (source, index, remaining_values, remaining_string_bytes, items, 1i32);
+        };
+        #let (source, separator) = json_source_get source index;
+        #if u8_eq separator '}' {
+            #break
+                (source, i32_add index 1i32, remaining_values, remaining_string_bytes, items, 0i32);
+        };
+        #if u8_eq separator ',' {
+            #continue
+                source
+                (i32_add index 1i32)
+                remaining_values
+                remaining_string_bytes
+                items
+                false
+                (i32_sub remaining_container_values 1i32);
+        };
+        #break (source, index, remaining_values, remaining_string_bytes, items, 1i32);
+    };
+    (
+        source,
+        index,
+        remaining_values,
+        remaining_string_bytes,
+        leak_box_new Json (Json::object (json_header_reverse_object items)),
+        status
+    )
+}
+
+#fn json_header_parse_value_at : (source : JsonSource) ->
+    (len : i32) ->
+    (start : i32) ->
+    (depth : i32) ->
+    (remaining_values : i32) ->
+    (remaining_string_bytes : i32) ->
+    (JsonSource, i32, i32, i32, LeakBox Json, i32) {
+    #let (source, start) = json_skip_spaces source len start;
+    #let max_depth = json_header_max_depth ();
+    #if i32_eq remaining_values 0i32 {
+        (
+            source,
+            start,
+            remaining_values,
+            remaining_string_bytes,
+            leak_box_new Json (Json::null),
+            2i32
+        )
+    } #else {
+        #if i32_gte start len {
+            (
+                source,
+                start,
+                i32_sub remaining_values 1i32,
+                remaining_string_bytes,
+                leak_box_new Json (Json::null),
+                1i32
+            )
+        } #else {
+            #let remaining_values = i32_sub remaining_values 1i32;
+            #let (source, first) = json_source_get source start;
+            #if u8_eq first '[' {
+                #if i32_gte depth max_depth {
+                    (
+                        source,
+                        start,
+                        remaining_values,
+                        remaining_string_bytes,
+                        leak_box_new Json (Json::null),
+                        2i32
+                    )
+                } #else {
+                    json_header_parse_array_at
+                        source
+                        len
+                        start
+                        (i32_add depth 1i32)
+                        remaining_values
+                        remaining_string_bytes
+                }
+            } #else {
+                #if u8_eq first '{' {
+                    #if i32_gte depth max_depth {
+                        (
+                            source,
+                            start,
+                            remaining_values,
+                            remaining_string_bytes,
+                            leak_box_new Json (Json::null),
+                            2i32
+                        )
+                    } #else {
+                        json_header_parse_object_at
+                            source
+                            len
+                            start
+                            (i32_add depth 1i32)
+                            remaining_values
+                            remaining_string_bytes
+                    }
+                } #else {
+                    #let (source, index, remaining_string_bytes, value, status) =
+                        json_header_parse_scalar_at source len start remaining_string_bytes;
+                    (source, index, remaining_values, remaining_string_bytes, value, status)
+                }
+            }
+        }
+    }
+}
+
+// This parser accepts object/array/string, signed i64 integers, booleans, and
+// null. Decimal and exponent notation remain outside its contract.
+// Existing entry keeps its original resource contract.
+// Only aggregate decoded string bytes are configurable, bounded by input limit.
+#fn json_parse_header_source : (source : JsonSource) ->
+    (max_string_bytes : i32) ->
+    (JsonSource, Result (LeakBox Json) JsonParseError) {
+    #let (source, len) = json_source_len source;
+    #let max_input_len = json_header_max_input_len ();
+    #if bool_or
+        (i32_gt len max_input_len)
+        (bool_or (i32_lt max_string_bytes 0i32) (i32_gt max_string_bytes max_input_len)) {
+        (
+            source,
+            Result::err (LeakBox Json) JsonParseError (JsonParseError::resource_limit_exceeded)
+        )
+    } #else {
+        #let (source, utf8_valid) = json_header_validate_utf8 source len;
+        #if bool_not utf8_valid {
+            (source, Result::err (LeakBox Json) JsonParseError (JsonParseError::invalid_json))
+        } #else {
+            #let (source, within_limit) = json_header_depth_within_limit source len;
+            #if bool_not within_limit {
+                (
+                    source,
+                    Result::err
+                        (LeakBox Json)
+                        JsonParseError
+                        (JsonParseError::resource_limit_exceeded)
+                )
+            } #else {
+                #let max_values = json_header_max_values ();
+                #let (source, index, _, _, value, status) = json_header_parse_value_at
+                    source
+                    len
+                    0i32
+                    0i32
+                    max_values
+                    max_string_bytes;
+                #let (source, index) = json_skip_spaces source len index;
+                #if bool_and (i32_eq status 0i32) (i32_eq index len) {
+                    (source, Result::ok (LeakBox Json) JsonParseError value)
+                } #else {
+                    #let error = #if i32_eq status 2i32 { JsonParseError::resource_limit_exceeded }
+                        #else { JsonParseError::invalid_json };
+                    (source, Result::err (LeakBox Json) JsonParseError error)
+                }
+            }
+        }
+    }
+}
+
+#pub #fn json_parse : (source : String) -> (String, Result (LeakBox Json) JsonParseError) {
+    #let (source, result) = json_parse_source (json_source_new source);
+    (json_source_return source, result)
+}
+#pub #fn json_parse_header : (source : String) -> (String, Result (LeakBox Json) JsonParseError) {
+    json_parse_header_with_string_limit source (json_header_max_string_bytes ())
+}
+#pub #fn json_parse_header_with_string_limit : (source : String) ->
+    (max_string_bytes : i32) ->
+    (String, Result (LeakBox Json) JsonParseError) {
+    #let (source, result) = json_parse_header_source (json_source_new source) max_string_bytes;
+    (json_source_return source, result)
+}
+
+// Owned byte cursors for fixed schemas; tree parser limits above are unchanged.
+#pub #fn json_cursor_source : (source : ArrayVL u8) -> (ArrayVL u8, bool) {
+    #let (source, len) = std_core::primitive::array::array_len source;
+    #loop (source : ArrayVL u8 = source) (index : i32 = 0i32) {
+        #if i32_gte index len {
+            #break (source, true);
+        };
+        #let (source, lead) = std_core::primitive::array::array_get source index;
+        #let value = i32_from_u8 lead;
+        #if i32_lt value 128i32 {
+            #continue source (i32_add index 1i32);
+        };
+        #if bool_and (i32_gte value 194i32) (i32_lte value 223i32) {
+            #if i32_lt (i32_sub len index) 2i32 {
+                #break (source, false);
+            };
+            #let (source, second) = std_core::primitive::array::array_get
+                source
+                (i32_add index 1i32);
+            #if json_header_is_continuation second {
+                #continue source (i32_add index 2i32);
+            } #else {
+                #break (source, false);
+            };
+        };
+        #if bool_and (i32_gte value 224i32) (i32_lte value 239i32) {
+            #if i32_lt (i32_sub len index) 3i32 {
+                #break (source, false);
+            };
+            #let (source, second) = std_core::primitive::array::array_get
+                source
+                (i32_add index 1i32);
+            #let (source, third) = std_core::primitive::array::array_get
+                source
+                (i32_add index 2i32);
+            #let second_value = i32_from_u8 second;
+            #let second_continuation = json_header_is_continuation second;
+            #let third_continuation = json_header_is_continuation third;
+            #let second_valid = #if i32_eq value 224i32 {
+                #let in_range = i32_gte second_value 160i32;
+                bool_and second_continuation in_range
+            } #else {
+                #if i32_eq value 237i32 {
+                    #let in_range = i32_lt second_value 160i32;
+                    bool_and second_continuation in_range
+                } #else { second_continuation }
+            };
+            #if bool_and second_valid third_continuation {
+                #continue source (i32_add index 3i32);
+            } #else {
+                #break (source, false);
+            };
+        };
+        #if bool_and (i32_gte value 240i32) (i32_lte value 244i32) {
+            #if i32_lt (i32_sub len index) 4i32 {
+                #break (source, false);
+            };
+            #let (source, second) = std_core::primitive::array::array_get
+                source
+                (i32_add index 1i32);
+            #let (source, third) = std_core::primitive::array::array_get
+                source
+                (i32_add index 2i32);
+            #let (source, fourth) = std_core::primitive::array::array_get
+                source
+                (i32_add index 3i32);
+            #let second_value = i32_from_u8 second;
+            #let second_continuation = json_header_is_continuation second;
+            #let third_continuation = json_header_is_continuation third;
+            #let fourth_continuation = json_header_is_continuation fourth;
+            #let second_valid = #if i32_eq value 240i32 {
+                #let in_range = i32_gte second_value 144i32;
+                bool_and second_continuation in_range
+            } #else {
+                #if i32_eq value 244i32 {
+                    #let in_range = i32_lt second_value 144i32;
+                    bool_and second_continuation in_range
+                } #else { second_continuation }
+            };
+            #let remaining_continuations = bool_and third_continuation fourth_continuation;
+            #if bool_and second_valid remaining_continuations {
+                #continue source (i32_add index 4i32);
+            } #else {
+                #break (source, false);
+            };
+        };
+        #break (source, false);
+    }
+}
+
+#fn json_cursor_hex4 : (source : ArrayVL u8) ->
+    (len : i32) ->
+    (start : i32) ->
+    (ArrayVL u8, i32, i32, i32) {
+    #if i32_lt (i32_sub len start) 4i32 { (source, start, 0i32, 1i32) } #else {
+        #loop (source : ArrayVL u8 = source) (offset : i32 = 0i32) (value : i32 = 0i32) {
+            #if i32_eq offset 4i32 {
+                #break (source, i32_add start 4i32, value, 0i32);
+            };
+            #let (source, byte) = std_core::primitive::array::array_get
+                source
+                (i32_add start offset);
+            #let (digit, valid) = json_header_hex_value byte;
+            #if valid {
+                #continue source (i32_add offset 1i32) (i32_add (i32_mul value 16i32) digit);
+            } #else {
+                #break (source, start, 0i32, 1i32);
+            };
+        }
+    }
+}
+
+#fn json_cursor_append_codepoint : (value : ArrayVL u8) -> (i : i32) -> (cp : i32) -> ArrayVL u8 {
+    #if i32_lt cp 128i32 { std_core::primitive::array::array_set value i (u8_from_i32 cp) } #else {
+        #if i32_lt cp 2048i32 {
+            #let value = std_core::primitive::array::array_set
+                value
+                i
+                (u8_from_i32 (i32_add 192i32 (i32_div cp 64i32)));
+            std_core::primitive::array::array_set
+                value
+                (i32_add i 1i32)
+                (u8_from_i32 (i32_add 128i32 (i32_mod cp 64i32)))
+        } #else {
+            #let (value, i) = #if i32_lt cp 65536i32 { (value, i) } #else {
+                (
+                    std_core::primitive::array::array_set
+                        value
+                        i
+                        (u8_from_i32 (i32_add 240i32 (i32_div cp 262144i32))),
+                    i32_add i 1i32
+                )
+            };
+            #let lead = #if i32_lt cp 65536i32 { i32_add 224i32 (i32_div cp 4096i32) } #else {
+                i32_add 128i32 (i32_mod (i32_div cp 4096i32) 64i32)
+            };
+            #let value = std_core::primitive::array::array_set value i (u8_from_i32 lead);
+            #let value = std_core::primitive::array::array_set
+                value
+                (i32_add i 1i32)
+                (u8_from_i32 (i32_add 128i32 (i32_mod (i32_div cp 64i32) 64i32)));
+            std_core::primitive::array::array_set
+                value
+                (i32_add i 2i32)
+                (u8_from_i32 (i32_add 128i32 (i32_mod cp 64i32)))
+        }
+    }
+}
+#fn json_cursor_string_at_limits : (source : ArrayVL u8) ->
+    (len : i32) ->
+    (start : i32) ->
+    (remaining_string_bytes : i32) ->
+    (max_decoded : i32) ->
+    (ArrayVL u8, i32, i32, ArrayVL u8, i32) {
+    #let initial_budget = remaining_string_bytes;
+    #let value = std_core::primitive::array::arrayvl_new u8 max_decoded;
+    #let (source, index, remaining_string_bytes, value, status) = #loop
+        (source : ArrayVL u8 = source)
+        (index : i32 = i32_add start 1i32)
+        (remaining_string_bytes : i32 = remaining_string_bytes)
+        (remaining_one_string_bytes : i32 = max_decoded)
+        (value : ArrayVL u8 = value)
+    {
+        #if i32_gte index len {
+            #break (source, index, remaining_string_bytes, value, 1i32);
+        };
+        #let (source, byte) = std_core::primitive::array::array_get source index;
+        #if u8_eq byte '"' {
+            #break (source, i32_add index 1i32, remaining_string_bytes, value, 0i32);
+        };
+        #if i32_lt (i32_from_u8 byte) 32i32 {
+            #break (source, index, remaining_string_bytes, value, 1i32);
+        };
+        #if u8_eq byte '\\' {
+            #let escaped_index = i32_add index 1i32;
+            #if i32_gte escaped_index len {
+                #break (source, escaped_index, remaining_string_bytes, value, 1i32);
+            };
+            #let (source, escaped) = std_core::primitive::array::array_get source escaped_index;
+            #if u8_eq escaped 'u' {
+                #let (source, after_first_unit, first_unit, first_status) = json_cursor_hex4
+                    source
+                    len
+                    (i32_add escaped_index 1i32);
+                #if i32_eq first_status 0i32 {
+                    #if bool_and (i32_gte first_unit 55296i32) (i32_lte first_unit 56319i32) {
+                        #if i32_lt (i32_sub len after_first_unit) 2i32 {
+                            #break (source, after_first_unit, remaining_string_bytes, value, 1i32);
+                        };
+                        #let (source, slash) = std_core::primitive::array::array_get
+                            source
+                            after_first_unit;
+                        #let (source, u) = std_core::primitive::array::array_get
+                            source
+                            (i32_add after_first_unit 1i32);
+                        #if bool_and (u8_eq slash '\\') (u8_eq u 'u') {
+                            #let (source, end_index, second_unit, second_status) = json_cursor_hex4
+                                source
+                                len
+                                (i32_add after_first_unit 2i32);
+                            #if bool_and
+                                (i32_eq second_status 0i32)
+                                (
+                                    bool_and
+                                        (i32_gte second_unit 56320i32)
+                                        (i32_lte second_unit 57343i32)
+                                ) {
+                                #let codepoint = i32_add
+                                    65536i32
+                                    (
+                                        i32_add
+                                            (i32_mul (i32_sub first_unit 55296i32) 1024i32)
+                                            (i32_sub second_unit 56320i32)
+                                    );
+                                #if bool_or
+                                    (i32_lt remaining_string_bytes 4i32)
+                                    (i32_lt remaining_one_string_bytes 4i32) {
+                                    #break (source, end_index, remaining_string_bytes, value, 2i32);
+                                };
+                                #continue
+                                    source
+                                    end_index
+                                    (i32_sub remaining_string_bytes 4i32)
+                                    (i32_sub remaining_one_string_bytes 4i32)
+                                    (
+                                        json_cursor_append_codepoint
+                                            value
+                                            (i32_sub initial_budget remaining_string_bytes)
+                                            codepoint
+                                    );
+                            } #else {
+                                #break (source, end_index, remaining_string_bytes, value, 1i32);
+                            };
+                        } #else {
+                            #break (source, after_first_unit, remaining_string_bytes, value, 1i32);
+                        };
+                    } #else {
+                        #if bool_and (i32_gte first_unit 56320i32) (i32_lte first_unit 57343i32) {
+                            #break (source, after_first_unit, remaining_string_bytes, value, 1i32);
+                        };
+                        #let byte_count = #if i32_lt first_unit 128i32 { 1i32 } #else {
+                            #if i32_lt first_unit 2048i32 { 2i32 } #else { 3i32 }
+                        };
+                        #if bool_or
+                            (i32_lt remaining_string_bytes byte_count)
+                            (i32_lt remaining_one_string_bytes byte_count) {
+                            #break (source, after_first_unit, remaining_string_bytes, value, 2i32);
+                        };
+                        #continue
+                            source
+                            after_first_unit
+                            (i32_sub remaining_string_bytes byte_count)
+                            (i32_sub remaining_one_string_bytes byte_count)
+                            (
+                                json_cursor_append_codepoint
+                                    value
+                                    (i32_sub initial_budget remaining_string_bytes)
+                                    first_unit
+                            );
+                    };
+                } #else {
+                    #break (source, after_first_unit, remaining_string_bytes, value, 1i32);
+                };
+            } #else {
+                #let (escaped_byte, valid) = #if u8_eq escaped 'n' { ('\n', true) } #else {
+                    #if u8_eq escaped 'r' { ('\r', true) } #else {
+                        #if u8_eq escaped 't' { ('\t', true) } #else {
+                            #if u8_eq escaped 'b' { (8u8, true) } #else {
+                                #if u8_eq escaped 'f' { (12u8, true) } #else {
+                                    (
+                                        escaped,
+                                        bool_or
+                                            (u8_eq escaped '"')
+                                            (bool_or (u8_eq escaped '\\') (u8_eq escaped '/'))
+                                    )
+                                }
+                            }
+                        }
+                    }
+                };
+                #if bool_not valid {
+                    #break (source, escaped_index, remaining_string_bytes, value, 1i32);
+                };
+                #if bool_or
+                    (i32_eq remaining_string_bytes 0i32)
+                    (i32_eq remaining_one_string_bytes 0i32) {
+                    #break (source, escaped_index, remaining_string_bytes, value, 2i32);
+                };
+                #continue
+                    source
+                    (i32_add escaped_index 1i32)
+                    (i32_sub remaining_string_bytes 1i32)
+                    (i32_sub remaining_one_string_bytes 1i32)
+                    (
+                        std_core::primitive::array::array_set
+                            value
+                            (i32_sub initial_budget remaining_string_bytes)
+                            escaped_byte
+                    );
+            };
+        } #else {
+            #if bool_or
+                (i32_eq remaining_string_bytes 0i32)
+                (i32_eq remaining_one_string_bytes 0i32) {
+                #break (source, index, remaining_string_bytes, value, 2i32);
+            };
+            #continue
+                source
+                (i32_add index 1i32)
+                (i32_sub remaining_string_bytes 1i32)
+                (i32_sub remaining_one_string_bytes 1i32)
+                (
+                    std_core::primitive::array::array_set
+                        value
+                        (i32_sub initial_budget remaining_string_bytes)
+                        byte
+                );
+        };
+    };
+    (source, index, remaining_string_bytes, value, status)
+}
+
+#fn json_cursor_string_at : (source : ArrayVL u8) ->
+    (len : i32) ->
+    (start : i32) ->
+    (remaining_string_bytes : i32) ->
+    (ArrayVL u8, i32, i32, ArrayVL u8, i32) {
+    json_cursor_string_at_limits source len start remaining_string_bytes 512i32
+}
+
+// Validate the complete input array with json_cursor_source first. A cursor
+// starts at a quote; decoded output has capacity 512 and a separate used length.
+// Status 0/1/2 = OK/invalid/limit. Both owners are returned on every outcome.
+#pub #fn json_cursor_bytes : (source : ArrayVL u8) ->
+    (start : i32) ->
+    (ArrayVL u8, i32, ArrayVL u8, i32, i32) {
+    #let (source, n) = std_core::primitive::array::array_len source;
+    #if bool_or (i32_lt start 0i32) (i32_gte start n) {
+        (source, start, std_core::primitive::array::arrayvl_new u8 0i32, 0i32, 1i32)
+    } #else {
+        #let (source, b) = std_core::primitive::array::array_get source start;
+        #if bool_not (u8_eq b '"') {
+            (source, start, std_core::primitive::array::arrayvl_new u8 0i32, 0i32, 1i32)
+        } #else {
+            #let (source, next, remaining, out, status) = json_cursor_string_at
+                source
+                n
+                start
+                512i32;
+            (source, next, out, i32_sub 512i32 remaining, status)
+        }
+    }
+}
+#pub #fn json_cursor_string : (source : ArrayVL u8) ->
+    (start : i32) ->
+    (ArrayVL u8, i32, String, i32) {
+    #let (source, next, out, len, status) = json_cursor_bytes source start;
+    (
+        source,
+        next,
+        std_core::string::string_from_vec (std_core::primitive::vec::vec_from_arrayvl u8 out len),
+        status
+    )
+}
+
+#pub #type JsonStringError : Type[0] {
+    #pub invalid_argument : JsonStringError,
+    #pub malformed : JsonStringError,
+    #pub limit : JsonStringError,
+}
+// Source UTF-8 validation is explicit and separate (json_cursor_source).
+#pub #fn json_cursor_bytes_with_limits : (source : ArrayVL u8) ->
+    (start : i32) ->
+    (max_decoded : i32) ->
+    (remaining_total : i32) ->
+    (ArrayVL u8, Result (i32, ArrayVL u8, i32, i32) JsonStringError) {
+    #let (source, len) = std_core::primitive::array::array_len source;
+    #if bool_or
+        (bool_or (i32_lt start 0i32) (i32_gte start len))
+        (bool_or (i32_lt max_decoded 0i32) (i32_lt remaining_total 0i32)) {
+        (
+            source,
+            Result::err
+                (i32, ArrayVL u8, i32, i32)
+                JsonStringError
+                JsonStringError::invalid_argument
+        )
+    } #else {
+        #let (source, b) = std_core::primitive::array::array_get source start;
+        #if bool_not (u8_eq b '"') {
+            (
+                source,
+                Result::err
+                    (i32, ArrayVL u8, i32, i32)
+                    JsonStringError
+                    JsonStringError::invalid_argument
+            )
+        } #else {
+            #let (source, next, left, out, status) = json_cursor_string_at_limits
+                source
+                len
+                start
+                remaining_total
+                max_decoded;
+            #if i32_eq status 0i32 {
+                (
+                    source,
+                    Result::ok
+                        (i32, ArrayVL u8, i32, i32)
+                        JsonStringError
+                        (next, out, i32_sub remaining_total left, left)
+                )
+            } #else {
+                std_core::primitive::array::array_free out;
+                (
+                    source,
+                    Result::err
+                        (i32, ArrayVL u8, i32, i32)
+                        JsonStringError
+                        (
+                            #if i32_eq status 2i32 { JsonStringError::limit } #else {
+                                JsonStringError::malformed
+                            }
+                        )
+                )
+            }
+        }
+    }
+}
+
+// Transactional append: validation and exact capacity checks precede all writes.
+#pub #fn json_escape_utf8_into : (source : ArrayVL u8) ->
+    (n : i32) ->
+    (dest : ArrayVL u8) ->
+    (used : i32) ->
+    (limit : i32) ->
+    (ArrayVL u8, ArrayVL u8, Result i32 JsonStringError) {
+    #let (source, len) = std_core::primitive::array::array_len source;
+    #let (dest, capacity) = std_core::primitive::array::array_len dest;
+    #if bool_or
+        (bool_or (i32_lt n 0i32) (i32_gt n len))
+        (bool_or (i32_lt used 0i32) (bool_or (i32_lt limit used) (i32_gt limit capacity))) {
+        (source, dest, Result::err i32 JsonStringError JsonStringError::invalid_argument)
+    } #else {
+        #let (source, valid) = #loop (source : ArrayVL u8 = source) (p : i32 = 0i32) {
+            #if i32_eq p n {
+                #break (source, true);
+            };
+            #let (source, cp, next) = std_core::utf8::utf8_next source n p;
+            #if i32_lt cp 0i32 {
+                #break (source, false);
+            };
+            #continue source next;
+        };
+        #if bool_not valid {
+            (source, dest, Result::err i32 JsonStringError JsonStringError::malformed)
+        } #else {
+            #let (source, end, ok) = #loop
+                (source : ArrayVL u8 = source)
+                (p : i32 = 0i32)
+                (end : i32 = used)
+            {
+                #if i32_eq p n {
+                    #break (source, end, true);
+                };
+                #let (source, b) = std_core::primitive::array::array_get source p;
+                #let v = i32_from_u8 b;
+                #let extra = #if i32_lt v 32i32 { 6i32 } #else {
+                    #if bool_or (i32_eq v 34i32) (i32_eq v 92i32) { 2i32 } #else { 1i32 }
+                };
+                #if i32_gt extra (i32_sub limit end) {
+                    #break (source, end, false);
+                };
+                #continue source (i32_add p 1i32) (i32_add end extra);
+            };
+            #if bool_not ok {
+                (source, dest, Result::err i32 JsonStringError JsonStringError::limit)
+            } #else {
+                #let (source, dest) = #loop
+                    (source : ArrayVL u8 = source)
+                    (dest : ArrayVL u8 = dest)
+                    (p : i32 = 0i32)
+                    (at : i32 = used)
+                {
+                    #if i32_eq p n {
+                        #break (source, dest);
+                    };
+                    #let (source, b) = std_core::primitive::array::array_get source p;
+                    #let v = i32_from_u8 b;
+                    #let (dest, at) = #if bool_or (i32_eq v 34i32) (i32_eq v 92i32) {
+                        #let dest = std_core::primitive::array::array_set dest at 92u8;
+                        (
+                            std_core::primitive::array::array_set dest (i32_add at 1i32) b,
+                            i32_add at 2i32
+                        )
+                    } #else {
+                        #if i32_lt v 32i32 {
+                            #let dest = std_core::primitive::array::array_set dest at 92u8;
+                            #let dest = std_core::primitive::array::array_set
+                                dest
+                                (i32_add at 1i32)
+                                117u8;
+                            #let dest = std_core::primitive::array::array_set
+                                dest
+                                (i32_add at 2i32)
+                                48u8;
+                            #let dest = std_core::primitive::array::array_set
+                                dest
+                                (i32_add at 3i32)
+                                48u8;
+                            #let dest = std_core::primitive::array::array_set
+                                dest
+                                (i32_add at 4i32)
+                                (u8_from_i32 (i32_add (i32_div v 16i32) 48i32));
+                            #let lo = i32_mod v 16i32;
+                            #let lo = #if i32_lt lo 10i32 { i32_add lo 48i32 } #else {
+                                i32_add lo 87i32
+                            };
+                            (
+                                std_core::primitive::array::array_set
+                                    dest
+                                    (i32_add at 5i32)
+                                    (u8_from_i32 lo),
+                                i32_add at 6i32
+                            )
+                        } #else {
+                            (std_core::primitive::array::array_set dest at b, i32_add at 1i32)
+                        }
+                    };
+                    #continue source dest (i32_add p 1i32) at;
+                };
+                (source, dest, Result::ok i32 JsonStringError end)
+            }
+        }
     }
 }

@@ -4,6 +4,9 @@
 #bind_builtin "i64_mul" #as i64_mul;
 #bind_builtin "i64_div" #as i64_div;
 #bind_builtin "i64_mod" #as i64_mod;
+#bind_builtin "i64_xor" #as i64_xor;
+#bind_builtin "i64_shl" #as i64_shl;
+#bind_builtin "i64_shr" #as i64_shr;
 #bind_builtin "i64_eq" #as i64_eq;
 #bind_builtin "i64_lte" #as i64_lte;
 #bind_builtin "i64_lt" #as i64_lt;
@@ -19,6 +22,9 @@
 #pub #use i64_mul;
 #pub #use i64_div;
 #pub #use i64_mod;
+#pub #use i64_xor;
+#pub #use i64_shl;
+#pub #use i64_shr;
 #pub #use i64_eq;
 #pub #use i64_lte;
 #pub #use i64_lt;
@@ -27,3 +33,9 @@
 #pub #use i64_from_i32;
 #pub #use i64_from_u8;
 #pub #use i64_from_f32;
+
+#bind_builtin "i64_from_u32" #as i64_from_u32;
+#pub #use i64_from_u32;
+
+#bind_builtin "i64_from_u64" #as i64_from_u64;
+#pub #use i64_from_u64;

@@ -1,0 +1,590 @@
+#use std_core::integer_text::ParseIntError;
+#use std_core::integer_text::FormatIntError;
+#use std_core::integer_text::parse_i32_decimal;
+#use std_core::integer_text::write_i32_decimal_into;
+#use std_core::result::Result;
+#use std_core::string::String;
+#use std_core::string::string_from_static;
+#use std_core::string::string_from_arrayvl;
+#use std_core::string::string_free;
+#use std_core::string::string_eq;
+#use std_core::primitive::static_bytes::StaticBytes;
+#use std_core::primitive::static_bytes::static_bytes_len;
+#use std_core::primitive::static_bytes::static_bytes_get;
+#use std_core::primitive::array::ArrayVL;
+#use std_core::primitive::array::arrayvl_new;
+#use std_core::primitive::array::array_set;
+#use std_core::primitive::array::array_get;
+#use std_core::primitive::array::array_free;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_gte;
+#use std_core::primitive::i32::i32_lt;
+#use std_core::primitive::i32::i32_sub;
+#use std_core::primitive::bool::bool_and;
+#use std_core::primitive::bool::bool_not;
+#use std_core::primitive::u8::u8_eq;
+#use std_core::io::IO;
+#entrypoint main;
+
+#fn parse_code : (result : Result i32 ParseIntError) -> (expected : i32) -> i32 {
+    #match result {
+        Result::ok _ _ value => #if i32_eq value expected { 0i32 } #else { 9i32 },
+        Result::err _ _ error =>
+            #match error {
+                ParseIntError::invalid_range => 1i32,
+                ParseIntError::empty => 2i32,
+                ParseIntError::invalid_digit => 3i32,
+                ParseIntError::overflow => 4i32,
+            },
+    }
+}
+#fn check_parse : (bytes : StaticBytes) ->
+    (start : i32) ->
+    (end : i32) ->
+    (expected : i32) ->
+    (code : i32) ->
+    bool {
+    #let (source, result) = parse_i32_decimal (string_from_static bytes) start end;
+    #let (source, original, equal) = string_eq source (string_from_static bytes);
+    string_free source;
+    string_free original;
+    bool_and equal (i32_eq (parse_code result expected) code)
+}
+#fn check_write : (value : i32) ->
+    (bytes : StaticBytes) ->
+    (capacity : i32) ->
+    (offset : i32) ->
+    (code : i32) ->
+    bool {
+    #let dest = #loop (dest : ArrayVL u8 = arrayvl_new u8 capacity) (index : i32 = 0i32) {
+        #if i32_eq index capacity {
+            #break dest;
+        };
+        #continue (array_set dest index 165u8) (i32_add index 1i32);
+    };
+    #let (dest, result) = write_i32_decimal_into dest offset value;
+    #let actual = #match result {
+        Result::ok _ _ length => #if i32_eq length (static_bytes_len bytes) { 0i32 } #else { 9i32 },
+        Result::err _ _ error =>
+            #match error {
+                FormatIntError::invalid_offset => 1i32,
+                FormatIntError::insufficient_capacity => 2i32,
+            },
+    };
+    #let (dest, valid) = #loop
+        (dest : ArrayVL u8 = dest)
+        (index : i32 = 0i32)
+        (valid : bool = i32_eq actual code)
+    {
+        #if i32_eq index capacity {
+            #break (dest, valid);
+        };
+        #let written = bool_and
+            (i32_eq code 0i32)
+            (
+                bool_and
+                    (i32_gte index offset)
+                    (i32_lt (i32_sub index offset) (static_bytes_len bytes))
+            );
+        #let expected = #if written { static_bytes_get bytes (i32_sub index offset) } #else {
+            165u8
+        };
+        #let (dest, byte) = array_get dest index;
+        #continue dest (i32_add index 1i32) (bool_and valid (u8_eq byte expected));
+    };
+    #if i32_eq code 0i32 {
+        #let (source, parsed) = parse_i32_decimal
+            (string_from_arrayvl dest capacity)
+            offset
+            (i32_add offset (static_bytes_len bytes));
+        string_free source;
+        bool_and valid (i32_eq (parse_code parsed value) 0i32)
+    } #else {
+        array_free dest;
+        valid
+    }
+}
+#fn check_binary : (byte : u8) -> bool {
+    #let source = string_from_arrayvl (array_set (arrayvl_new u8 8i32) 0i32 byte) 1i32;
+    #let (source, result) = parse_i32_decimal source 0i32 1i32;
+    string_free source;
+    i32_eq (parse_code result 0i32) 3i32
+}
+#fn main : () #with IO {
+    #if check_parse "0" 0i32 1i32 0i32 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 1i32;
+        ()
+    };
+    #if check_parse "+1" 0i32 2i32 1i32 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 2i32;
+        ()
+    };
+    #if check_parse "-1" 0i32 2i32 -1i32 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 3i32;
+        ()
+    };
+    #if check_parse "2147483647" 0i32 10i32 2147483647i32 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 4i32;
+        ()
+    };
+    #if check_parse "-2147483648" 0i32 11i32 -2147483648i32 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 5i32;
+        ()
+    };
+    #if check_parse "2147483648" 0i32 10i32 0i32 4i32 { () } #else {
+        #let _ : () <- IO::sys_exit 6i32;
+        ()
+    };
+    #if check_parse "-2147483649" 0i32 11i32 0i32 4i32 { () } #else {
+        #let _ : () <- IO::sys_exit 7i32;
+        ()
+    };
+    #if check_parse
+        "99999999999999999999999999999999999999999999999999999999999999999999999999999999"
+        0i32
+        80i32
+        0i32
+        4i32 { () } #else {
+        #let _ : () <- IO::sys_exit 8i32;
+        ()
+    };
+    #if check_parse "" 0i32 0i32 0i32 2i32 { () } #else {
+        #let _ : () <- IO::sys_exit 9i32;
+        ()
+    };
+    #if check_parse "+" 0i32 1i32 0i32 3i32 { () } #else {
+        #let _ : () <- IO::sys_exit 10i32;
+        ()
+    };
+    #if check_parse "-" 0i32 1i32 0i32 3i32 { () } #else {
+        #let _ : () <- IO::sys_exit 11i32;
+        ()
+    };
+    #if check_parse "++1" 0i32 3i32 0i32 3i32 { () } #else {
+        #let _ : () <- IO::sys_exit 12i32;
+        ()
+    };
+    #if check_parse "--1" 0i32 3i32 0i32 3i32 { () } #else {
+        #let _ : () <- IO::sys_exit 13i32;
+        ()
+    };
+    #if check_parse "+-1" 0i32 3i32 0i32 3i32 { () } #else {
+        #let _ : () <- IO::sys_exit 14i32;
+        ()
+    };
+    #if check_parse " 1" 0i32 2i32 0i32 3i32 { () } #else {
+        #let _ : () <- IO::sys_exit 15i32;
+        ()
+    };
+    #if check_parse "1 " 0i32 2i32 0i32 3i32 { () } #else {
+        #let _ : () <- IO::sys_exit 16i32;
+        ()
+    };
+    #if check_parse "1x999999999999" 0i32 14i32 0i32 3i32 { () } #else {
+        #let _ : () <- IO::sys_exit 17i32;
+        ()
+    };
+    #if check_parse "2147483648x" 0i32 11i32 0i32 4i32 { () } #else {
+        #let _ : () <- IO::sys_exit 18i32;
+        ()
+    };
+    #if check_parse "214748364x8" 0i32 11i32 0i32 3i32 { () } #else {
+        #let _ : () <- IO::sys_exit 19i32;
+        ()
+    };
+    #if check_parse "00000000000000000000000000001" 0i32 29i32 1i32 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 20i32;
+        ()
+    };
+    #if check_parse "-000" 0i32 4i32 0i32 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 21i32;
+        ()
+    };
+    #if check_parse "x-12y" 1i32 4i32 -12i32 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 22i32;
+        ()
+    };
+    #if check_parse "x-12y" -1i32 0i32 0i32 1i32 { () } #else {
+        #let _ : () <- IO::sys_exit 23i32;
+        ()
+    };
+    #if check_parse "x-12y" 4i32 2i32 0i32 1i32 { () } #else {
+        #let _ : () <- IO::sys_exit 24i32;
+        ()
+    };
+    #if check_parse "x-12y" 0i32 6i32 0i32 1i32 { () } #else {
+        #let _ : () <- IO::sys_exit 25i32;
+        ()
+    };
+    #if check_parse "x-12y" 5i32 5i32 0i32 2i32 { () } #else {
+        #let _ : () <- IO::sys_exit 26i32;
+        ()
+    };
+    #if check_parse "x-12y" 0i32 0i32 0i32 2i32 { () } #else {
+        #let _ : () <- IO::sys_exit 27i32;
+        ()
+    };
+    #if check_parse "x-12y" -2147483648i32 2147483647i32 0i32 1i32 { () } #else {
+        #let _ : () <- IO::sys_exit 28i32;
+        ()
+    };
+    #if check_parse "x-12y" 2147483647i32 2147483647i32 0i32 1i32 { () } #else {
+        #let _ : () <- IO::sys_exit 29i32;
+        ()
+    };
+    #if check_binary 0u8 { () } #else {
+        #let _ : () <- IO::sys_exit 30i32;
+        ()
+    };
+    #if check_binary 128u8 { () } #else {
+        #let _ : () <- IO::sys_exit 31i32;
+        ()
+    };
+    #if check_binary 255u8 { () } #else {
+        #let _ : () <- IO::sys_exit 32i32;
+        ()
+    };
+    #if check_write 0i32 "0" 1i32 0i32 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 33i32;
+        ()
+    };
+    #if check_write 0i32 "0" 5i32 2i32 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 34i32;
+        ()
+    };
+    #if check_write 0i32 "0" 0i32 0i32 2i32 { () } #else {
+        #let _ : () <- IO::sys_exit 35i32;
+        ()
+    };
+    #if check_write 1i32 "1" 1i32 0i32 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 36i32;
+        ()
+    };
+    #if check_write 1i32 "1" 5i32 2i32 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 37i32;
+        ()
+    };
+    #if check_write 1i32 "1" 0i32 0i32 2i32 { () } #else {
+        #let _ : () <- IO::sys_exit 38i32;
+        ()
+    };
+    #if check_write -1i32 "-1" 2i32 0i32 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 39i32;
+        ()
+    };
+    #if check_write -1i32 "-1" 6i32 2i32 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 40i32;
+        ()
+    };
+    #if check_write -1i32 "-1" 1i32 0i32 2i32 { () } #else {
+        #let _ : () <- IO::sys_exit 41i32;
+        ()
+    };
+    #if check_write 9i32 "9" 1i32 0i32 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 42i32;
+        ()
+    };
+    #if check_write 9i32 "9" 5i32 2i32 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 43i32;
+        ()
+    };
+    #if check_write 9i32 "9" 0i32 0i32 2i32 { () } #else {
+        #let _ : () <- IO::sys_exit 44i32;
+        ()
+    };
+    #if check_write 10i32 "10" 2i32 0i32 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 45i32;
+        ()
+    };
+    #if check_write 10i32 "10" 6i32 2i32 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 46i32;
+        ()
+    };
+    #if check_write 10i32 "10" 1i32 0i32 2i32 { () } #else {
+        #let _ : () <- IO::sys_exit 47i32;
+        ()
+    };
+    #if check_write 99i32 "99" 2i32 0i32 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 48i32;
+        ()
+    };
+    #if check_write 99i32 "99" 6i32 2i32 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 49i32;
+        ()
+    };
+    #if check_write 99i32 "99" 1i32 0i32 2i32 { () } #else {
+        #let _ : () <- IO::sys_exit 50i32;
+        ()
+    };
+    #if check_write 100i32 "100" 3i32 0i32 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 51i32;
+        ()
+    };
+    #if check_write 100i32 "100" 7i32 2i32 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 52i32;
+        ()
+    };
+    #if check_write 100i32 "100" 2i32 0i32 2i32 { () } #else {
+        #let _ : () <- IO::sys_exit 53i32;
+        ()
+    };
+    #if check_write 999i32 "999" 3i32 0i32 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 54i32;
+        ()
+    };
+    #if check_write 999i32 "999" 7i32 2i32 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 55i32;
+        ()
+    };
+    #if check_write 999i32 "999" 2i32 0i32 2i32 { () } #else {
+        #let _ : () <- IO::sys_exit 56i32;
+        ()
+    };
+    #if check_write 1000i32 "1000" 4i32 0i32 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 57i32;
+        ()
+    };
+    #if check_write 1000i32 "1000" 8i32 2i32 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 58i32;
+        ()
+    };
+    #if check_write 1000i32 "1000" 3i32 0i32 2i32 { () } #else {
+        #let _ : () <- IO::sys_exit 59i32;
+        ()
+    };
+    #if check_write 9999i32 "9999" 4i32 0i32 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 60i32;
+        ()
+    };
+    #if check_write 9999i32 "9999" 8i32 2i32 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 61i32;
+        ()
+    };
+    #if check_write 9999i32 "9999" 3i32 0i32 2i32 { () } #else {
+        #let _ : () <- IO::sys_exit 62i32;
+        ()
+    };
+    #if check_write 10000i32 "10000" 5i32 0i32 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 63i32;
+        ()
+    };
+    #if check_write 10000i32 "10000" 9i32 2i32 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 64i32;
+        ()
+    };
+    #if check_write 10000i32 "10000" 4i32 0i32 2i32 { () } #else {
+        #let _ : () <- IO::sys_exit 65i32;
+        ()
+    };
+    #if check_write 99999i32 "99999" 5i32 0i32 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 66i32;
+        ()
+    };
+    #if check_write 99999i32 "99999" 9i32 2i32 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 67i32;
+        ()
+    };
+    #if check_write 99999i32 "99999" 4i32 0i32 2i32 { () } #else {
+        #let _ : () <- IO::sys_exit 68i32;
+        ()
+    };
+    #if check_write 100000i32 "100000" 6i32 0i32 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 69i32;
+        ()
+    };
+    #if check_write 100000i32 "100000" 10i32 2i32 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 70i32;
+        ()
+    };
+    #if check_write 100000i32 "100000" 5i32 0i32 2i32 { () } #else {
+        #let _ : () <- IO::sys_exit 71i32;
+        ()
+    };
+    #if check_write 999999i32 "999999" 6i32 0i32 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 72i32;
+        ()
+    };
+    #if check_write 999999i32 "999999" 10i32 2i32 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 73i32;
+        ()
+    };
+    #if check_write 999999i32 "999999" 5i32 0i32 2i32 { () } #else {
+        #let _ : () <- IO::sys_exit 74i32;
+        ()
+    };
+    #if check_write 1000000i32 "1000000" 7i32 0i32 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 75i32;
+        ()
+    };
+    #if check_write 1000000i32 "1000000" 11i32 2i32 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 76i32;
+        ()
+    };
+    #if check_write 1000000i32 "1000000" 6i32 0i32 2i32 { () } #else {
+        #let _ : () <- IO::sys_exit 77i32;
+        ()
+    };
+    #if check_write 9999999i32 "9999999" 7i32 0i32 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 78i32;
+        ()
+    };
+    #if check_write 9999999i32 "9999999" 11i32 2i32 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 79i32;
+        ()
+    };
+    #if check_write 9999999i32 "9999999" 6i32 0i32 2i32 { () } #else {
+        #let _ : () <- IO::sys_exit 80i32;
+        ()
+    };
+    #if check_write 10000000i32 "10000000" 8i32 0i32 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 81i32;
+        ()
+    };
+    #if check_write 10000000i32 "10000000" 12i32 2i32 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 82i32;
+        ()
+    };
+    #if check_write 10000000i32 "10000000" 7i32 0i32 2i32 { () } #else {
+        #let _ : () <- IO::sys_exit 83i32;
+        ()
+    };
+    #if check_write 99999999i32 "99999999" 8i32 0i32 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 84i32;
+        ()
+    };
+    #if check_write 99999999i32 "99999999" 12i32 2i32 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 85i32;
+        ()
+    };
+    #if check_write 99999999i32 "99999999" 7i32 0i32 2i32 { () } #else {
+        #let _ : () <- IO::sys_exit 86i32;
+        ()
+    };
+    #if check_write 100000000i32 "100000000" 9i32 0i32 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 87i32;
+        ()
+    };
+    #if check_write 100000000i32 "100000000" 13i32 2i32 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 88i32;
+        ()
+    };
+    #if check_write 100000000i32 "100000000" 8i32 0i32 2i32 { () } #else {
+        #let _ : () <- IO::sys_exit 89i32;
+        ()
+    };
+    #if check_write 999999999i32 "999999999" 9i32 0i32 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 90i32;
+        ()
+    };
+    #if check_write 999999999i32 "999999999" 13i32 2i32 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 91i32;
+        ()
+    };
+    #if check_write 999999999i32 "999999999" 8i32 0i32 2i32 { () } #else {
+        #let _ : () <- IO::sys_exit 92i32;
+        ()
+    };
+    #if check_write 1000000000i32 "1000000000" 10i32 0i32 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 93i32;
+        ()
+    };
+    #if check_write 1000000000i32 "1000000000" 14i32 2i32 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 94i32;
+        ()
+    };
+    #if check_write 1000000000i32 "1000000000" 9i32 0i32 2i32 { () } #else {
+        #let _ : () <- IO::sys_exit 95i32;
+        ()
+    };
+    #if check_write 2147483647i32 "2147483647" 10i32 0i32 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 96i32;
+        ()
+    };
+    #if check_write 2147483647i32 "2147483647" 14i32 2i32 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 97i32;
+        ()
+    };
+    #if check_write 2147483647i32 "2147483647" 9i32 0i32 2i32 { () } #else {
+        #let _ : () <- IO::sys_exit 98i32;
+        ()
+    };
+    #if check_write -2147483648i32 "-2147483648" 11i32 0i32 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 99i32;
+        ()
+    };
+    #if check_write -2147483648i32 "-2147483648" 15i32 2i32 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 100i32;
+        ()
+    };
+    #if check_write -2147483648i32 "-2147483648" 10i32 0i32 2i32 { () } #else {
+        #let _ : () <- IO::sys_exit 101i32;
+        ()
+    };
+    #if check_write -10i32 "-10" 3i32 0i32 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 102i32;
+        ()
+    };
+    #if check_write -10i32 "-10" 7i32 2i32 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 103i32;
+        ()
+    };
+    #if check_write -10i32 "-10" 2i32 0i32 2i32 { () } #else {
+        #let _ : () <- IO::sys_exit 104i32;
+        ()
+    };
+    #if check_write -100i32 "-100" 4i32 0i32 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 105i32;
+        ()
+    };
+    #if check_write -100i32 "-100" 8i32 2i32 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 106i32;
+        ()
+    };
+    #if check_write -100i32 "-100" 3i32 0i32 2i32 { () } #else {
+        #let _ : () <- IO::sys_exit 107i32;
+        ()
+    };
+    #if check_write -1000i32 "-1000" 5i32 0i32 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 108i32;
+        ()
+    };
+    #if check_write -1000i32 "-1000" 9i32 2i32 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 109i32;
+        ()
+    };
+    #if check_write -1000i32 "-1000" 4i32 0i32 2i32 { () } #else {
+        #let _ : () <- IO::sys_exit 110i32;
+        ()
+    };
+    #if check_write 0i32 "0" 0i32 0i32 2i32 { () } #else {
+        #let _ : () <- IO::sys_exit 111i32;
+        ()
+    };
+    #if check_write 0i32 "0" 4i32 4i32 2i32 { () } #else {
+        #let _ : () <- IO::sys_exit 112i32;
+        ()
+    };
+    #if check_write 0i32 "0" 4i32 -1i32 1i32 { () } #else {
+        #let _ : () <- IO::sys_exit 113i32;
+        ()
+    };
+    #if check_write 0i32 "0" 4i32 5i32 1i32 { () } #else {
+        #let _ : () <- IO::sys_exit 114i32;
+        ()
+    };
+    #if check_write 0i32 "0" 0i32 -1i32 1i32 { () } #else {
+        #let _ : () <- IO::sys_exit 115i32;
+        ()
+    };
+    #if check_write 0i32 "0" 4i32 2147483647i32 1i32 { () } #else {
+        #let _ : () <- IO::sys_exit 116i32;
+        ()
+    };
+    #if check_write 0i32 "0" 4i32 -2147483648i32 1i32 { () } #else {
+        #let _ : () <- IO::sys_exit 117i32;
+        ()
+    };
+    #let _ : () <- IO::sys_exit 0i32;
+    ()
+}

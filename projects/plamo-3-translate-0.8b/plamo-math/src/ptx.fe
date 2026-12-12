@@ -1,0 +1,500 @@
+#use std_core::primitive::f32::f32_from_bits_i32;
+#use std_core::io::IO;
+#use std_core::primitive::f32::f32_add;
+#use std_core::primitive::f32::f32_sub;
+#use std_core::primitive::f32::f32_mul;
+#use std_core::primitive::f32::f32_div;
+#use std_core::primitive::f32::f32_sqrt;
+#use std_core::primitive::f32::f32_lt;
+#use std_core::primitive::f32::f32_from_i32;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_sub;
+#use std_core::primitive::i32::i32_mul;
+#use std_core::primitive::i32::i32_div;
+#use std_core::primitive::i32::i32_lt;
+#use std_core::ptx::PTX;
+#use std_core::ptx::DeviceView;
+#use std_core::ptx::device_get;
+#use std_core::ptx::device_set;
+#use std_core::ptx::tid_x;
+#use std_core::ptx::ctaid_x;
+#use std_core::ptx::ntid_x;
+#use std_core::ptx::shared_f32;
+#use std_core::ptx::shared_get;
+#use std_core::ptx::shared_set;
+#use std_core::ptx::shared_end;
+#use std_core::ptx::block_barrier;
+#use std_core::ptx::SharedView;
+// One block of exactly 128 threads per row. Each lane owns disjoint columns.
+// All lanes initialize scratch and reach the barrier, including narrow rows.
+#fn norm_sum : (x : DeviceView f32) ->
+    (scratch : SharedView f32) ->
+    (row : i32) ->
+    (width : i32) ->
+    (DeviceView f32, SharedView f32, f32)
+    #with PTX
+{
+    #let start = i32_mul row width;
+    #let (x, sum) <- #loop (x : DeviceView f32 = x) (i : i32 = 0i32) (sum : f32 = 0.0f32) {
+        #if i32_lt i width {
+            #let col = i32_add i tid_x;
+            #let (x, value) <- #if i32_lt col width {
+                #let (x, v) <- device_get x (i32_add start col);
+                (x, f32_mul v v)
+            } #else { (x, 0.0f32) };
+            #continue x (i32_add i 128i32) (f32_add sum value);
+        } #else {
+            #break (x, sum);
+        };
+    };
+    #let scratch <- shared_set scratch tid_x sum;
+    #let _ <- block_barrier ();
+    // Every lane reads the same completed partial array; no writes after barrier.
+    #let (scratch, sum) <- #loop
+        (scratch : SharedView f32 = scratch)
+        (i : i32 = 0i32)
+        (total : f32 = 0.0f32)
+    {
+        #if i32_lt i 128i32 {
+            #let (scratch, v) <- shared_get scratch i;
+            #continue scratch (i32_add i 1i32) (f32_add total v);
+        } #else {
+            #break (scratch, total);
+        };
+    };
+    (x, scratch, sum)
+}
+#pub #fn plamo_kernel_norm : (x : DeviceView f32) ->
+    (w : DeviceView f32) ->
+    (out : DeviceView f32) ->
+    (eps_bits : i32) ->
+    (offset_bits : i32) ->
+    (rows : i32) ->
+    (width : i32) ->
+    (DeviceView f32, DeviceView f32, DeviceView f32)
+    #with PTX
+{
+    #let scratch <- shared_f32 128i32;
+    #let row = ctaid_x;
+    #let start = i32_mul row width;
+    #let (x, scratch, sum) <- norm_sum x scratch row width;
+    #let _ <- shared_end scratch;
+    #let eps = f32_from_bits_i32 eps_bits;
+    #let offset = f32_from_bits_i32 offset_bits;
+    #let denom = f32_sqrt (f32_add (f32_div sum (f32_from_i32 width)) eps);
+    norm_write x w out start start width offset denom
+}
+#fn norm_write : (x : DeviceView f32) ->
+    (w : DeviceView f32) ->
+    (out : DeviceView f32) ->
+    (src : i32) ->
+    (dst : i32) ->
+    (width : i32) ->
+    (offset : f32) ->
+    (denom : f32) ->
+    (DeviceView f32, DeviceView f32, DeviceView f32)
+    #with PTX
+{
+    #loop
+        (x : DeviceView f32 = x)
+        (w : DeviceView f32 = w)
+        (out : DeviceView f32 = out)
+        (i : i32 = 0i32)
+    {
+        #if i32_lt i width {
+            #let col = i32_add i tid_x;
+            #let (x, w, out) <- #if i32_lt col width {
+                #let (x, v) <- device_get x (i32_add src col);
+                #let (w, scale) <- device_get w col;
+                #let out <- device_set
+                    out
+                    (i32_add dst col)
+                    (f32_mul (f32_add offset scale) (f32_div v denom));
+                (x, w, out)
+            } #else { (x, w, out) };
+            #continue x w out (i32_add i 128i32);
+        } #else {
+            #break (x, w, out);
+        };
+    }
+}
+#pub #fn swiglu_value : (gate : f32) -> (up : f32) -> f32 #with PTX {
+    #let e <- exp_negative (#if f32_lt gate 0.0f32 { gate } #else { f32_sub 0.0f32 gate });
+    #let sigmoid = #if f32_lt gate 0.0f32 { f32_div e (f32_add 1.0f32 e) } #else {
+        f32_div 1.0f32 (f32_add 1.0f32 e)
+    };
+    f32_mul (f32_mul gate sigmoid) up
+}
+
+#pub #fn plamo_kernel_swiglu : (x : DeviceView f32) ->
+    (out : DeviceView f32) ->
+    (rows : i32) ->
+    (inner : i32) ->
+    (DeviceView f32, DeviceView f32)
+    #with PTX
+{
+    #let i = i32_add (i32_mul ctaid_x ntid_x) tid_x;
+    #if i32_lt i (i32_mul rows inner) {
+        #let row = i32_div i inner;
+        #let column = i32_sub i (i32_mul row inner);
+        #let start = i32_add (i32_mul (i32_mul 2i32 inner) row) column;
+        #let (x, gate) <- device_get x start;
+        #let (x, up) <- device_get x (i32_add start inner);
+        #let value <- swiglu_value gate up;
+        #let out <- device_set out i value;
+        (x, out)
+    } #else { (x, out) }
+}
+#pub #fn plamo_kernel_rotary : (x : DeviceView f32) ->
+    (table : DeviceView f32) ->
+    (out : DeviceView f32) ->
+    (rows : i32) ->
+    (dim : i32) ->
+    (DeviceView f32, DeviceView f32, DeviceView f32)
+    #with PTX
+{
+    #let i = i32_add (i32_mul ctaid_x ntid_x) tid_x;
+    #if i32_lt i (i32_mul rows dim) {
+        #let row = i32_div i dim;
+        #let col = i32_sub i (i32_mul row dim);
+        #let half = i32_div dim 2i32;
+        #let first = i32_lt col half;
+        #let j = #if first { col } #else { i32_sub col half };
+        #let start = i32_add (i32_mul row dim) j;
+        #let (x, a) <- device_get x start;
+        #let (x, b) <- device_get x (i32_add start half);
+        #let (table, c) <- device_get table start;
+        #let (table, s) <- device_get table (i32_add start half);
+        #let value = #if first { f32_sub (f32_mul a c) (f32_mul b s) } #else {
+            f32_add (f32_mul b c) (f32_mul a s)
+        };
+        #let out <- device_set out i value;
+        (x, table, out)
+    } #else { (x, table, out) }
+}
+
+#compile_ptx plamo_kernel_norm #to plamo_norm_ptx;
+
+#pub #fn load_norm_module : (unit : ()) -> (i32, i64) #with IO {
+    IO::cu_module_load_data plamo_norm_ptx
+}
+
+#compile_ptx plamo_kernel_swiglu #to plamo_swiglu_ptx;
+
+#pub #fn load_swiglu_module : (unit : ()) -> (i32, i64) #with IO {
+    IO::cu_module_load_data plamo_swiglu_ptx
+}
+
+#compile_ptx plamo_kernel_rotary #to plamo_rotary_ptx;
+#use std_math::approx::ptx::exp_negative;
+
+#pub #fn mlp_swiglu : (x : DeviceView f32) ->
+    (gate : DeviceView u32) ->
+    (up : DeviceView f32) ->
+    (activation : DeviceView f32) ->
+    (down : DeviceView f32) ->
+    (out : DeviceView f32) ->
+    (inner : i32) ->
+    (hidden : i32) ->
+    (DeviceView f32, DeviceView u32, DeviceView f32, DeviceView f32, DeviceView f32, DeviceView f32)
+    #with PTX
+{
+    #let (up, activation) <- plamo_kernel_swiglu up activation 1i32 inner;
+    (x, gate, up, activation, down, out)
+}
+#compile_ptx mlp_swiglu #to mlp_swiglu_ptx;
+#pub #fn load_mlp_swiglu_module : (unit : ()) -> (i32, i64) #with IO {
+    IO::cu_module_load_data mlp_swiglu_ptx
+}
+
+#pub #fn mlp_swiglu_pair_down : (x : DeviceView f32) ->
+    (gate : DeviceView u32) ->
+    (up : DeviceView f32) ->
+    (activation : DeviceView f32) ->
+    (down : DeviceView u32) ->
+    (out : DeviceView f32) ->
+    (inner : i32) ->
+    (hidden : i32) ->
+    (DeviceView f32, DeviceView u32, DeviceView f32, DeviceView f32, DeviceView u32, DeviceView f32)
+    #with PTX
+{
+    #let (up, activation) <- plamo_kernel_swiglu up activation 1i32 inner;
+    (x, gate, up, activation, down, out)
+}
+#compile_ptx mlp_swiglu_pair_down #to mlp_swiglu_pair_down_ptx;
+#pub #fn load_mlp_swiglu_pair_down_module : (unit : ()) -> (i32, i64) #with IO {
+    IO::cu_module_load_data mlp_swiglu_pair_down_ptx
+}
+
+// The MLP projects one hidden row before applying its post norm and residual.
+#pub #fn norm_add_residual : (x : DeviceView f32) ->
+    (w : DeviceView f32) ->
+    (residual : DeviceView f32) ->
+    (out : DeviceView f32) ->
+    (width : i32) ->
+    (offset_bits : i32) ->
+    (DeviceView f32, DeviceView f32, DeviceView f32, DeviceView f32)
+    #with PTX
+{
+    #let scratch <- shared_f32 128i32;
+    #let (x, w, residual, out, scratch) <- norm_add_body
+        x
+        w
+        residual
+        out
+        width
+        (f32_from_bits_i32 offset_bits)
+        scratch;
+    #let _ <- shared_end scratch;
+    (x, w, residual, out)
+}
+#pub #fn norm_add_body : (x : DeviceView f32) ->
+    (w : DeviceView f32) ->
+    (residual : DeviceView f32) ->
+    (out : DeviceView f32) ->
+    (width : i32) ->
+    (offset : f32) ->
+    (scratch : SharedView f32) ->
+    (DeviceView f32, DeviceView f32, DeviceView f32, DeviceView f32, SharedView f32)
+    #with PTX
+{ norm_add_row x w residual out width offset 0i32 scratch }
+#pub #fn norm_add_row : (x : DeviceView f32) ->
+    (w : DeviceView f32) ->
+    (residual : DeviceView f32) ->
+    (out : DeviceView f32) ->
+    (width : i32) ->
+    (offset : f32) ->
+    (row : i32) ->
+    (scratch : SharedView f32) ->
+    (DeviceView f32, DeviceView f32, DeviceView f32, DeviceView f32, SharedView f32)
+    #with PTX
+{ norm_add_rows x w residual out width offset row row row scratch }
+#pub #fn norm_add_rows : (x : DeviceView f32) ->
+    (w : DeviceView f32) ->
+    (residual : DeviceView f32) ->
+    (out : DeviceView f32) ->
+    (width : i32) ->
+    (offset : f32) ->
+    (input_row : i32) ->
+    (residual_row : i32) ->
+    (out_row : i32) ->
+    (scratch : SharedView f32) ->
+    (DeviceView f32, DeviceView f32, DeviceView f32, DeviceView f32, SharedView f32)
+    #with PTX
+{
+    #let (x, scratch, sum) <- norm_sum x scratch input_row width;
+    #let start = i32_mul input_row width;
+    #let skip_start = i32_mul residual_row width;
+    #let out_start = i32_mul out_row width;
+    #let denom = f32_sqrt (f32_add (f32_div sum (f32_from_i32 width)) 0.000001f32);
+    #let (x, w, residual, out) <- #loop
+        (x : DeviceView f32 = x)
+        (w : DeviceView f32 = w)
+        (residual : DeviceView f32 = residual)
+        (out : DeviceView f32 = out)
+        (i : i32 = 0i32)
+    {
+        #if i32_lt i width {
+            #let col = i32_add i tid_x;
+            #let (x, w, residual, out) <- #if i32_lt col width {
+                #let (x, value) <- device_get x (i32_add start col);
+                #let (w, scale) <- device_get w col;
+                #let (residual, skip) <- device_get residual (i32_add skip_start col);
+                #let normalized = f32_mul (f32_add (offset) scale) (f32_div value denom);
+                #let out <- device_set out (i32_add out_start col) (f32_add skip normalized);
+                (x, w, residual, out)
+            } #else { (x, w, residual, out) };
+            #continue x w residual out (i32_add i 128i32);
+        } #else {
+            #break (x, w, residual, out);
+        };
+    };
+    (x, w, residual, out, scratch)
+}
+// One CTA owns a complete hidden row. Keep the residual in shared memory
+// until the second RMSNorm has used it, and also save it for the MLP skip.
+#pub #fn prefill_residual_mlp_norm : (x : DeviceView f32) ->
+    (post : DeviceView f32) ->
+    (skip : DeviceView f32) ->
+    (residual : DeviceView f32) ->
+    (pre : DeviceView f32) ->
+    (out : DeviceView f32) ->
+    (DeviceView f32, DeviceView f32, DeviceView f32, DeviceView f32, DeviceView f32, DeviceView f32)
+    #with PTX
+{
+    #let post_partials <- shared_f32 128i32;
+    #let row_values <- shared_f32 1664i32;
+    #let row = ctaid_x;
+    #let start = i32_mul row 1536i32;
+    #let (x, post_partials, post_sum) <- norm_sum x post_partials row 1536i32;
+    #let _ <- shared_end post_partials;
+    #let post_denom = f32_sqrt (f32_add (f32_div post_sum 1536.0f32) 0.000001f32);
+    #let (x, post, skip, residual, row_values, lane_sum) <- #loop
+        (x : DeviceView f32 = x)
+        (post : DeviceView f32 = post)
+        (skip : DeviceView f32 = skip)
+        (residual : DeviceView f32 = residual)
+        (row_values : SharedView f32 = row_values)
+        (i : i32 = 0i32)
+        (sum : f32 = 0.0f32)
+    {
+        #if i32_lt i 1536i32 {
+            #let col = i32_add i tid_x;
+            #let at = i32_add start col;
+            #let (x, v) <- device_get x at;
+            #let (post, scale) <- device_get post col;
+            #let (skip, old) <- device_get skip at;
+            #let normalized = f32_mul (f32_add 0.2f32 scale) (f32_div v post_denom);
+            #let next = f32_add old normalized;
+            #let residual <- device_set residual at next;
+            #let row_values <- shared_set row_values col next;
+            #continue
+                x
+                post
+                skip
+                residual
+                row_values
+                (i32_add i 128i32)
+                (f32_add sum (f32_mul next next));
+        } #else {
+            #break (x, post, skip, residual, row_values, sum);
+        };
+    };
+    #let row_values <- shared_set row_values (i32_add 1536i32 tid_x) lane_sum;
+    #let _ <- block_barrier ();
+    // Preserve the separate RMSNorm kernel's lane-order reduction.
+    #let (row_values, sum) <- #loop
+        (row_values : SharedView f32 = row_values)
+        (i : i32 = 1536i32)
+        (sum : f32 = 0.0f32)
+    {
+        #if i32_lt i 1664i32 {
+            #let (row_values, v) <- shared_get row_values i;
+            #continue row_values (i32_add i 1i32) (f32_add sum v);
+        } #else {
+            #break (row_values, sum);
+        };
+    };
+    #let denom = f32_sqrt (f32_add (f32_div sum 1536.0f32) 0.000001f32);
+    #let (row_values, pre, out) <- #loop
+        (row_values : SharedView f32 = row_values)
+        (pre : DeviceView f32 = pre)
+        (out : DeviceView f32 = out)
+        (i : i32 = 0i32)
+    {
+        #if i32_lt i 1536i32 {
+            #let col = i32_add i tid_x;
+            #let (row_values, v) <- shared_get row_values col;
+            #let (pre, scale) <- device_get pre col;
+            #let out <- device_set
+                out
+                (i32_add start col)
+                (f32_mul (f32_add 1.0f32 scale) (f32_div v denom));
+            #continue row_values pre out (i32_add i 128i32);
+        } #else {
+            #break (row_values, pre, out);
+        };
+    };
+    #let _ <- shared_end row_values;
+    (x, post, skip, residual, pre, out)
+}
+#compile_ptx prefill_residual_mlp_norm #to prefill_residual_mlp_norm_ptx;
+#pub #fn load_prefill_residual_mlp_norm : (unit : ()) -> (i32, i64) #with IO {
+    IO::cu_module_load_data prefill_residual_mlp_norm_ptx
+}
+
+#compile_ptx norm_add_residual #to norm_add_residual_ptx;
+#pub #fn load_norm_add_residual_module : (unit : ()) -> (i32, i64) #with IO {
+    IO::cu_module_load_data norm_add_residual_ptx
+}
+
+#pub #fn attention_norm : (x : DeviceView f32) ->
+    (w : DeviceView f32) ->
+    (out : DeviceView f32) ->
+    (scratch : SharedView f32) ->
+    (DeviceView f32, DeviceView f32, DeviceView f32, SharedView f32)
+    #with PTX
+{
+    #let (x, scratch, sum) <- norm_sum x scratch ctaid_x 128i32;
+    #let denom = f32_sqrt (f32_add (f32_div sum 128.0f32) 0.000001f32);
+    #let start = i32_mul ctaid_x 128i32;
+    #let (x, w, out) <- norm_write x w out start start 128i32 1.0f32 denom;
+    (x, w, out, scratch)
+}
+
+// The joined projection stores one 128-element head in each input row.
+#pub #fn attention_normalized_lane : (x : DeviceView f32) ->
+    (w : DeviceView f32) ->
+    (row : i32) ->
+    (scratch : SharedView f32) ->
+    (DeviceView f32, DeviceView f32, SharedView f32, f32)
+    #with PTX
+{
+    #let (x, scratch, sum) <- norm_sum x scratch row 128i32;
+    #let denom = f32_sqrt (f32_add (f32_div sum 128.0f32) 0.000001f32);
+    #let (x, value) <- device_get x (i32_add (i32_mul row 128i32) tid_x);
+    #let (w, scale) <- device_get w tid_x;
+    (x, w, scratch, f32_mul (f32_add 1.0f32 scale) (f32_div value denom))
+}
+
+#pub #fn attention_norm_projected : (x : DeviceView f32) ->
+    (w : DeviceView f32) ->
+    (out : DeviceView f32) ->
+    (row : i32) ->
+    (out_row : i32) ->
+    (scratch : SharedView f32) ->
+    (DeviceView f32, DeviceView f32, DeviceView f32, SharedView f32)
+    #with PTX
+{
+    #let (x, w, scratch, value) <- attention_normalized_lane x w row scratch;
+    #let out <- device_set out (i32_add (i32_mul out_row 128i32) tid_x) value;
+    (x, w, out, scratch)
+}
+
+#pub #fn layer_row_norm : (x : DeviceView f32) ->
+    (w : DeviceView f32) ->
+    (out : DeviceView f32) ->
+    (width : i32) ->
+    (scratch : SharedView f32) ->
+    (DeviceView f32, DeviceView f32, DeviceView f32, SharedView f32)
+    #with PTX
+{ layer_row_norm_at x w out width 0i32 0i32 scratch }
+
+#pub #fn layer_row_norm_at : (x : DeviceView f32) ->
+    (w : DeviceView f32) ->
+    (out : DeviceView f32) ->
+    (width : i32) ->
+    (src_row : i32) ->
+    (dst_row : i32) ->
+    (scratch : SharedView f32) ->
+    (DeviceView f32, DeviceView f32, DeviceView f32, SharedView f32)
+    #with PTX
+{
+    #let (x, scratch, sum) <- norm_sum x scratch src_row width;
+    #let denom = f32_sqrt (f32_add (f32_div sum (f32_from_i32 width)) 0.000001f32);
+    #let (x, w, out) <- norm_write
+        x
+        w
+        out
+        (i32_mul src_row width)
+        (i32_mul dst_row width)
+        width
+        1.0f32
+        denom;
+    (x, w, out, scratch)
+}
+
+#use std_core::ptx::warp_shuffle_xor_f32;
+#pub #fn warp_total : (sum : f32) -> f32 #with PTX {
+    #let next <- warp_shuffle_xor_f32 sum 16i32;
+    #let sum = f32_add sum next;
+    #let next <- warp_shuffle_xor_f32 sum 8i32;
+    #let sum = f32_add sum next;
+    #let next <- warp_shuffle_xor_f32 sum 4i32;
+    #let sum = f32_add sum next;
+    #let next <- warp_shuffle_xor_f32 sum 2i32;
+    #let sum = f32_add sum next;
+    #let next <- warp_shuffle_xor_f32 sum 1i32;
+    #let sum = f32_add sum next;
+    sum
+}

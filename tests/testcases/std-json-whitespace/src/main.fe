@@ -1,0 +1,40 @@
+#use std_core::io::IO;
+#use std_core::string::string_from_static;
+#use std_core::string::string_push_u8;
+#use std_core::string::string_free;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_eq;
+#use std_json::json_parse_header;
+#use std_core::result::Result;
+#use std_core::primitive::i32::i32_gte;
+#use std_core::primitive::u8::u8_from_i32;
+
+#fn check : (byte : u8) -> (accepted : bool) -> i32 {
+    #let source = string_push_u8 (string_from_static "") byte;
+    #let source = string_push_u8 source 48u8;
+    #let source = string_push_u8 source byte;
+    #let (source, result) = json_parse_header source;
+    string_free source;
+    #match result {
+        Result::ok _ _ _ => #if accepted { 0i32 } #else { 1i32 },
+        Result::err _ _ _ => #if accepted { 1i32 } #else { 0i32 },
+    }
+}
+
+#entrypoint main;
+#fn main : () #with IO {
+    #let errors = #loop (index : i32 = 9i32) (errors : i32 = 0i32) {
+        #if i32_gte index 15i32 {
+            #break errors;
+        };
+        #let byte = #if i32_eq index 14i32 { 32u8 } #else { u8_from_i32 index };
+        #let accepted = #if i32_eq index 11i32 { false } #else {
+            #if i32_eq index 12i32 { false } #else { true }
+        };
+        #let errors = i32_add errors (check byte accepted);
+        #continue (i32_add index 1i32) errors;
+    };
+    #let code = #if i32_eq errors 0i32 { 42i32 } #else { 1i32 };
+    #let _ <- IO::sys_exit code;
+    ()
+}

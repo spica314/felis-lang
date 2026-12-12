@@ -1,0 +1,444 @@
+#pub #mod response;
+
+#use std_core::Copy;
+#use std_core::option::Option;
+#use std_core::result::Result;
+#use std_core::owned_vec::OwnedVec;
+#use std_core::owned_vec::owned_vec_free_empty;
+#use std_core::owned_vec::owned_vec_len;
+#use std_core::owned_vec::owned_vec_new;
+#use std_core::owned_vec::owned_vec_pop;
+#use std_core::owned_vec::owned_vec_push;
+#use std_core::owned_vec::owned_vec_replace;
+#use std_core::primitive::bool::bool;
+#use std_core::primitive::bool::false;
+#use std_core::primitive::bool::true;
+#use std_core::primitive::bool::bool_or;
+#use std_core::primitive::i32::i32;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_gt;
+#use std_core::primitive::i32::i32_lt;
+#use std_core::primitive::static_bytes::StaticBytes;
+#use std_core::primitive::u64::u64;
+#use std_core::primitive::u64::u64_add;
+#use std_core::primitive::u64::u64_eq;
+
+#pub #struct Action : Type[0] {
+    #pub name : StaticBytes,
+    #pub argument : Option i32,
+}
+
+#pub #trait Model : (s : Type[0]) -> Type[0] {
+    initial_at : s -> u64 -> Result (Option s) StaticBytes,
+    next_at : s -> s -> u64 -> Result (Option (Action, s)) StaticBytes,
+    same_state : s -> s -> bool,
+    invariant_failure : s -> s -> Result (Option StaticBytes) StaticBytes,
+    terminal : s -> s -> Result bool StaticBytes,
+}
+
+#pub #type TraceStep : (s : Type[0]) -> Type[0] {
+    #pub step : (s : Type[0]) -> Action -> u64 -> s -> TraceStep s,
+}
+
+// Stored last-to-first so removal returns steps in execution order.
+#pub #type Trace : (s : Type[0]) -> Type[0] {
+    trace : (s : Type[0]) -> OwnedVec (TraceStep s) -> Trace s,
+}
+
+#pub #fn trace_len : (s : Type[0]) -> (trace : Trace s) -> (Trace s, i32) {
+    #match trace {
+        Trace::trace _ steps =>
+            {
+                #let (steps, count) = owned_vec_len (TraceStep s) steps;
+                (Trace::trace s steps, count)
+            },
+    }
+}
+
+#pub #fn trace_next : (s : Type[0]) -> (trace : Trace s) -> (Trace s, Option (TraceStep s)) {
+    #match trace {
+        Trace::trace _ steps =>
+            {
+                #let (steps, step) = owned_vec_pop (TraceStep s) steps;
+                (Trace::trace s steps, step)
+            },
+    }
+}
+
+#fn free_copy_vec : (t : Type[0]) -> (values : OwnedVec t) -> () #requires Copy t {
+    #let values = #loop (values : OwnedVec t = values) {
+        #let (values, value) = owned_vec_pop t values;
+        #match value {
+            Option::some _ _ =>
+                {
+                    #continue values;
+                },
+            Option::none _ =>
+                {
+                    #break values;
+                },
+        };
+    };
+    owned_vec_free_empty t values
+}
+
+#pub #fn trace_free : (s : Type[0]) -> (trace : Trace s) -> () #requires Copy s {
+    #match trace {
+        Trace::trace _ steps => free_copy_vec (TraceStep s) steps,
+    }
+}
+
+#pub #type Violation : Type[0] {
+    #pub invariant : StaticBytes -> Violation,
+    #pub deadlock : Violation,
+}
+
+#pub #type IncompleteReason : Type[0] {
+    #pub invalid_limit : IncompleteReason,
+    #pub state_limit : IncompleteReason,
+    #pub enumeration_limit : IncompleteReason,
+    #pub evaluation_error : StaticBytes -> IncompleteReason,
+}
+
+#pub #type Outcome : (s : Type[0]) -> Type[0] {
+    #pub complete : (s : Type[0]) -> Outcome s,
+    #pub counterexample : (s : Type[0]) -> Violation -> s -> Trace s -> Outcome s,
+    #pub incomplete : (s : Type[0]) -> IncompleteReason -> Outcome s,
+}
+
+#pub #type Report : (s : Type[0]) -> Type[0] {
+    #pub report : (s : Type[0]) -> s -> i32 -> i32 -> Outcome s -> Report s,
+}
+
+#type Node : (s : Type[0]) -> Type[0] {
+    node : (s : Type[0]) -> s -> i32 -> i32 -> Option (Action, u64) -> Node s,
+}
+
+#fn node_fields : (s : Type[0]) -> (node : Node s) -> (s, i32, i32, Option (Action, u64)) {
+    #match node {
+        Node::node _ state parent depth incoming => (state, parent, depth, incoming),
+    }
+}
+
+// Restore the original Copy value before returning the owner.
+#fn read_copy_slot : (t : Type[0]) ->
+    (values : OwnedVec t) ->
+    (index : i32) ->
+    (placeholder : t) ->
+    (OwnedVec t, t)
+    #requires Copy t
+{
+    #let (values, value) = owned_vec_replace t values index placeholder;
+    #let (values, _) = owned_vec_replace t values index value;
+    (values, value)
+}
+
+#fn get_node : (s : Type[0]) ->
+    (nodes : OwnedVec (Node s)) ->
+    (index : i32) ->
+    (placeholder : s) ->
+    (OwnedVec (Node s), Node s)
+    #requires Copy s
+{
+    #let dummy = Node::node s placeholder -1i32 0i32 (Option::none (Action, u64));
+    read_copy_slot (Node s) nodes index dummy
+}
+
+#type Source : (s : Type[0]) -> Type[0] {
+    initials : (s : Type[0]) -> Source s,
+    successors : (s : Type[0]) -> s -> i32 -> i32 -> Source s,
+}
+
+#fn candidate_at : (s : Type[0]) ->
+    (settings : s) ->
+    (source : Source s) ->
+    (ordinal : u64) ->
+    Result (Option (Node s)) StaticBytes
+    #requires Model s
+{
+    #match source {
+        Source::initials _ =>
+            {
+                #match Model::initial_at s settings ordinal {
+                    Result::err _ _ error => Result::err (Option (Node s)) StaticBytes error,
+                    Result::ok _ _ states =>
+                        Result::ok
+                            (Option (Node s))
+                            StaticBytes
+                            (
+                                #match states {
+                                    Option::none _ => Option::none (Node s),
+                                    Option::some _ state =>
+                                        Option::some
+                                            (Node s)
+                                            (
+                                                Node::node
+                                                    s
+                                                    state
+                                                    -1i32
+                                                    0i32
+                                                    (Option::none (Action, u64))
+                                            ),
+                                }
+                            ),
+                }
+            },
+        Source::successors _ from parent depth =>
+            {
+                #match Model::next_at s settings from ordinal {
+                    Result::err _ _ error => Result::err (Option (Node s)) StaticBytes error,
+                    Result::ok _ _ edges =>
+                        Result::ok
+                            (Option (Node s))
+                            StaticBytes
+                            (
+                                #match edges {
+                                    Option::none _ => Option::none (Node s),
+                                    Option::some _ (action, state) =>
+                                        Option::some
+                                            (Node s)
+                                            (
+                                                Node::node
+                                                    s
+                                                    state
+                                                    parent
+                                                    depth
+                                                    (Option::some (Action, u64) (action, ordinal))
+                                            ),
+                                }
+                            ),
+                }
+            },
+    }
+}
+
+#fn find_state : (s : Type[0]) ->
+    (nodes : OwnedVec (Node s)) ->
+    (count : i32) ->
+    (state : s) ->
+    (OwnedVec (Node s), i32)
+    #requires Model s
+    #requires Copy s
+{
+    #loop (nodes : OwnedVec (Node s) = nodes) (index : i32 = 0i32) {
+        #if i32_eq index count {
+            #break (nodes, -1i32);
+        };
+        #let (nodes, node) = get_node s nodes index state;
+        #let (other, _, _, _) = node_fields s node;
+        #if Model::same_state s other state {
+            #break (nodes, index);
+        };
+        #continue nodes (i32_add index 1i32);
+    }
+}
+
+// The same append-only vector supplies the FIFO, visited set, and parent table.
+// The success flag is true only when the model enumerated no candidates.
+#fn append_candidates : (s : Type[0]) ->
+    (settings : s) ->
+    (max_states : i32) ->
+    (nodes : OwnedVec (Node s)) ->
+    (source : Source s) ->
+    (OwnedVec (Node s), Result bool IncompleteReason)
+    #requires Model s
+    #requires Copy s
+{
+    #loop (nodes : OwnedVec (Node s) = nodes) (ordinal : u64 = 0u64) {
+        #match candidate_at s settings source ordinal {
+            Result::err _ _ error =>
+                {
+                    #break
+                        (
+                            nodes,
+                            Result::err
+                                bool
+                                IncompleteReason
+                                (IncompleteReason::evaluation_error error)
+                        );
+                },
+            Result::ok _ _ (Option::none _) =>
+                {
+                    #break (nodes, Result::ok bool IncompleteReason (u64_eq ordinal 0u64));
+                },
+            Result::ok _ _ (Option::some _ node) =>
+                {
+                    #if u64_eq ordinal 18446744073709551615u64 {
+                        #break
+                            (
+                                nodes,
+                                Result::err
+                                    bool
+                                    IncompleteReason
+                                    IncompleteReason::enumeration_limit
+                            );
+                    };
+                    #let (state, _, _, _) = node_fields s node;
+                    #let (nodes, count) = owned_vec_len (Node s) nodes;
+                    #let (nodes, seen) = find_state s nodes count state;
+                    #if i32_lt -1i32 seen {
+                        #continue nodes (u64_add ordinal 1u64);
+                    };
+                    #if i32_eq count max_states {
+                        #break
+                            (nodes, Result::err bool IncompleteReason IncompleteReason::state_limit);
+                    };
+                    #continue (owned_vec_push (Node s) nodes node) (u64_add ordinal 1u64);
+                },
+        };
+    }
+}
+
+#fn prepend_tree_path : (s : Type[0]) ->
+    (settings : s) ->
+    (nodes : OwnedVec (Node s)) ->
+    (index : i32) ->
+    (steps : OwnedVec (TraceStep s)) ->
+    (OwnedVec (Node s), s, Trace s)
+    #requires Copy s
+{
+    #loop
+        (nodes : OwnedVec (Node s) = nodes)
+        (index : i32 = index)
+        (steps : OwnedVec (TraceStep s) = steps)
+    {
+        #let (nodes, node) = get_node s nodes index settings;
+        #let (state, parent, _, incoming) = node_fields s node;
+        #match incoming {
+            Option::none _ =>
+                {
+                    #break (nodes, state, Trace::trace s steps);
+                },
+            Option::some _ (action, ordinal) =>
+                {
+                    #let step = TraceStep::step s action ordinal state;
+                    #continue nodes parent (owned_vec_push (TraceStep s) steps step);
+                },
+        };
+    }
+}
+
+#fn counterexample_at : (s : Type[0]) ->
+    (settings : s) ->
+    (nodes : OwnedVec (Node s)) ->
+    (index : i32) ->
+    (depth : i32) ->
+    (violation : Violation) ->
+    (OwnedVec (Node s), Outcome s)
+    #requires Copy s
+{
+    #let steps = owned_vec_new (TraceStep s) depth;
+    #let (nodes, initial, trace) = prepend_tree_path s settings nodes index steps;
+    (nodes, Outcome::counterexample s violation initial trace)
+}
+
+#fn explore : (s : Type[0]) ->
+    (settings : s) ->
+    (max_states : i32) ->
+    (nodes : OwnedVec (Node s)) ->
+    (OwnedVec (Node s), Outcome s)
+    #requires Model s
+    #requires Copy s
+{
+    #loop (nodes : OwnedVec (Node s) = nodes) (index : i32 = 0i32) {
+        #let (nodes, count) = owned_vec_len (Node s) nodes;
+        #if i32_eq index count {
+            #break (nodes, Outcome::complete s);
+        };
+        #let (nodes, node) = get_node s nodes index settings;
+        #let (state, _, depth, _) = node_fields s node;
+        #match Model::invariant_failure s settings state {
+            Result::err _ _ error =>
+                {
+                    #break (nodes, Outcome::incomplete s (IncompleteReason::evaluation_error error));
+                },
+            Result::ok _ _ (Option::some _ name) =>
+                {
+                    #break
+                        (counterexample_at s settings nodes index depth (Violation::invariant name));
+                },
+            Result::ok _ _ (Option::none _) => (),
+        };
+        #let source = Source::successors s state index (i32_add depth 1i32);
+        #let (nodes, appended) = append_candidates s settings max_states nodes source;
+        #match appended {
+            Result::err _ _ reason =>
+                {
+                    #break (nodes, Outcome::incomplete s reason);
+                },
+            Result::ok _ _ empty =>
+                {
+                    #if empty {
+                        #match Model::terminal s settings state {
+                            Result::err _ _ error =>
+                                {
+                                    #break
+                                        (
+                                            nodes,
+                                            Outcome::incomplete
+                                                s
+                                                (IncompleteReason::evaluation_error error)
+                                        );
+                                },
+                            Result::ok _ _ terminal =>
+                                {
+                                    #if terminal {} #else {
+                                        #break
+                                            (
+                                                counterexample_at
+                                                    s
+                                                    settings
+                                                    nodes
+                                                    index
+                                                    depth
+                                                    Violation::deadlock
+                                            );
+                                    };
+                                },
+                        };
+                    };
+                    #continue nodes (i32_add index 1i32);
+                },
+        };
+    }
+}
+
+#fn invalid_state_limit : (max_states : i32) -> bool {
+    // OwnedVec grows in powers of two. Keep the largest supported size representable.
+    bool_or (i32_lt max_states 0i32) (i32_gt max_states 1073741824i32)
+}
+
+#fn explore_reachable : (s : Type[0]) ->
+    (settings : s) ->
+    (max_states : i32) ->
+    (OwnedVec (Node s), Outcome s)
+    #requires Model s
+    #requires Copy s
+{
+    #let nodes = owned_vec_new (Node s) 0i32;
+    #let (nodes, seeded) = append_candidates s settings max_states nodes (Source::initials s);
+    #match seeded {
+        Result::err _ _ reason => (nodes, Outcome::incomplete s reason),
+        Result::ok _ _ _ => explore s settings max_states nodes,
+    }
+}
+
+#pub #fn check : (s : Type[0]) -> (settings : s) -> (max_states : i32) -> Report s
+    #requires Model s
+    #requires Copy s
+{
+    #if invalid_state_limit max_states {
+        Report::report
+            s
+            settings
+            max_states
+            0i32
+            (Outcome::incomplete s IncompleteReason::invalid_limit)
+    } #else {
+        #let (nodes, outcome) = explore_reachable s settings max_states;
+        #let (nodes, visited) = owned_vec_len (Node s) nodes;
+        free_copy_vec (Node s) nodes;
+        Report::report s settings max_states visited outcome
+    }
+}

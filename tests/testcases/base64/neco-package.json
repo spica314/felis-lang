@@ -1,0 +1,6 @@
+{
+    "name": "base64",
+    "felis-bin-entrypoints": [
+        "src/base64.fe"
+    ]
+}

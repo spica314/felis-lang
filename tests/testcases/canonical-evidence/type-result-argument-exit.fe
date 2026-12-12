@@ -1,0 +1,4 @@
+#fn meta : (T:Type[0]) -> Type[0] {T}
+#fn pick : (n:i32) -> Type[0] {meta i32}
+#entrypoint main;
+#fn main : () #with IO {#let T : Type[0] <- pick ({#let _ : () <- IO::sys_exit 37i32; 0i32}); ()}

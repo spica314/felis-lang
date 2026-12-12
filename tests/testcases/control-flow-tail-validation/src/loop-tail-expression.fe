@@ -4,8 +4,6 @@
 #entrypoint main;
 
 #fn main : () {
-    #loop {
-        i32_add 1i32 2i32
-    };
+    #loop { i32_add 1i32 2i32 };
     ()
 }

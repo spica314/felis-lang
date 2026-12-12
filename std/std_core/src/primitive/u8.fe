@@ -27,3 +27,9 @@
 #pub #use u8_from_i32;
 #pub #use u8_from_i64;
 #pub #use u8_from_f32;
+
+#bind_builtin "u8_from_u32" #as u8_from_u32;
+#pub #use u8_from_u32;
+
+#bind_builtin "u8_from_u64" #as u8_from_u64;
+#pub #use u8_from_u64;

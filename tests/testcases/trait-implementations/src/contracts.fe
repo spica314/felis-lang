@@ -1,0 +1,19 @@
+#use std_core::primitive::i32::i32;
+#pub #trait Step : (t : Type[0]) -> Type[0] {
+    step : t -> t,
+}
+#pub #trait Other : (t : Type[0]) -> Type[0] {
+    step : t -> t,
+}
+#pub #trait GpuStep : (t : Type[0]) -> Type[0] {
+    step : t -> t #with PTX,
+}
+#pub #trait Swap : (t : Type[0]) -> Type[0] {
+    swap : (u : Type[0]) -> (x : t) -> (y : u) -> (u, t),
+}
+#pub #trait IdentityIO : (t : Type[0]) -> Type[0] {
+    identity : t -> t #with IO,
+}
+#pub #trait TypeName : (t : Type[0]) -> Type[0] {
+    get : (u : Type[0]) -> Type[0],
+}

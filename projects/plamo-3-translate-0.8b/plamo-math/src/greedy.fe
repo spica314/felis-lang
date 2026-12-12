@@ -1,0 +1,304 @@
+#use std_core::io::IO;
+#use std_core::result::Result;
+#use std_core::primitive::array::array_get;
+#use std_core::primitive::array::array_free;
+#use std_core::primitive::array::arrayvl_new;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_div;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_lt;
+#use std_core::primitive::i32::i32_mul;
+#use std_core::primitive::i32::i32_bits_from_f32;
+#use std_core::primitive::f32::f32_eq;
+#use std_core::primitive::f32::f32_gt;
+#use std_core::primitive::f32::f32_from_bits_i32;
+#use std_core::primitive::bool::bool_not;
+#use std_core::ptx::PTX;
+#use std_core::ptx::DeviceView;
+#use std_core::ptx::SharedView;
+#use std_core::ptx::block_barrier;
+#use std_core::ptx::ctaid_x;
+#use std_core::ptx::device_get;
+#use std_core::ptx::device_set;
+#use std_core::ptx::shared_i32;
+#use std_core::ptx::shared_get;
+#use std_core::ptx::shared_set;
+#use std_core::ptx::shared_end;
+#use std_core::ptx::tid_x;
+#use plamo-math::Buffer;
+#use std_core::primitive::f32::f32_gte;
+
+// -1 is an empty lane, -2 poisons the result when any logit is nonfinite.
+#pub #fn choose : (best : i32) -> (value : f32) -> (candidate : i32) -> (score : f32) -> (i32, f32)
+    #with PTX
+{
+    #if i32_eq best -2i32 { (best, value) } #else #if i32_eq candidate -2i32 { (candidate, score) }
+        #else #if i32_eq candidate -1i32 { (best, value) } #else #if i32_eq best -1i32 {
+        (candidate, score)
+    } #else #if f32_gt score value { (candidate, score) } #else #if f32_eq score value {
+        #if i32_lt candidate best { (candidate, score) } #else { (best, value) }
+    } #else { (best, value) }
+}
+
+#pub #fn finite_candidate : (id : i32) -> (score : f32) -> i32 #with PTX {
+    #if f32_gte score -340282346638528859811704183484516925440.0f32 {
+        #if f32_gte 340282346638528859811704183484516925440.0f32 score { id } #else { -2i32 }
+    } #else { -2i32 }
+}
+#fn reduce_candidates : (scratch : SharedView i32) ->
+    (best : i32) ->
+    (value : f32) ->
+    SharedView i32
+    #with PTX
+{
+    #let lane = tid_x;
+    #let scratch <- shared_set scratch lane best;
+    #let scratch <- shared_set scratch (i32_add lane 128i32) (i32_bits_from_f32 value);
+    #let _ <- block_barrier ();
+    // Each stage writes only the lower half and reads partners in the upper half.
+    #let scratch <- #loop (scratch : SharedView i32 = scratch) (width : i32 = 64i32) {
+        #if i32_lt 0i32 width {
+            #let scratch <- #if i32_lt lane width {
+                #let peer = i32_add lane width;
+                #let (scratch, best) <- shared_get scratch lane;
+                #let (scratch, value) <- shared_get scratch (i32_add lane 128i32);
+                #let (scratch, candidate) <- shared_get scratch peer;
+                #let (scratch, score) <- shared_get scratch (i32_add peer 128i32);
+                #let (best, value) <- choose
+                    best
+                    (f32_from_bits_i32 value)
+                    candidate
+                    (f32_from_bits_i32 score);
+                #let scratch <- shared_set scratch lane best;
+                shared_set scratch (i32_add lane 128i32) (i32_bits_from_f32 value)
+            } #else { scratch };
+            #let _ <- block_barrier ();
+            #continue scratch (i32_div width 2i32);
+        } #else {
+            #break scratch;
+        };
+    };
+    scratch
+}
+
+#fn greedy_tiles : (logits : DeviceView f32) ->
+    (tiles : DeviceView i32) ->
+    (size : i32) ->
+    (DeviceView f32, DeviceView i32)
+    #with PTX
+{
+    #let scratch <- shared_i32 256i32;
+    #let (logits, tiles, scratch) <- greedy_tiles_body logits tiles size scratch;
+    #let _ <- shared_end scratch;
+    (logits, tiles)
+}
+#fn greedy_tiles_body : (logits : DeviceView f32) ->
+    (tiles : DeviceView i32) ->
+    (size : i32) ->
+    (scratch : SharedView i32) ->
+    (DeviceView f32, DeviceView i32, SharedView i32)
+    #with PTX
+{
+    #let lane = tid_x;
+    #let base = i32_mul ctaid_x 1024i32;
+    #let (logits, best, value) <- #loop
+        (logits : DeviceView f32 = logits)
+        (j : i32 = 0i32)
+        (best : i32 = -1i32)
+        (value : f32 = 0.0f32)
+    {
+        #if i32_lt j 1024i32 {
+            #let i = i32_add base (i32_add j lane);
+            #let (logits, best, value) <- #if i32_lt i size {
+                #let (logits, score) <- device_get logits i;
+                #let candidate <- finite_candidate i score;
+                #let (best, value) <- choose best value candidate score;
+                (logits, best, value)
+            } #else { (logits, best, value) };
+            #continue logits (i32_add j 128i32) best value;
+        } #else {
+            #break (logits, best, value);
+        };
+    };
+    #let scratch <- reduce_candidates scratch best value;
+    #let (scratch, tiles) <- #if i32_eq lane 0i32 {
+        #let (scratch, best) <- shared_get scratch 0i32;
+        #let (scratch, value) <- shared_get scratch 128i32;
+        #let tile = i32_mul ctaid_x 2i32;
+        #let tiles <- device_set tiles tile best;
+        #let tiles <- device_set tiles (i32_add tile 1i32) value;
+        (scratch, tiles)
+    } #else { (scratch, tiles) };
+    (logits, tiles, scratch)
+}
+#compile_ptx greedy_tiles #to greedy_tiles_ptx;
+
+#fn greedy_finish : (tiles : DeviceView i32) ->
+    (out : DeviceView i32) ->
+    (count : i32) ->
+    (DeviceView i32, DeviceView i32)
+    #with PTX
+{
+    #let (tiles, best) <- #loop
+        (tiles : DeviceView i32 = tiles)
+        (i : i32 = 0i32)
+        (best : i32 = -1i32)
+        (value : f32 = 0.0f32)
+    {
+        #if i32_lt i count {
+            #let at = i32_mul i 2i32;
+            #let (tiles, candidate) <- device_get tiles at;
+            #let (tiles, score) <- device_get tiles (i32_add at 1i32);
+            #let (best, value) <- choose best value candidate (f32_from_bits_i32 score);
+            #continue tiles (i32_add i 1i32) best value;
+        } #else {
+            #break (tiles, best);
+        };
+    };
+    #let out <- device_set out 0i32 best;
+    (tiles, out)
+}
+#compile_ptx greedy_finish #to greedy_finish_ptx;
+
+#fn check : (status : i32) -> () #with IO {
+    #if bool_not (i32_eq status 0i32) {
+        #let _ <- IO::panic "greedy CUDA status";
+    };
+    ()
+}
+
+#pub #fn select_checked : (logits : Buffer) -> (Buffer, Result i32 ()) #with IO {
+    select_with_entries logits SelectionEntries::per_call
+}
+#pub #type SelectionEntries : Type[0] {
+    #pub per_call : SelectionEntries,
+    #pub resident : i64 -> i64 -> SelectionEntries,
+}
+#pub #fn load_tiles_module : (unit : ()) -> (i32, i64) #with IO {
+    IO::cu_module_load_data greedy_tiles_ptx
+}
+#pub #fn load_finish_module : (unit : ()) -> (i32, i64) #with IO {
+    IO::cu_module_load_data greedy_finish_ptx
+}
+#pub #fn select_with_entries : (logits : Buffer) ->
+    (entries : SelectionEntries) ->
+    (Buffer, Result i32 ())
+    #with IO
+{
+    #match logits {
+        Buffer::buffer n data =>
+            {
+                #if i32_lt n 1i32 { (Buffer::buffer n data, Result::err i32 () ()) } #else #if
+                    i32_lt 107520i32 n { (Buffer::buffer n data, Result::err i32 () ()) } #else {
+                    #let blocks = i32_div (i32_add n 1023i32) 1024i32;
+                    #let (status, tiles) <- IO::arrayvlptx_new i32 (i32_mul blocks 2i32);
+                    #let _ <- check status;
+                    #let ((data, tiles, _), status) <- #match entries {
+                        SelectionEntries::per_call =>
+                            IO::cu_launch_typed
+                                greedy_tiles
+                                (data, tiles, n)
+                                blocks
+                                1i32
+                                1i32
+                                128i32
+                                1i32
+                                1i32,
+                        SelectionEntries::resident entry _ =>
+                            IO::cu_launch_loaded
+                                greedy_tiles
+                                entry
+                                (data, tiles, n)
+                                blocks
+                                1i32
+                                1i32
+                                128i32
+                                1i32
+                                1i32,
+                    };
+                    #let _ <- check status;
+                    #let (status, result) <- IO::arrayvlptx_new i32 1i32;
+                    #let _ <- check status;
+                    #let ((tiles, result, _), status) <- #match entries {
+                        SelectionEntries::per_call =>
+                            IO::cu_launch_typed
+                                greedy_finish
+                                (tiles, result, blocks)
+                                1i32
+                                1i32
+                                1i32
+                                1i32
+                                1i32
+                                1i32,
+                        SelectionEntries::resident _ entry =>
+                            IO::cu_launch_loaded
+                                greedy_finish
+                                entry
+                                (tiles, result, blocks)
+                                1i32
+                                1i32
+                                1i32
+                                1i32
+                                1i32
+                                1i32,
+                    };
+                    #let _ <- check status;
+                    #let _ <- IO::device_free tiles;
+                    #let (result, host, status) <- IO::arrayvl_from_ptx
+                        result
+                        (arrayvl_new i32 1i32)
+                        1i32;
+                    #let _ <- check status;
+                    #let _ <- IO::device_free result;
+                    #let (host, id) = array_get host 0i32;
+                    array_free host;
+                    (
+                        Buffer::buffer n data,
+                        #if i32_lt id 0i32 { Result::err i32 () () } #else { Result::ok i32 () id }
+                    )
+                }
+            },
+    }
+}
+
+#pub #fn select_finish : (x : DeviceView f32) ->
+    (head : DeviceView u32) ->
+    (tiles : DeviceView i32) ->
+    (result : DeviceView i32) ->
+    (DeviceView f32, DeviceView u32, DeviceView i32, DeviceView i32)
+    #with PTX
+{
+    #let scratch <- shared_i32 256i32;
+    #let (tiles, best, value) <- #loop
+        (tiles : DeviceView i32 = tiles)
+        (j : i32 = 0i32)
+        (best : i32 = -1i32)
+        (value : f32 = 0.0f32)
+    {
+        #if i32_lt j 3360i32 {
+            #let i = i32_add j tid_x;
+            #let (tiles, best, value) <- #if i32_lt i 3360i32 {
+                #let at = i32_mul i 2i32;
+                #let (tiles, candidate) <- device_get tiles at;
+                #let (tiles, score) <- device_get tiles (i32_add at 1i32);
+                #let (best, value) <- choose best value candidate (f32_from_bits_i32 score);
+                (tiles, best, value)
+            } #else { (tiles, best, value) };
+            #continue tiles (i32_add j 128i32) best value;
+        } #else {
+            #break (tiles, best, value);
+        };
+    };
+    #let scratch <- reduce_candidates scratch best value;
+    #let (scratch, result) <- #if i32_eq tid_x 0i32 {
+        #let (scratch, id) <- shared_get scratch 0i32;
+        #let result <- device_set result 0i32 id;
+        (scratch, result)
+    } #else { (scratch, result) };
+    #let _ <- shared_end scratch;
+    (x, head, tiles, result)
+}
+#compile_ptx select_finish #to select_finish_ptx;
+#pub #fn load_select_finish_module : (unit : ()) -> (i32, i64) #with IO {
+    IO::cu_module_load_data select_finish_ptx
+}

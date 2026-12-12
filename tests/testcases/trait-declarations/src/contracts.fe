@@ -1,0 +1,14 @@
+#use std_core::primitive::i32::i32;
+#use std_core::primitive::rc::Rc;
+#use std_core::primitive::array::Array;
+#pub #struct Box : (t : Type[0]) -> Type[0] {
+    value : t,
+}
+#pub #trait Duplicate : (t : Type[0]) -> Type[0] {
+    duplicate : t -> (t, t),
+}
+#pub #trait Inspect : (t : Type[0]) -> Type[0] {
+    duplicate : (x : Box t) -> i32,
+    inspect : Rc t -> Array t 2i32,
+}
+#trait Private : (t : Type[0]) -> Type[0] {}

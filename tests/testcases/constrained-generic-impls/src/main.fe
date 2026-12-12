@@ -1,0 +1,115 @@
+#use std_core::primitive::u32::u32;
+#use std_core::primitive::bool::bool;
+#use std_core::primitive::array::ArrayVL;
+#use std_core::string::string_from_static;
+#use std_core::primitive::i32::i32;
+#use std_core::Finish;
+#use std_core::owned_vec::OwnedVec;
+#use std_core::owned_vec::owned_vec_new;
+#use std_core::owned_vec::owned_vec_push;
+#use std_core::owned_vec::owned_vec_finish;
+#use std_core::string::string_new;
+#use std_core::string::String;
+#use std_core::io::IO;
+#use std_core::primitive::i32::i32_add;
+#trait Step : (v : Type[0]) -> Type[0] {
+    step : v -> v,
+}
+#type Box : (t : Type[0]) -> Type[0] {
+    box : (t : Type[0]) -> t -> Box t,
+}
+#impl Step bool {
+    #fn step : (x : bool) -> bool { #if x { false } #else { true } }
+}
+#impl Step i32 {
+    #fn step : (x : i32) -> i32 { i32_add x 1i32 }
+}
+#impl (t : Type[0]) : Step (Box t) #requires Step t {
+    #fn step : (x : Box t) -> Box t {
+        #match x {
+            Box::box _ value => Box::box t (Step::step t value),
+        }
+    }
+}
+#fn generic : (t : Type[0]) -> (x : Box t) -> Box t #requires Step t { Step::step (Box t) x }
+#trait Swap : (v : Type[0]) -> Type[0] {
+    swap : (u : Type[0]) -> v -> u -> (u, v),
+}
+#impl (u : Type[0]) : Swap (Box u) {
+    #fn swap : (w : Type[0]) -> (x : Box u) -> (y : w) -> (w, Box u) { (y, x) }
+}
+#type Pair : (a : Type[0]) -> (b : Type[0]) -> Type[0] {
+    pair : (a : Type[0]) -> (b : Type[0]) -> a -> b -> Pair a b,
+}
+#impl (a : Type[0]) (b : Type[0]) : Step (Pair a b) #requires Step a #requires Step b {
+    #fn step : (x : Pair a b) -> Pair a b {
+        #match x {
+            Pair::pair _ _ left right => Pair::pair a b (Step::step a left) (Step::step b right),
+        }
+    }
+}
+#trait IdentityIO : (v : Type[0]) -> Type[0] {
+    identity : i32 -> i32 #with IO,
+}
+#impl (t : Type[0]) : IdentityIO (Box t) {
+    #fn identity : (x : i32) -> i32 #with IO { x }
+}
+#trait TypeName : (v : Type[0]) -> Type[0] {
+    get : (u : Type[0]) -> Type[0],
+}
+#impl (t : Type[0]) : TypeName (Box t) {
+    #fn get : (u : Type[0]) -> Type[0] { u }
+}
+#impl (t : Type[0]) : TypeName (ArrayVL t) {
+    #fn get : (u : Type[0]) -> Type[0] { u }
+}
+#entrypoint main;
+#fn main : () #with IO {
+    #let v = owned_vec_push String (owned_vec_new String 0i32) (string_from_static "inner");
+    #let outer = owned_vec_push (OwnedVec String) (owned_vec_new (OwnedVec String) 0i32) v;
+    Finish::finish (OwnedVec (OwnedVec String)) outer;
+    owned_vec_finish String (owned_vec_new String 0i32);
+    #let chosen = TypeName::get (Box u32) i32;
+    #let result = generic (Box i32) (Box::box (Box i32) (Box::box chosen 36i32));
+    #let answer = #match result {
+        Box::box _ inner =>
+            #match inner {
+                Box::box _ answer => answer,
+            },
+    };
+    #let pair = Step::step (Pair i32 bool) (Pair::pair i32 bool 1i32 false);
+    #let total = #match pair {
+        Pair::pair _ _ left right => #if right { i32_add left 3i32 } #else { 99i32 },
+    };
+    #let chosen_array = TypeName::get (ArrayVL u32) bool;
+    #let (y, x) = Swap::swap (Box i32) chosen_array (Box::box i32 6i32) true;
+    #let swapped = #match x {
+        Box::box _ value => #if y { i32_add value 7i32 } #else { 98i32 },
+    };
+    #let status = #if std_core::primitive::i32::i32_eq total 5i32 {
+        #if std_core::primitive::i32::i32_eq swapped 13i32 { answer } #else { 98i32 }
+    } #else { 99i32 };
+    #let status <- IdentityIO::identity (Box i32) status;
+    #let _ <- IO::sys_exit status;
+    ()
+}
+
+#use std_core::ptx::DeviceView;
+#use std_core::ptx::device_get;
+#use std_core::ptx::device_set;
+#trait GpuStep : (v : Type[0]) -> Type[0] {
+    step : i32 -> i32 #with PTX,
+}
+#impl GpuStep i32 {
+    #fn step : (x : i32) -> i32 #with PTX { i32_add x 1i32 }
+}
+#impl (t : Type[0]) : GpuStep (Box t) #requires GpuStep t {
+    #fn step : (x : i32) -> i32 #with PTX { GpuStep::step t x }
+}
+#fn generic_kernel : (view : DeviceView i32) -> DeviceView i32 #with PTX {
+    #let (view, source) <- device_get view 0i32;
+    #let value = GpuStep::step (Box (Box i32)) source;
+    #let view <- device_set view 0i32 value;
+    view
+}
+#compile_ptx generic_kernel #to generic_kernel_ptx;

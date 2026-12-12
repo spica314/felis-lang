@@ -1,0 +1,92 @@
+// Reused from the GPT-2 tokenizer: model-independent byte/UTF-8 helper.
+#use std_core::io::IO;
+#use std_core::io::FileDescriptor;
+#use std_core::result::Result;
+#use std_core::primitive::array::ArrayVL;
+#use std_core::primitive::array::arrayvl_new;
+#use std_core::primitive::array::array_len;
+#use std_core::primitive::array::array_get;
+#use std_core::primitive::array::array_set;
+#use std_core::primitive::array::array_free;
+#use std_core::primitive::i32::i32;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_sub;
+#use std_core::primitive::i32::i32_mul;
+#use std_core::primitive::i32::i32_div;
+#use std_core::primitive::i32::i32_mod;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_lt;
+#use std_core::primitive::i32::i32_lte;
+#use std_core::primitive::i32::i32_gt;
+#use std_core::primitive::i32::i32_gte;
+#use std_core::primitive::i32::i32_from_u8;
+#use std_core::primitive::u8::u8;
+#use std_core::primitive::u8::u8_from_i32;
+#use std_core::primitive::bool::bool_not;
+#use std_core::primitive::bool::bool_and;
+#use std_core::primitive::bool::bool_or;
+#use std_core::string::String;
+#use std_core::string::string_len;
+#use std_core::string::string_get_u8;
+#use std_core::string::string_free;
+#use std_core::string::string_from_static;
+#use std_core::path::pathbuf_new;
+#use std_core::path::pathbuf_push;
+#use std_core::path::pathbuf_free;
+// Bounded reader: accepts short reads, rejects extra bytes and read errors.
+#pub #fn read_bytes : (path : String) -> (limit : i32) -> (ArrayVL u8, i32) #with IO {
+    #let p = pathbuf_new 4096i32;
+    #let (p, path) = pathbuf_push p path;
+    string_free path;
+    #let (p, opened) <- IO::sys_open p 0i32 0i32;
+    pathbuf_free p;
+    #let fd <- #match opened {
+        Result::ok _ _ fd => fd,
+        Result::err _ _ code =>
+            {
+                #let _ <- IO::panic "cannot open input/tokenizer data\n";
+            },
+    };
+    #let (fd, out, n) <- #loop
+        (fd : FileDescriptor = fd)
+        (out : ArrayVL u8 = arrayvl_new u8 limit)
+        (chunk : ArrayVL u8 = arrayvl_new u8 4096i32)
+        (n : i32 = 0i32)
+    {
+        #let (fd, chunk, k) <- IO::sys_read fd chunk 4096i32;
+        #if i32_lt k 0i32 {
+            #let _ <- IO::panic "input/tokenizer read failed\n";
+        };
+        #if i32_eq k 0i32 {
+            array_free chunk;
+            #break (fd, out, n);
+        };
+        #if i32_gt k (i32_sub limit n) {
+            #let _ <- IO::panic "input/tokenizer size limit exceeded\n";
+        };
+        #let (out, chunk) = #loop
+            (out : ArrayVL u8 = out)
+            (chunk : ArrayVL u8 = chunk)
+            (i : i32 = 0i32)
+        {
+            #if i32_lt i k {
+                #let (chunk, b) = array_get chunk i;
+                #continue (array_set out (i32_add n i) b) chunk (i32_add i 1i32);
+            } #else {
+                #break (out, chunk);
+            };
+        };
+        #continue fd out chunk (i32_add n k);
+    };
+    #let _ <- IO::sys_close fd;
+    (out, n)
+}
+#pub #fn write_bytes : (bytes : ArrayVL u8) -> (n : i32) -> () #with IO {
+    #let stdout <- IO::stdout;
+    #let (bytes, written) <- IO::sys_write stdout bytes n;
+    array_free bytes;
+    #if bool_not (i32_eq n written) {
+        #let _ <- IO::panic "short text output\n";
+    };
+    ()
+}

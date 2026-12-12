@@ -1,0 +1,68 @@
+#use std_core::primitive::array::Array;
+#use std_core::primitive::array::ArrayVL;
+#use std_core::primitive::array::array_new;
+#use std_core::primitive::array::arrayvl_new;
+#use std_core::primitive::array::arrayvl_resize;
+#use std_core::primitive::array::array_set;
+#use std_core::primitive::array::array_len;
+#use std_core::primitive::array::array_free;
+#use std_core::primitive::array::array_share_get;
+#use std_core::primitive::array::array_share_clone;
+#use std_core::primitive::rc::Rc;
+#use std_core::primitive::rc::rc_new;
+#use std_core::primitive::rc::rc_share;
+#use std_core::primitive::rc::rc_read;
+#use std_core::primitive::rc::rc_release;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_gte;
+#use std_core::primitive::vec::Vec;
+#use std_core::primitive::vec::vec_new;
+#use std_core::primitive::vec::vec_push;
+#use std_core::primitive::vec::vec_set;
+#use std_core::primitive::vec::vec_len;
+#use std_core::primitive::vec::vec_capacity;
+#use std_core::primitive::vec::vec_arrayvl;
+#use std_core::primitive::vec::vec_free;
+#use std_core::primitive::vec::vec_share_get;
+#use std_core::primitive::vec::vec_share_copy_into;
+#use rc-array-owner-graph-metadata::seed;
+#fn seed : Rc i32 { rc_new i32 37i32 }
+#fn meta : (T : Type[0]) -> Type[0] { T }
+#struct Info : Type[0] {
+    kind : Type[0],
+    child : Rc i32,
+}
+#entrypoint main;
+#fn main : () #with IO {
+    // The Type field is frontend evidence, never an element's runtime descriptor.
+    #let p = rc_new
+        Info
+        (
+            Info {
+                kind = meta i32,
+                child = seed
+            }
+        );
+    #let q = rc_new
+        Info
+        (
+            Info {
+                kind = meta f32,
+                child = rc_new i32 9i32
+            }
+        );
+    #let a = arrayvl_new (Rc Info) 3i32;
+    #let a = array_set a 0i32 p;
+    #let a = array_set a 2i32 q;
+    #let (a, p) = array_share_get a 0i32;
+    #let (a, b) = array_share_clone a;
+    array_free a;
+    rc_release Info p;
+    array_free b;
+    // Releasing these parents did not consume the aliased process owner.
+    #let (s, n) = rc_read i32 seed;
+    rc_release i32 s;
+    #let _ : () <- IO::sys_exit (i32_add n -37i32);
+    ()
+}

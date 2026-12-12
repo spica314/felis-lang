@@ -1,0 +1,6 @@
+{
+    "name": "rc-arrays",
+    "felis-bin-entrypoints": [
+        "src/rc-arrays.fe"
+    ]
+}

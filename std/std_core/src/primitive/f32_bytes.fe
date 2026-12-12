@@ -1,0 +1,44 @@
+#use std_core::primitive::array::ArrayVL;
+#use std_core::primitive::array::array_len;
+#use std_core::primitive::array::array_get;
+#use std_core::primitive::i32::i32;
+#use std_core::primitive::i32::i32_from_u8;
+#use std_core::primitive::i32::i32_gte;
+#use std_core::primitive::i32::i32_lt;
+#use std_core::primitive::i32::i32_sub;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_shl;
+#use std_core::primitive::i32::i32_xor;
+#use std_core::primitive::f32::f32;
+#use std_core::primitive::f32::f32_from_bits_i32;
+#use std_core::result::Result;
+
+#type F32DecodeError : Type[0] {
+    #pub invalid_offset : F32DecodeError,
+}
+
+// The returned owner is valid on both paths. Bounds are checked before any read.
+#fn f32_from_le_bytes : (bytes : ArrayVL u8) ->
+    (offset : i32) ->
+    (ArrayVL u8, Result f32 F32DecodeError) {
+    #let (bytes, len) = array_len bytes;
+    #if i32_lt offset 0i32 {
+        (bytes, Result::err f32 F32DecodeError F32DecodeError::invalid_offset)
+    } #else {
+        #if i32_gte len offset {
+            #if i32_gte (i32_sub len offset) 4i32 {
+                #let (bytes, b0) = array_get bytes (i32_add offset 0i32);
+                #let (bytes, b1) = array_get bytes (i32_add offset 1i32);
+                #let (bytes, b2) = array_get bytes (i32_add offset 2i32);
+                #let (bytes, b3) = array_get bytes (i32_add offset 3i32);
+                #let bits = i32_xor
+                    (i32_xor (i32_from_u8 b0) (i32_shl (i32_from_u8 b1) 8i32))
+                    (i32_xor (i32_shl (i32_from_u8 b2) 16i32) (i32_shl (i32_from_u8 b3) 24i32));
+                (bytes, Result::ok f32 F32DecodeError (f32_from_bits_i32 bits))
+            } #else { (bytes, Result::err f32 F32DecodeError F32DecodeError::invalid_offset) }
+        } #else { (bytes, Result::err f32 F32DecodeError F32DecodeError::invalid_offset) }
+    }
+}
+
+#pub #use F32DecodeError;
+#pub #use f32_from_le_bytes;

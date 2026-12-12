@@ -1,0 +1,7 @@
+// Explicit immutable allocation retained until process exit.
+#bind_builtin "LeakBox" #as LeakBox;
+#bind_builtin "leak_box_new" #as leak_box_new;
+#bind_builtin "leak_box_read" #as leak_box_read;
+#pub #use LeakBox;
+#pub #use leak_box_new;
+#pub #use leak_box_read;

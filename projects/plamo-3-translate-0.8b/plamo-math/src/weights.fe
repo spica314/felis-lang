@@ -1,0 +1,484 @@
+#use std_core::io::IO;
+#use std_core::result::Result;
+#use std_core::path::PathBuf;
+#use std_core::path::pathbuf_free;
+#use std_core::primitive::i32::i32_lt;
+#use std_core::primitive::i32::i32_gt;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::array::ArrayVL;
+#use plamo-math::block::Block;
+#use plamo-math::block::Weights;
+#use plamo-math::block::block_new_checked;
+#use plamo-math::block::weights_free;
+#use plamo-math::upload;
+#use plamo-weights::loader::PlamoHostWeights;
+#use plamo-weights::loader::PlamoLoadError;
+#use plamo-weights::loader::plamo_load_weights;
+#use plamo-weights::loader::plamo_host_weight_take;
+#use plamo-weights::loader::plamo_host_weights_free;
+// Connect the strict fixed-schema BF16->F32 host loader to a resident F32 block.
+// Loader errors return before any device allocation. CUDA failures are fatal.
+#pub #fn take : (w : PlamoHostWeights) -> (id : i32) -> (PlamoHostWeights, ArrayVL f32) #with IO {
+    #let (w, r) = plamo_host_weight_take w id;
+    #match r {
+        Result::ok _ _ a => (w, a),
+        Result::err _ _ _ =>
+            {
+                plamo_host_weights_free w;
+                #let _ <- IO::panic "fixed weight schema invariant";
+            },
+    }
+}
+#pub #fn weight_id : (layer : i32) -> (kind : i32) -> i32 {
+    #if i32_eq layer 0i32 {
+        #if i32_eq kind 0i32 { 10i32 } #else #if i32_eq kind 1i32 { 5i32 } #else #if i32_eq
+            kind
+            2i32 { 4i32 } #else #if i32_eq kind 3i32 { 2i32 } #else #if i32_eq kind 4i32 { 3i32 }
+            #else #if i32_eq kind 5i32 { 8i32 } #else #if i32_eq kind 6i32 { 11i32 } #else #if
+            i32_eq kind 7i32 { 7i32 } #else #if i32_eq kind 8i32 { 6i32 } #else #if i32_eq kind 9i32 {
+            9i32
+        } #else { -1i32 }
+    } #else #if i32_eq layer 1i32 {
+        #if i32_eq kind 0i32 { 20i32 } #else #if i32_eq kind 1i32 { 15i32 } #else #if i32_eq
+            kind
+            2i32 { 14i32 } #else #if i32_eq kind 3i32 { 12i32 } #else #if i32_eq kind 4i32 { 13i32 }
+            #else #if i32_eq kind 5i32 { 18i32 } #else #if i32_eq kind 6i32 { 21i32 } #else #if
+            i32_eq kind 7i32 { 17i32 } #else #if i32_eq kind 8i32 { 16i32 } #else #if i32_eq
+                kind
+                9i32 { 19i32 } #else { -1i32 }
+    } #else #if i32_eq layer 2i32 {
+        #if i32_eq kind 0i32 { 90i32 } #else #if i32_eq kind 1i32 { 85i32 } #else #if i32_eq
+            kind
+            2i32 { 84i32 } #else #if i32_eq kind 3i32 { 82i32 } #else #if i32_eq kind 4i32 { 83i32 }
+            #else #if i32_eq kind 5i32 { 88i32 } #else #if i32_eq kind 6i32 { 91i32 } #else #if
+            i32_eq kind 7i32 { 87i32 } #else #if i32_eq kind 8i32 { 86i32 } #else #if i32_eq
+                kind
+                9i32 { 89i32 } #else { -1i32 }
+    } #else #if i32_eq layer 3i32 {
+        #if i32_eq kind 0i32 { 100i32 } #else #if i32_eq kind 1i32 { 95i32 } #else #if i32_eq
+            kind
+            2i32 { 94i32 } #else #if i32_eq kind 3i32 { 92i32 } #else #if i32_eq kind 4i32 { 93i32 }
+            #else #if i32_eq kind 5i32 { 98i32 } #else #if i32_eq kind 6i32 { 101i32 } #else #if
+            i32_eq kind 7i32 { 97i32 } #else #if i32_eq kind 8i32 { 96i32 } #else #if i32_eq
+                kind
+                9i32 { 99i32 } #else { -1i32 }
+    } #else #if i32_eq layer 4i32 {
+        #if i32_eq kind 0i32 { 110i32 } #else #if i32_eq kind 1i32 { 105i32 } #else #if i32_eq
+            kind
+            2i32 { 104i32 } #else #if i32_eq kind 3i32 { 102i32 } #else #if i32_eq kind 4i32 {
+            103i32
+        } #else #if i32_eq kind 5i32 { 108i32 } #else #if i32_eq kind 6i32 { 111i32 } #else #if
+            i32_eq kind 7i32 { 107i32 } #else #if i32_eq kind 8i32 { 106i32 } #else #if i32_eq
+                kind
+                9i32 { 109i32 } #else { -1i32 }
+    } #else #if i32_eq layer 5i32 {
+        #if i32_eq kind 0i32 { 120i32 } #else #if i32_eq kind 1i32 { 115i32 } #else #if i32_eq
+            kind
+            2i32 { 114i32 } #else #if i32_eq kind 3i32 { 112i32 } #else #if i32_eq kind 4i32 {
+            113i32
+        } #else #if i32_eq kind 5i32 { 118i32 } #else #if i32_eq kind 6i32 { 121i32 } #else #if
+            i32_eq kind 7i32 { 117i32 } #else #if i32_eq kind 8i32 { 116i32 } #else #if i32_eq
+                kind
+                9i32 { 119i32 } #else { -1i32 }
+    } #else #if i32_eq layer 6i32 {
+        #if i32_eq kind 0i32 { 130i32 } #else #if i32_eq kind 1i32 { 125i32 } #else #if i32_eq
+            kind
+            2i32 { 124i32 } #else #if i32_eq kind 3i32 { 122i32 } #else #if i32_eq kind 4i32 {
+            123i32
+        } #else #if i32_eq kind 5i32 { 128i32 } #else #if i32_eq kind 6i32 { 131i32 } #else #if
+            i32_eq kind 7i32 { 127i32 } #else #if i32_eq kind 8i32 { 126i32 } #else #if i32_eq
+                kind
+                9i32 { 129i32 } #else { -1i32 }
+    } #else #if i32_eq layer 7i32 {
+        #if i32_eq kind 0i32 { 140i32 } #else #if i32_eq kind 1i32 { 135i32 } #else #if i32_eq
+            kind
+            2i32 { 134i32 } #else #if i32_eq kind 3i32 { 132i32 } #else #if i32_eq kind 4i32 {
+            133i32
+        } #else #if i32_eq kind 5i32 { 138i32 } #else #if i32_eq kind 6i32 { 141i32 } #else #if
+            i32_eq kind 7i32 { 137i32 } #else #if i32_eq kind 8i32 { 136i32 } #else #if i32_eq
+                kind
+                9i32 { 139i32 } #else { -1i32 }
+    } #else #if i32_eq layer 8i32 {
+        #if i32_eq kind 0i32 { 150i32 } #else #if i32_eq kind 1i32 { 145i32 } #else #if i32_eq
+            kind
+            2i32 { 144i32 } #else #if i32_eq kind 3i32 { 142i32 } #else #if i32_eq kind 4i32 {
+            143i32
+        } #else #if i32_eq kind 5i32 { 148i32 } #else #if i32_eq kind 6i32 { 151i32 } #else #if
+            i32_eq kind 7i32 { 147i32 } #else #if i32_eq kind 8i32 { 146i32 } #else #if i32_eq
+                kind
+                9i32 { 149i32 } #else { -1i32 }
+    } #else #if i32_eq layer 9i32 {
+        #if i32_eq kind 0i32 { 160i32 } #else #if i32_eq kind 1i32 { 155i32 } #else #if i32_eq
+            kind
+            2i32 { 154i32 } #else #if i32_eq kind 3i32 { 152i32 } #else #if i32_eq kind 4i32 {
+            153i32
+        } #else #if i32_eq kind 5i32 { 158i32 } #else #if i32_eq kind 6i32 { 161i32 } #else #if
+            i32_eq kind 7i32 { 157i32 } #else #if i32_eq kind 8i32 { 156i32 } #else #if i32_eq
+                kind
+                9i32 { 159i32 } #else { -1i32 }
+    } #else #if i32_eq layer 10i32 {
+        #if i32_eq kind 0i32 { 30i32 } #else #if i32_eq kind 1i32 { 25i32 } #else #if i32_eq
+            kind
+            2i32 { 24i32 } #else #if i32_eq kind 3i32 { 22i32 } #else #if i32_eq kind 4i32 { 23i32 }
+            #else #if i32_eq kind 5i32 { 28i32 } #else #if i32_eq kind 6i32 { 31i32 } #else #if
+            i32_eq kind 7i32 { 27i32 } #else #if i32_eq kind 8i32 { 26i32 } #else #if i32_eq
+                kind
+                9i32 { 29i32 } #else { -1i32 }
+    } #else #if i32_eq layer 11i32 {
+        #if i32_eq kind 0i32 { 40i32 } #else #if i32_eq kind 1i32 { 35i32 } #else #if i32_eq
+            kind
+            2i32 { 34i32 } #else #if i32_eq kind 3i32 { 32i32 } #else #if i32_eq kind 4i32 { 33i32 }
+            #else #if i32_eq kind 5i32 { 38i32 } #else #if i32_eq kind 6i32 { 41i32 } #else #if
+            i32_eq kind 7i32 { 37i32 } #else #if i32_eq kind 8i32 { 36i32 } #else #if i32_eq
+                kind
+                9i32 { 39i32 } #else { -1i32 }
+    } #else #if i32_eq layer 12i32 {
+        #if i32_eq kind 0i32 { 50i32 } #else #if i32_eq kind 1i32 { 45i32 } #else #if i32_eq
+            kind
+            2i32 { 44i32 } #else #if i32_eq kind 3i32 { 42i32 } #else #if i32_eq kind 4i32 { 43i32 }
+            #else #if i32_eq kind 5i32 { 48i32 } #else #if i32_eq kind 6i32 { 51i32 } #else #if
+            i32_eq kind 7i32 { 47i32 } #else #if i32_eq kind 8i32 { 46i32 } #else #if i32_eq
+                kind
+                9i32 { 49i32 } #else { -1i32 }
+    } #else #if i32_eq layer 13i32 {
+        #if i32_eq kind 0i32 { 60i32 } #else #if i32_eq kind 1i32 { 55i32 } #else #if i32_eq
+            kind
+            2i32 { 54i32 } #else #if i32_eq kind 3i32 { 52i32 } #else #if i32_eq kind 4i32 { 53i32 }
+            #else #if i32_eq kind 5i32 { 58i32 } #else #if i32_eq kind 6i32 { 61i32 } #else #if
+            i32_eq kind 7i32 { 57i32 } #else #if i32_eq kind 8i32 { 56i32 } #else #if i32_eq
+                kind
+                9i32 { 59i32 } #else { -1i32 }
+    } #else #if i32_eq layer 14i32 {
+        #if i32_eq kind 0i32 { 70i32 } #else #if i32_eq kind 1i32 { 65i32 } #else #if i32_eq
+            kind
+            2i32 { 64i32 } #else #if i32_eq kind 3i32 { 62i32 } #else #if i32_eq kind 4i32 { 63i32 }
+            #else #if i32_eq kind 5i32 { 68i32 } #else #if i32_eq kind 6i32 { 71i32 } #else #if
+            i32_eq kind 7i32 { 67i32 } #else #if i32_eq kind 8i32 { 66i32 } #else #if i32_eq
+                kind
+                9i32 { 69i32 } #else { -1i32 }
+    } #else #if i32_eq layer 15i32 {
+        #if i32_eq kind 0i32 { 80i32 } #else #if i32_eq kind 1i32 { 75i32 } #else #if i32_eq
+            kind
+            2i32 { 74i32 } #else #if i32_eq kind 3i32 { 72i32 } #else #if i32_eq kind 4i32 { 73i32 }
+            #else #if i32_eq kind 5i32 { 78i32 } #else #if i32_eq kind 6i32 { 81i32 } #else #if
+            i32_eq kind 7i32 { 77i32 } #else #if i32_eq kind 8i32 { 76i32 } #else #if i32_eq
+                kind
+                9i32 { 79i32 } #else { -1i32 }
+    } #else { -1i32 }
+}
+#pub #fn load_block_checked : (path : PathBuf) -> (layer : i32) -> Result Block PlamoLoadError
+    #with IO
+{
+    #if i32_lt layer 0i32 {
+        pathbuf_free path;
+        Result::err Block PlamoLoadError PlamoLoadError::schema
+    } #else #if i32_gt layer 15i32 {
+        pathbuf_free path;
+        Result::err Block PlamoLoadError PlamoLoadError::schema
+    } #else {
+        #let loaded <- plamo_load_weights path;
+        #match loaded {
+            Result::err _ _ e => Result::err Block PlamoLoadError e,
+            Result::ok _ _ w =>
+                {
+                    #let (w, a) <- take w (weight_id layer 0i32);
+                    #let (w, b) <- take w (weight_id layer 1i32);
+                    #let (w, c) <- take w (weight_id layer 2i32);
+                    #let (w, d) <- take w (weight_id layer 3i32);
+                    #let (w, e) <- take w (weight_id layer 4i32);
+                    #let (w, f) <- take w (weight_id layer 5i32);
+                    #let (w, g) <- take w (weight_id layer 6i32);
+                    #let (w, h) <- take w (weight_id layer 7i32);
+                    #let (w, i) <- take w (weight_id layer 8i32);
+                    #let (w, j) <- take w (weight_id layer 9i32);
+                    plamo_host_weights_free w;
+                    #let a <- upload a;
+                    #let b <- upload b;
+                    #let c <- upload c;
+                    #let d <- upload d;
+                    #let e <- upload e;
+                    #let f <- upload f;
+                    #let g <- upload g;
+                    #let h <- upload h;
+                    #let i <- upload i;
+                    #let j <- upload j;
+                    #match block_new_checked
+                        (Weights::weights a b c d e f g h i j)
+                        1536i32
+                        16i32
+                        6144i32
+                        layer {
+                        Result::ok _ _ block => Result::ok Block PlamoLoadError block,
+                        Result::err _ _ w =>
+                            {
+                                #let _ <- weights_free w;
+                                Result::err Block PlamoLoadError PlamoLoadError::schema
+                            },
+                    }
+                },
+        }
+    }
+}
+
+// Both F32 loaders use the same block and session construction.
+#use std_core::option::Option;
+#use plamo-math::Buffer;
+#use plamo-math::bf16_load::DeviceWeights;
+
+#pub #type F32Weights : Type[0] {
+    #pub host : PlamoHostWeights -> F32Weights,
+    #pub device : DeviceWeights -> F32Weights,
+}
+#pub #fn free_f32 : (weights : F32Weights) -> () #with IO {
+    #match weights {
+        F32Weights::host weights => plamo_host_weights_free weights,
+        F32Weights::device weights => plamo-math::bf16_load::free_weights weights,
+    }
+}
+#pub #fn take_f32 : (weights : F32Weights) -> (id : i32) -> (F32Weights, Buffer) #with IO {
+    #match weights {
+        F32Weights::host weights =>
+            {
+                #let (weights, host) <- take weights id;
+                #let gpu <- upload host;
+                (F32Weights::host weights, gpu)
+            },
+        F32Weights::device weights =>
+            {
+                #let (weights, value) = plamo-math::bf16_load::take weights id;
+                #match value {
+                    Option::some _ gpu => (F32Weights::device weights, gpu),
+                    Option::none _ =>
+                        {
+                            #let _ <- plamo-math::bf16_load::free_weights weights;
+                            #let _ <- IO::panic "fixed device weight invariant";
+                        },
+                }
+            },
+    }
+}
+#pub #fn take_f32_block : (w : F32Weights) -> (layer : i32) -> (F32Weights, Block) #with IO {
+    take_f32_block_mode w layer false false
+}
+#pub #fn take_gpu_tensor_block : (w : F32Weights) -> (layer : i32) -> (F32Weights, Block) #with IO {
+    #match w {
+        F32Weights::device weights =>
+            take_f32_block_mode (F32Weights::device weights) layer true false,
+        F32Weights::host weights =>
+            {
+                plamo_host_weights_free weights;
+                #let _ <- IO::panic "GPU Tensor Core requires expanded checkpoint weights";
+            },
+    }
+}
+#pub #fn take_gpu_pair_block : (w : F32Weights) -> (layer : i32) -> (F32Weights, Block) #with IO {
+    #match w {
+        F32Weights::device weights =>
+            take_f32_block_mode (F32Weights::device weights) layer false true,
+        F32Weights::host weights =>
+            {
+                plamo_host_weights_free weights;
+                #let _ <- IO::panic "GPU pair projection requires expanded checkpoint weights";
+            },
+    }
+}
+#fn take_f32_block_mode : (w : F32Weights) ->
+    (layer : i32) ->
+    (tensor : bool) ->
+    (paired : bool) ->
+    (F32Weights, Block)
+    #with IO
+{
+    #let (w, a) <- take_f32 w (weight_id layer 0i32);
+    #let (w, b) <- take_f32 w (weight_id layer 1i32);
+    #let (w, c) <- take_f32 w (weight_id layer 2i32);
+    #let (w, d) <- take_f32 w (weight_id layer 3i32);
+    #let (w, e) <- take_f32 w (weight_id layer 4i32);
+    #let (w, f) <- take_f32 w (weight_id layer 5i32);
+    #let (w, g) <- take_f32 w (weight_id layer 6i32);
+    #let (w, h) <- take_f32 w (weight_id layer 7i32);
+    #let (w, i) <- take_f32 w (weight_id layer 8i32);
+    #let (w, j) <- take_f32 w (weight_id layer 9i32);
+    #let (h, gate) <- #if tensor {
+        #let (h, result) <- plamo-math::packed::pack_expanded_bf16 h 1536i32 12288i32;
+        #match result {
+            Result::ok _ _ gate => (h, Option::some plamo-math::packed::Weight gate),
+            Result::err _ _ _ =>
+                {
+                    #let _ <- IO::panic "fixed gate geometry invariant";
+                },
+        }
+    } #else #if paired {
+        #let (h, gate) <- plamo-math::packed::pack_expanded_gate_pairs h;
+        (h, Option::some plamo-math::packed::Weight gate)
+    } #else { (h, Option::none plamo-math::packed::Weight) };
+    #let b <- #match block_new_checked
+        (Weights::weights a b c d e f g h i j)
+        1536i32
+        16i32
+        6144i32
+        layer {
+        Result::ok _ _ b => b,
+        Result::err _ _ ws =>
+            {
+                #let _ <- weights_free ws;
+                #let _ <- free_f32 w;
+                #let _ <- free_packed_gate gate;
+                #let _ <- IO::panic "fixed block invariant";
+            },
+    };
+    #match gate {
+        Option::none _ => (w, b),
+        Option::some _ gate =>
+            {
+                #let result <- #if paired { plamo-math::block::with_pair_gate_checked b gate } #else {
+                    (plamo-math::block::with_tensor_gate_checked b gate)
+                };
+                #match result {
+                    Result::ok _ _ b => (w, b),
+                    Result::err _ _ (b, gate) =>
+                        {
+                            #let _ <- plamo-math::block::block_free b;
+                            #let _ <- plamo-math::packed::free gate;
+                            #let _ <- free_f32 w;
+                            #let _ <- IO::panic "fixed Tensor Core gate invariant";
+                        },
+                }
+            },
+    }
+}
+#fn free_packed_gate : (gate : Option plamo-math::packed::Weight) -> () #with IO {
+    #match gate {
+        Option::none _ => (),
+        Option::some _ gate => plamo-math::packed::free gate,
+    }
+}
+
+#pub #fn take_block : (weights : PlamoHostWeights) -> (layer : i32) -> (PlamoHostWeights, Block)
+    #with IO
+{
+    #let (weights, block) <- take_f32_block (F32Weights::host weights) layer;
+    #match weights {
+        F32Weights::host weights => (weights, block),
+        F32Weights::device weights =>
+            {
+                #let _ <- plamo-math::bf16_load::free_weights weights;
+                #let _ <- plamo-math::block::block_free block;
+                #let _ <- IO::panic "host weight source invariant";
+            },
+    }
+}
+
+#type TensorDown : Type[0] {
+    disabled : TensorDown,
+    enabled : plamo-math::packed::Weight -> TensorDown,
+}
+
+// Explicit Tensor Core loaders. Keep the original F32 owners in both modes.
+#pub #fn take_tensor_block : (w : PlamoHostWeights) -> (layer : i32) -> (PlamoHostWeights, Block)
+    #with IO
+{ take_tensor_block_mode w layer false }
+#pub #fn take_tensor_down_block : (w : PlamoHostWeights) ->
+    (layer : i32) ->
+    (PlamoHostWeights, Block)
+    #with IO
+{ take_tensor_block_mode w layer true }
+#fn take_tensor_block_mode : (w : PlamoHostWeights) ->
+    (layer : i32) ->
+    (use_down : bool) ->
+    (PlamoHostWeights, Block)
+    #with IO
+{
+    #let (w, a) <- take w (weight_id layer 0i32);
+    #let (w, b) <- take w (weight_id layer 1i32);
+    #let (w, c) <- take w (weight_id layer 2i32);
+    #let (w, d) <- take w (weight_id layer 3i32);
+    #let (w, e) <- take w (weight_id layer 4i32);
+    #let (w, f) <- take w (weight_id layer 5i32);
+    #let (w, g) <- take w (weight_id layer 6i32);
+    #let (w, h) <- take w (weight_id layer 7i32);
+    #let (w, i) <- take w (weight_id layer 8i32);
+    #let (w, j) <- take w (weight_id layer 9i32);
+    #let a <- upload a;
+    #let b <- upload b;
+    #let c <- upload c;
+    #let d <- upload d;
+    #let e <- upload e;
+    #let f <- upload f;
+    #let g <- upload g;
+    #let (h, result) = plamo-math::packed::pack_tensor_checked h 1536i32 12288i32;
+    #let packed <- #match result {
+        Result::ok _ _ host_packed => plamo-math::packed::upload host_packed,
+        Result::err _ _ _ =>
+            {
+                #let _ <- IO::panic "fixed gate BF16 invariant";
+            },
+    };
+    #let h <- upload h;
+    #let (i, down) <- #if use_down {
+        #let (i, result) = plamo-math::packed::pack_tensor_checked i 6144i32 1536i32;
+        #match result {
+            Result::ok _ _ host_packed =>
+                {
+                    #let gpu <- plamo-math::packed::upload host_packed;
+                    (i, TensorDown::enabled gpu)
+                },
+            Result::err _ _ _ =>
+                {
+                    #let _ <- IO::panic "fixed down BF16 invariant";
+                },
+        }
+    } #else { (i, TensorDown::disabled) };
+    #let i <- upload i;
+    #let j <- upload j;
+    #let b <- #match block_new_checked
+        (Weights::weights a b c d e f g h i j)
+        1536i32
+        16i32
+        6144i32
+        layer {
+        Result::ok _ _ b => b,
+        Result::err _ _ ws =>
+            {
+                #let _ <- weights_free ws;
+                #let _ <- plamo-math::packed::free packed;
+                #let _ <- tensor_down_free down;
+                plamo_host_weights_free w;
+                #let _ <- IO::panic "fixed block invariant";
+            },
+    };
+    #let b <- #match plamo-math::block::with_tensor_gate_checked b packed {
+        Result::ok _ _ b => b,
+        Result::err _ _ (b, packed) =>
+            {
+                #let _ <- plamo-math::block::block_free b;
+                #let _ <- plamo-math::packed::free packed;
+                #let _ <- tensor_down_free down;
+                plamo_host_weights_free w;
+                #let _ <- IO::panic "fixed Tensor Core gate invariant";
+            },
+    };
+    #match down {
+        TensorDown::disabled => (w, b),
+        TensorDown::enabled packed =>
+            {
+                #match plamo-math::block::with_tensor_down_checked b packed {
+                    Result::ok _ _ b => (w, b),
+                    Result::err _ _ (b, packed) =>
+                        {
+                            #let _ <- plamo-math::block::block_free b;
+                            #let _ <- plamo-math::packed::free packed;
+                            plamo_host_weights_free w;
+                            #let _ <- IO::panic "fixed Tensor Core down invariant";
+                        },
+                }
+            },
+    }
+}
+
+#fn tensor_down_free : (down : TensorDown) -> () #with IO {
+    #match down {
+        TensorDown::disabled => (),
+        TensorDown::enabled w => plamo-math::packed::free w,
+    }
+}

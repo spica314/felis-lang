@@ -1,0 +1,123 @@
+#use std_core::primitive::array::ArrayVL;
+#use std_core::primitive::array::arrayvl_new;
+#use std_core::primitive::array::array_len;
+#use std_core::primitive::array::array_get;
+#use std_core::primitive::array::array_set;
+#use std_core::primitive::array::array_free;
+#use std_core::primitive::i32::i32;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_sub;
+#use std_core::primitive::i32::i32_mul;
+#use std_core::primitive::i32::i32_div;
+#use std_core::primitive::i32::i32_mod;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_lt;
+#use std_core::primitive::i32::i32_lte;
+#use std_core::primitive::i32::i32_gt;
+#use std_core::primitive::i32::i32_gte;
+#use std_core::primitive::i32::i32_from_u8;
+#use std_core::primitive::u8::u8;
+#use std_core::primitive::u8::u8_from_i32;
+#use std_core::primitive::bool::bool_not;
+#use std_core::primitive::bool::bool_and;
+#use std_core::primitive::bool::bool_or;
+#use std_core::result::Result;
+// CP=-1 denotes invalid UTF-8; next consumes the maximal valid prefix of a
+// malformed sequence, matching Python str.decode(errors="replace").
+#pub #fn utf8_next : (bytes : ArrayVL u8) -> (n : i32) -> (p : i32) -> (ArrayVL u8, i32, i32) {
+    #let (bytes, b) = array_get bytes p;
+    #let b = i32_from_u8 b;
+    #if i32_lt b 128i32 { (bytes, b, i32_add p 1i32) } #else {
+        #let count = #if bool_and (i32_gte b 194i32) (i32_lte b 223i32) { 2i32 } #else {
+            #if bool_and (i32_gte b 224i32) (i32_lte b 239i32) { 3i32 } #else {
+                #if bool_and (i32_gte b 240i32) (i32_lte b 244i32) { 4i32 } #else { 0i32 }
+            }
+        };
+        #if i32_eq count 0i32 { (bytes, -1i32, i32_add p 1i32) } #else {
+            #let initial = #if i32_eq count 2i32 { i32_sub b 192i32 } #else {
+                #if i32_eq count 3i32 { i32_sub b 224i32 } #else { i32_sub b 240i32 }
+            };
+            #loop (bytes : ArrayVL u8 = bytes) (j : i32 = 1i32) (cp : i32 = initial) {
+                #if i32_eq j count {
+                    #break (bytes, cp, i32_add p j);
+                };
+                #if i32_gte j (i32_sub n p) {
+                    #break (bytes, -1i32, i32_add p j);
+                };
+                #let (bytes, x) = array_get bytes (i32_add p j);
+                #let x = i32_from_u8 x;
+                #let lo = #if bool_and (i32_eq j 1i32) (i32_eq b 224i32) { 160i32 } #else {
+                    #if bool_and (i32_eq j 1i32) (i32_eq b 240i32) { 144i32 } #else { 128i32 }
+                };
+                #let hi = #if bool_and (i32_eq j 1i32) (i32_eq b 237i32) { 159i32 } #else {
+                    #if bool_and (i32_eq j 1i32) (i32_eq b 244i32) { 143i32 } #else { 191i32 }
+                };
+                #if bool_or (i32_lt x lo) (i32_gt x hi) {
+                    #break (bytes, -1i32, i32_add p j);
+                };
+                #continue bytes (i32_add j 1i32) (i32_add (i32_mul cp 64i32) (i32_sub x 128i32));
+            }
+        }
+    }
+}
+#fn replace_valid : (bytes : ArrayVL u8) -> (n : i32) -> (ArrayVL u8, ArrayVL u8, i32) {
+    #loop
+        (bytes : ArrayVL u8 = bytes)
+        (out : ArrayVL u8 = arrayvl_new u8 (i32_mul n 3i32))
+        (p : i32 = 0i32)
+        (size : i32 = 0i32)
+    {
+        #if i32_gte p n {
+            #break (bytes, out, size);
+        };
+        #let (bytes, cp, next) = utf8_next bytes n p;
+        #if i32_lt cp 0i32 {
+            #let out = array_set out size 239u8;
+            #let out = array_set out (i32_add size 1i32) 191u8;
+            #continue bytes (array_set out (i32_add size 2i32) 189u8) next (i32_add size 3i32);
+        };
+        #let (bytes, out) = #loop
+            (bytes : ArrayVL u8 = bytes)
+            (out : ArrayVL u8 = out)
+            (j : i32 = p)
+        {
+            #if i32_lt j next {
+                #let (bytes, b) = array_get bytes j;
+                #continue bytes (array_set out (i32_add size (i32_sub j p)) b) (i32_add j 1i32);
+            } #else {
+                #break (bytes, out);
+            };
+        };
+        #continue bytes out next (i32_add size (i32_sub next p));
+    }
+}
+
+#pub #type Utf8Error : Type[0] {
+    #pub invalid_length : Utf8Error,
+    #pub size_overflow : Utf8Error,
+}
+// Separate arithmetic permits boundary checks without allocating huge arrays.
+#pub #fn utf8_replacement_capacity : (n : i32) -> Result i32 Utf8Error {
+    #if i32_lt n 0i32 { Result::err i32 Utf8Error Utf8Error::invalid_length } #else #if i32_gt
+        n
+        715827882i32 { Result::err i32 Utf8Error Utf8Error::size_overflow } #else {
+        Result::ok i32 Utf8Error (i32_mul n 3i32)
+    }
+}
+#pub #fn utf8_replace : (bytes : ArrayVL u8) ->
+    (n : i32) ->
+    (ArrayVL u8, Result (ArrayVL u8, i32) Utf8Error) {
+    #let (bytes, len) = array_len bytes;
+    #if bool_or (i32_lt n 0i32) (i32_gt n len) {
+        (bytes, Result::err (ArrayVL u8, i32) Utf8Error Utf8Error::invalid_length)
+    } #else {
+        #match utf8_replacement_capacity n {
+            Result::err _ _ e => (bytes, Result::err (ArrayVL u8, i32) Utf8Error e),
+            Result::ok _ _ capacity =>
+                {
+                    #let (bytes, out, size) = replace_valid bytes n;
+                    (bytes, Result::ok (ArrayVL u8, i32) Utf8Error (out, size))
+                },
+        }
+    }
+}

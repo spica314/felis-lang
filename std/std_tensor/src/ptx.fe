@@ -1,0 +1,109 @@
+#use std_core::primitive::f32::f32;
+#use std_core::primitive::f32::f32_add;
+#use std_core::primitive::f32::f32_sub;
+#use std_core::primitive::f32::f32_mul;
+#use std_core::primitive::f32::f32_div;
+#use std_core::primitive::f32::f32_sqrt;
+#use std_core::primitive::f32::f32_lt;
+#use std_core::primitive::f32::f32_gt;
+#use std_core::primitive::f32::f32_from_i32;
+#use std_core::primitive::i32::i32;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_sub;
+#use std_core::primitive::i32::i32_mul;
+#use std_core::primitive::i32::i32_div;
+#use std_core::primitive::i32::i32_lt;
+#use std_core::ptx::PTX;
+#use std_core::ptx::DeviceView;
+#use std_core::ptx::device_get;
+#use std_core::ptx::device_set;
+#use std_core::ptx::tid_x;
+#use std_core::ptx::ctaid_x;
+#use std_core::ptx::ntid_x;
+
+#use std_math::approx::ptx::exp_negative;
+
+#pub #fn matmul_rhs_rows_f32 : (x : DeviceView f32) ->
+    (w : DeviceView f32) ->
+    (out : DeviceView f32) ->
+    (m : i32) ->
+    (k : i32) ->
+    (n : i32) ->
+    (DeviceView f32, DeviceView f32, DeviceView f32)
+    #with PTX
+{
+    #let i = i32_add (i32_mul ctaid_x ntid_x) tid_x;
+    #if i32_lt i (i32_mul m n) {
+        #let row = i32_div i n;
+        #let col = i32_sub i (i32_mul row n);
+        #let (x, w, sum) <- #loop
+            (j : i32 = 0i32)
+            (x : DeviceView f32 = x)
+            (w : DeviceView f32 = w)
+            (sum : f32 = 0.0f32)
+        {
+            #if i32_lt j k {
+                #let (x, a) <- device_get x (i32_add (i32_mul row k) j);
+                #let (w, b) <- device_get w (i32_add (i32_mul col k) j);
+                #continue (i32_add j 1i32) x w (f32_add sum (f32_mul a b));
+            } #else {
+                #break (x, w, sum);
+            };
+        };
+        #let out <- device_set out i sum;
+        (x, w, out)
+    } #else { (x, w, out) }
+}
+
+#pub #fn causal_softmax_f32 : (scores : DeviceView f32) ->
+    (out : DeviceView f32) ->
+    (tokens : i32) ->
+    (heads : i32) ->
+    (DeviceView f32, DeviceView f32)
+    #with PTX
+{
+    #let row = i32_add (i32_mul ctaid_x ntid_x) tid_x;
+    #if i32_lt row (i32_mul heads tokens) {
+        #let head = i32_div row tokens;
+        #let query = i32_sub row (i32_mul head tokens);
+        #let allowed = i32_add query 1i32;
+        #let start = i32_mul row tokens;
+        #let (scores, first) <- device_get scores start;
+        #let (scores, max) <- #loop
+            (j : i32 = 1i32)
+            (scores : DeviceView f32 = scores)
+            (max : f32 = first)
+        {
+            #if i32_lt j allowed {
+                #let (scores, v) <- device_get scores (i32_add start j);
+                #continue (i32_add j 1i32) scores (#if f32_gt v max { v } #else { max });
+            } #else {
+                #break (scores, max);
+            };
+        };
+        #let (scores, sum) <- #loop
+            (j : i32 = 0i32)
+            (scores : DeviceView f32 = scores)
+            (sum : f32 = 0.0f32)
+        {
+            #if i32_lt j allowed {
+                #let (scores, v) <- device_get scores (i32_add start j);
+                #continue (i32_add j 1i32) scores (f32_add sum (exp_negative (f32_sub v max)));
+            } #else {
+                #break (scores, sum);
+            };
+        };
+        #loop (j : i32 = 0i32) (scores : DeviceView f32 = scores) (out : DeviceView f32 = out) {
+            #if i32_lt j tokens {
+                #let (scores, p) <- #if i32_lt j allowed {
+                    #let (scores, v) <- device_get scores (i32_add start j);
+                    (scores, (f32_div (exp_negative (f32_sub v max)) sum))
+                } #else { (scores, 0.0f32) };
+                #let out <- device_set out (i32_add start j) p;
+                #continue (i32_add j 1i32) scores out;
+            } #else {
+                #break (scores, out);
+            };
+        }
+    } #else { (scores, out) }
+}

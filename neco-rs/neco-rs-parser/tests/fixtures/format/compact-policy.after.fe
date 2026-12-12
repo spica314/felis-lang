@@ -1,0 +1,52 @@
+// Inline comments stay inline; standalone/line/multiline comments retain their lines.
+#fn inline : () { /* 猫 */ call /* argument */ x /* result */ }
+#fn nested : () { { /* inside */ value } }
+#fn branches : () { #if test value { first } #else #if other { second } #else { { third } } }
+#fn compound_arguments : () { call () { first } (#if condition { second } #else { third }) }
+#fn compound_callee : () { { function } argument }
+#fn standalone : () {
+    /* attached to tail */
+    value
+}
+#fn before_close : () {
+    value /* keep line */
+}
+#fn line : () {
+    value // trailing 猫
+}
+#fn multiline : () {
+    /* protected
+  猫  */ value
+}
+#fn statements : () {
+    #let x = { value };
+    x
+}
+#fn nested_statements : () {
+    {
+        #let x = value;
+        x
+    }
+}
+#fn match_tail : () {
+    #match value {
+        First => { answer },
+        _ => { other },
+    }
+}
+#fn loop_tail : () {
+    #loop (state : T = initial) {
+        #break state;
+    }
+}
+#fn record_tail : () {
+    Point {
+        x = value,
+    }
+}
+#fn binder_tail : () {
+    (value : Type[0])
+}
+#struct Declaration : Type[0] {
+    field : Type[0],
+}

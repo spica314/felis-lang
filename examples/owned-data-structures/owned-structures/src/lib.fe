@@ -1,0 +1,14 @@
+#pub #mod storage;
+#pub #use owned_structures::storage::CapacityError;
+#pub #use owned_structures::storage::StackI32;
+#pub #use owned_structures::storage::stack_new;
+#pub #use owned_structures::storage::stack_push;
+#pub #use owned_structures::storage::stack_pop;
+#pub #use owned_structures::storage::stack_len;
+#pub #use owned_structures::storage::stack_free;
+#pub #use owned_structures::storage::QueueI32;
+#pub #use owned_structures::storage::queue_new;
+#pub #use owned_structures::storage::queue_push;
+#pub #use owned_structures::storage::queue_pop;
+#pub #use owned_structures::storage::queue_len;
+#pub #use owned_structures::storage::queue_free;

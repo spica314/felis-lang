@@ -1,0 +1,127 @@
+// Finite mathematical values; no runtime entrypoint or erasure.
+#pub #type Nat : Type[0] {
+    #pub zero : Nat,
+    #pub succ : Nat -> Nat,
+}
+#pub #prop Eq : (a : Type[0]) -> a -> a -> Prop[0] {
+    #pub refl : (a : Type[0]) -> (x : a) -> Eq a x x,
+}
+#pub #type List : (a : Type[0]) -> Type[0] {
+    #pub nil : (a : Type[0]) -> List a,
+    #pub cons : (a : Type[0]) -> a -> List a -> List a,
+}
+#pub #fn add : (x : Nat) -> (y : Nat) -> Nat {
+    #match x {
+        Nat::zero => y,
+        Nat::succ p => Nat::succ (add p y),
+    }
+}
+#pub #fn length : (a : Type[0]) -> (xs : List a) -> Nat {
+    #match xs {
+        List::nil => Nat::zero,
+        List::cons x tail => Nat::succ (length a tail),
+    }
+}
+#pub #fn append : (a : Type[0]) -> (xs : List a) -> (ys : List a) -> List a {
+    #match xs {
+        List::nil => ys,
+        List::cons x tail => List::cons a x (append a tail ys),
+    }
+}
+#pub #fn reverse : (a : Type[0]) -> (xs : List a) -> List a {
+    #match xs {
+        List::nil => List::nil a,
+        List::cons x tail => append a (reverse a tail) (List::cons a x (List::nil a)),
+    }
+}
+#fn congruence : (x : Nat) -> (y : Nat) -> (e : Eq Nat x y) -> Eq Nat (Nat::succ x) (Nat::succ y) {
+    #fn motive : (l : Nat) -> (r : Nat) -> (p : Eq Nat l r) -> Prop[0] {
+        Eq Nat (Nat::succ l) (Nat::succ r)
+    }
+    #fn branch : (n : Nat) -> Eq Nat (Nat::succ n) (Nat::succ n) { Eq::refl Nat (Nat::succ n) }
+    proof_eliminate motive e branch
+}
+#fn transitive : (x : Nat) ->
+    (y : Nat) ->
+    (z : Nat) ->
+    (e : Eq Nat x y) ->
+    (f : Eq Nat y z) ->
+    Eq Nat x z {
+    #fn motive : (l : Nat) -> (r : Nat) -> (p : Eq Nat l r) -> Prop[0] {
+        Eq Nat x l -> Eq Nat x r
+    }
+    #fn branch : (n : Nat) -> (p : Eq Nat x n) -> Eq Nat x n { p }
+    #let result : Eq Nat x y -> Eq Nat x z = proof_eliminate motive f branch;
+    result e
+}
+#pub #theorem add_one : (n : Nat) -> Eq Nat (add n (Nat::succ Nat::zero)) (Nat::succ n) {
+    #fn proof : (n : Nat) -> Eq Nat (add n (Nat::succ Nat::zero)) (Nat::succ n) {
+        #match n {
+            Nat::zero => Eq::refl Nat (Nat::succ Nat::zero),
+            Nat::succ p => congruence (add p (Nat::succ Nat::zero)) (Nat::succ p) (proof p),
+        }
+    }
+}
+#pub #theorem append_length : (a : Type[0]) ->
+    (xs : List a) ->
+    (ys : List a) ->
+    Eq Nat (length a (append a xs ys)) (add (length a xs) (length a ys)) {
+    #fn proof : (a : Type[0]) ->
+        (xs : List a) ->
+        (ys : List a) ->
+        Eq Nat (length a (append a xs ys)) (add (length a xs) (length a ys)) {
+        #match xs {
+            List::nil => Eq::refl Nat (length a ys),
+            List::cons x tail =>
+                congruence
+                    (length a (append a tail ys))
+                    (add (length a tail) (length a ys))
+                    (proof a tail ys),
+        }
+    }
+}
+#pub #theorem reverse_length : (a : Type[0]) ->
+    (xs : List a) ->
+    Eq Nat (length a (reverse a xs)) (length a xs) {
+    #fn proof : (a : Type[0]) -> (xs : List a) -> Eq Nat (length a (reverse a xs)) (length a xs) {
+        #match xs {
+            List::nil => Eq::refl Nat Nat::zero,
+            List::cons x tail =>
+                {
+                    #let singleton = List::cons a x (List::nil a);
+                    #let first = append_length a (reverse a tail) singleton;
+                    #let second = add_one (length a (reverse a tail));
+                    #let third = congruence
+                        (length a (reverse a tail))
+                        (length a tail)
+                        (proof a tail);
+                    #let step = transitive
+                        (length a (append a (reverse a tail) singleton))
+                        (add (length a (reverse a tail)) (Nat::succ Nat::zero))
+                        (Nat::succ (length a (reverse a tail)))
+                        first
+                        second;
+                    transitive
+                        (length a (append a (reverse a tail) singleton))
+                        (Nat::succ (length a (reverse a tail)))
+                        (Nat::succ (length a tail))
+                        step
+                        third
+                }
+        }
+    }
+}
+#theorem empty_example : Eq Nat (length Nat (reverse Nat (List::nil Nat))) Nat::zero {
+    #fn proof : Eq Nat (length Nat (reverse Nat (List::nil Nat))) Nat::zero {
+        Eq::refl Nat Nat::zero
+    }
+}
+#theorem singleton_example : Eq
+    Nat
+    (length Nat (reverse Nat (List::cons Nat Nat::zero (List::nil Nat))))
+    (Nat::succ Nat::zero) {
+    #fn proof : Eq
+        Nat
+        (length Nat (reverse Nat (List::cons Nat Nat::zero (List::nil Nat))))
+        (Nat::succ Nat::zero) { Eq::refl Nat (Nat::succ Nat::zero) }
+}

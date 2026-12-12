@@ -1,0 +1,292 @@
+ownership-resources-cfg 1
+# Prefix type syntax: p tuple, r record, s sum, c Unit, b Bool, o owner.
+# Allocation counts are independent expectations for the selected native path.
+case straight accept c 1 1 normal
+block
+fresh
+drop
+copy
+ret
+endblock
+endcase
+case pair_edge accept c 1 1 normal
+block
+fresh
+copy
+pack
+br 1
+endblock
+block pco
+unpack
+discard
+drop
+copy
+ret
+endblock
+endcase
+case record_edge accept c 1 1 normal
+block
+fresh
+copy
+record
+br 1
+endblock
+block rco
+unpack
+discard
+drop
+copy
+ret
+endblock
+endcase
+case sum_edge accept c 2 1 normal
+block
+fresh
+left c
+br 1
+endblock
+block soc
+unleft
+drop
+copy
+ret
+endblock
+endcase
+case selected_wrong_tag accept c 2 1 trap
+block
+fresh
+left o
+br 1
+endblock
+block soo
+unright
+drop
+copy
+ret
+endblock
+endcase
+case exclusive_edges accept c 1 1 normal
+block
+fresh
+true
+cond 1 2
+endblock
+block b o
+discard
+drop
+copy
+ret
+endblock
+block b o
+discard
+drop
+copy
+ret
+endblock
+endcase
+case backedge_once accept c 2 2 normal
+block
+fresh
+true
+br 1
+endblock
+block b o
+cond 2 3
+endblock
+block b o
+discard
+drop
+fresh
+false
+br 1
+endblock
+block b o
+discard
+drop
+copy
+ret
+endblock
+endcase
+case swap_edge accept c 2 2 normal
+block
+fresh
+fresh
+swap
+br 1
+endblock
+block o o
+drop
+drop
+copy
+ret
+endblock
+endcase
+case copy_projection_edge accept c 1 1 normal
+block
+fresh
+copy
+pack
+project-left
+br 1
+endblock
+block c pco
+discard
+unpack
+discard
+drop
+copy
+ret
+endblock
+endcase
+case linear_projection ownership c 0 0 -
+block
+fresh
+copy
+pack
+project-right
+drop
+unpack
+discard
+drop
+copy
+ret
+endblock
+endcase
+case discard_owner ownership c 0 0 -
+block
+fresh
+discard
+copy
+ret
+endblock
+endcase
+case bad_second_edge structure c 0 0 -
+block
+fresh
+true
+cond 1 2
+endblock
+block b o
+discard
+drop
+copy
+ret
+endblock
+block o
+drop
+copy
+ret
+endblock
+endcase
+case bad_backedge structure c 0 0 -
+block
+true
+br 1
+endblock
+block b
+discard
+br 1
+endblock
+endcase
+case unused_bad_block structure c 0 0 -
+block
+copy
+ret
+endblock
+block
+unpack
+copy
+ret
+endblock
+endcase
+case wrong_return structure c 0 0 -
+block
+fresh
+ret
+endblock
+endcase
+case leftover_stack structure c 0 0 -
+block
+fresh
+copy
+ret
+endblock
+endcase
+case invalid_target structure c 0 0 -
+block
+br 8
+endblock
+endcase
+case missing_entry structure c 0 0 -
+endcase
+case nonempty_entry structure c 0 0 -
+block o
+drop
+copy
+ret
+endblock
+endcase
+case explicit_trap accept c 1 1 trap
+block
+fresh
+trap
+endblock
+endcase
+case owner_return accept o 1 1 normal
+block
+fresh
+br 1
+endblock
+block o
+ret
+endblock
+endcase
+case record_return accept rco 1 1 normal
+block
+fresh
+copy
+record
+br 1
+endblock
+block rco
+ret
+endblock
+endcase
+case sum_return_left accept soc 2 1 normal
+block
+fresh
+left c
+br 1
+endblock
+block soc
+ret
+endblock
+endcase
+case sum_return_right accept sco 2 1 normal
+block
+fresh
+right c
+br 1
+endblock
+block sco
+ret
+endblock
+endcase
+case copy_sum_return accept scc 0 0 normal
+block
+copy
+right c
+ret
+endblock
+endcase
+case nested_return accept pscorco 3 2 normal
+block
+fresh
+copy
+record
+fresh
+right c
+pack
+ret
+endblock
+endcase

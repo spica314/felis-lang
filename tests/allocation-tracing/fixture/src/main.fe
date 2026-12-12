@@ -1,0 +1,141 @@
+#use std_core::io::IO;
+#use std_core::primitive::i32::i32;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::bool::bool_and;
+#use std_core::string::String;
+#use std_core::string::string_len;
+#use std_core::string::string_free;
+#use std_core::integer_text::parse_i32_decimal;
+#use std_core::result::Result;
+#use std_core::primitive::vec::Vec;
+#use std_core::primitive::vec::vec_new;
+#use std_core::primitive::vec::vec_push;
+#use std_core::primitive::vec::vec_len;
+#use std_core::primitive::vec::vec_capacity;
+#use std_core::primitive::vec::vec_arrayvl;
+#use std_core::string::string_new;
+#use std_core::string::string_push_u8;
+#use std_core::string::string_capacity;
+#use std_core::string::string_as_arrayvl;
+#use std_core::primitive::u8::u8_from_i32;
+#use std_core::primitive::vec::vec_reserve;
+#use std_core::string::string_as_vec;
+#use std_core::string::string_from_vec;
+#use std_core::path::pathbuf_new;
+#use std_core::path::pathbuf_push;
+#use std_core::path::pathbuf_free;
+#use std_core::primitive::i32::i32_gte;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::array::array_free;
+
+#fn parse : (text : String) -> i32 #with IO {
+    #let (text, len) = string_len text;
+    #let (text, result) = parse_i32_decimal text 0i32 len;
+    string_free text;
+    #match result {
+        Result::ok _ _ value => value,
+        Result::err _ _ error =>
+            {
+                #let _ <- IO::sys_exit 2i32;
+                0i32
+            },
+    }
+}
+
+#entrypoint main;
+#fn main : () #with IO {
+    #let count <- IO::arg 1i32;
+    #let capacity <- IO::arg 2i32;
+    #let kind <- IO::arg 3i32;
+    #let expected <- IO::arg 4i32;
+    #let reserve <- IO::arg 5i32;
+    #let marker_path <- IO::arg 6i32;
+    #let count <- parse count;
+    #let capacity <- parse capacity;
+    #let kind <- parse kind;
+    #let expected <- parse expected;
+    #let reserve <- parse reserve;
+    #let valid = bool_and
+        (i32_gte count 0i32)
+        (
+            bool_and
+                (i32_gte capacity 0i32)
+                (
+                    bool_and
+                        (i32_gte kind 0i32)
+                        (
+                            bool_and
+                                (i32_gte 1i32 kind)
+                                (bool_and (i32_gte reserve 0i32) (i32_gte 1i32 reserve))
+                        )
+                )
+        );
+    #let _ <- #if valid { () } #else {
+        #let _ <- IO::sys_exit 2i32;
+        ()
+    };
+    #let path = pathbuf_new 0i32;
+    #let (path, marker_path) = pathbuf_push path marker_path;
+    string_free marker_path;
+    // Driver creates the marker file; no std measurement API is introduced.
+    #let (path, opened) <- IO::sys_open path 1i32 0i32;
+    pathbuf_free path;
+    // Consume the Result shell before BEGIN; only the success arm owns an fd.
+    #let marker_fd <- #match opened {
+        Result::ok _ _ fd => fd,
+        Result::err _ _ code =>
+            {
+                #let _ <- IO::sys_exit 3i32;
+            },
+    };
+    #let (marker_fd, begin_count) <- IO::sys_write marker_fd "FELIS:BEGIN\n" 12i32;
+    #let (bytes, length, actual_capacity) = #if i32_eq kind 0i32 {
+        #let value = #loop
+            (
+                value : Vec u8 = #if i32_eq reserve 1i32 {
+                    vec_reserve u8 (vec_new u8 capacity) count
+                } #else { vec_new u8 capacity }
+            )
+            (index : i32 = 0i32)
+        {
+            #if i32_gte index count {
+                #break value;
+            };
+            #continue (vec_push u8 value (u8_from_i32 index)) (i32_add index 1i32);
+        };
+        #let (value, actual_capacity) = vec_capacity u8 value;
+        #let (value, length) = vec_len u8 value;
+        (vec_arrayvl u8 value, length, actual_capacity)
+    } #else {
+        #let value = #loop
+            (
+                value : String = #if i32_eq reserve 1i32 {
+                    string_from_vec (vec_reserve u8 (string_as_vec (string_new capacity)) count)
+                } #else { string_new capacity }
+            )
+            (index : i32 = 0i32)
+        {
+            #if i32_gte index count {
+                #break value;
+            };
+            #continue (string_push_u8 value (u8_from_i32 index)) (i32_add index 1i32);
+        };
+        #let (value, actual_capacity) = string_capacity value;
+        #let (value, length) = string_len value;
+        (string_as_arrayvl value, length, actual_capacity)
+    };
+    #let (marker_fd, end_count) <- IO::sys_write marker_fd "FELIS:END\n" 10i32;
+    #let _ <- IO::sys_close marker_fd;
+    #let out <- IO::stdout;
+    #let (bytes, written) <- IO::sys_write out bytes length;
+    array_free bytes;
+    #let ok = bool_and
+        (bool_and (i32_eq begin_count 12i32) (i32_eq end_count 10i32))
+        (
+            bool_and
+                (i32_eq written count)
+                (bool_and (i32_eq length count) (i32_eq actual_capacity expected))
+        );
+    #let _ <- IO::sys_exit (#if ok { 0i32 } #else { 1i32 });
+    ()
+}

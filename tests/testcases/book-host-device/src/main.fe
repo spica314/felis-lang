@@ -1,0 +1,113 @@
+#use std_core::io::IO;
+#use std_core::primitive::array::ArrayVL;
+#use std_core::primitive::array::arrayvl_new;
+#use std_core::primitive::array::array_get;
+#use std_core::primitive::array::array_set;
+#use std_core::primitive::array::array_free;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_sub;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_lt;
+#use std_core::primitive::i32::i32_gte;
+#use std_core::ptx::PTX;
+#use std_core::ptx::DeviceView;
+#use std_core::ptx::device_get;
+#use std_core::ptx::device_set;
+#use std_core::ptx::tid_x;
+#fn add : (a : DeviceView i32) ->
+    (b : DeviceView i32) ->
+    (out : DeviceView i32) ->
+    (n : i32) ->
+    (DeviceView i32, DeviceView i32, DeviceView i32)
+    #with PTX
+{
+    #if i32_lt tid_x n {
+        #let (a, x) <- device_get a tid_x;
+        #let (b, y) <- device_get b tid_x;
+        #let out <- device_set out tid_x (i32_add x y);
+        (a, b, out)
+    } #else { (a, b, out) }
+}
+#compile_ptx add #to add_ptx;
+#fn run : (n : i32) -> i32 #with IO {
+    #if i32_eq n 0i32 { 0i32 } #else {
+        #let init <- IO::cu_init 0i32;
+        #if i32_eq init 0i32 {
+            #let (status, device) <- IO::cu_device_get 0i32;
+            #if i32_eq status 0i32 {
+                #let (status, context) <- IO::cu_ctx_create_v2 0i32 device;
+                #if i32_eq status 0i32 {
+                    #let a = arrayvl_new i32 n;
+                    #let b = arrayvl_new i32 n;
+                    #let host = arrayvl_new i32 n;
+                    #let (a, b) = #loop
+                        (a : ArrayVL i32 = a)
+                        (b : ArrayVL i32 = b)
+                        (i : i32 = 0i32)
+                    {
+                        #if i32_gte i n {
+                            #break (a, b);
+                        };
+                        #let a = array_set a i i;
+                        #let b = array_set b i 10i32;
+                        #continue a b (i32_add i 1i32);
+                    };
+                    #let (sa, ga) <- IO::arrayvlptx_new i32 n;
+                    #let (sb, gb) <- IO::arrayvlptx_new i32 n;
+                    #let (so, go) <- IO::arrayvlptx_new i32 n;
+                    #let (a, b, host, ga, gb, go, code) <- #if i32_eq
+                        (i32_add (i32_add sa sb) so)
+                        0i32 {
+                        #let (a, ga, sa) <- IO::arrayvl_to_ptx a ga n;
+                        #let (b, gb, sb) <- IO::arrayvl_to_ptx b gb n;
+                        #if i32_eq (i32_add sa sb) 0i32 {
+                            #let ((ga, gb, go, n), status) <- IO::cu_launch_typed
+                                add
+                                (ga, gb, go, n)
+                                1i32
+                                1i32
+                                1i32
+                                n
+                                1i32
+                                1i32;
+                            #if i32_eq status 0i32 {
+                                #let (go, host, status) <- IO::arrayvl_from_ptx go host n;
+                                #if i32_eq status 0i32 {
+                                    #let (host, code) = #loop
+                                        (host : ArrayVL i32 = host)
+                                        (i : i32 = 0i32)
+                                        (code : i32 = 0i32)
+                                    {
+                                        #if i32_gte i n {
+                                            #break (host, code);
+                                        };
+                                        #let (host, value) = array_get host i;
+                                        #let code = #if i32_eq value (i32_add i 10i32) { code }
+                                            #else { 1i32 };
+                                        #continue host (i32_add i 1i32) code;
+                                    };
+                                    (a, b, host, ga, gb, go, code)
+                                } #else { (a, b, host, ga, gb, go, 5i32) }
+                            } #else { (a, b, host, ga, gb, go, 4i32) }
+                        } #else { (a, b, host, ga, gb, go, 3i32) }
+                    } #else { (a, b, host, ga, gb, go, 2i32) };
+                    array_free a;
+                    array_free b;
+                    array_free host;
+                    #let _ <- IO::device_free ga;
+                    #let _ <- IO::device_free gb;
+                    #let _ <- IO::device_free go;
+                    #let status <- IO::cu_ctx_destroy_v2 context;
+                    #if i32_eq status 0i32 { code } #else { 6i32 }
+                } #else { 7i32 }
+            } #else { 8i32 }
+        } #else { 9i32 }
+    }
+}
+#entrypoint main;
+#fn main : () #with IO {
+    #let empty <- run 0i32;
+    #let code <- run 4i32;
+    #let _ <- IO::sys_exit (i32_add empty code);
+    ()
+}

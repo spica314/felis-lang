@@ -5,5 +5,10 @@ edition = "2024"
 rust-version.workspace = true
 
 [dependencies]
+neco-rs-codegen.workspace = true
 neco-rs-elf.workspace = true
+neco-rs-frontend.workspace = true
+neco-rs-ir.workspace = true
+neco-rs-json.workspace = true
+neco-rs-linker.workspace = true
 neco-rs-parser.workspace = true

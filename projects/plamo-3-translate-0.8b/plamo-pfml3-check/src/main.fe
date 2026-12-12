@@ -1,0 +1,147 @@
+// Reused from the GPT-2 tokenizer: model-independent byte/UTF-8 helper.
+#use std_core::io::IO;
+#use std_core::io::FileDescriptor;
+#use std_core::result::Result;
+#use std_core::primitive::array::ArrayVL;
+#use std_core::primitive::array::arrayvl_new;
+#use std_core::primitive::array::array_len;
+#use std_core::primitive::array::array_get;
+#use std_core::primitive::array::array_set;
+#use std_core::primitive::array::array_free;
+#use std_core::primitive::i32::i32;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_sub;
+#use std_core::primitive::i32::i32_mul;
+#use std_core::primitive::i32::i32_div;
+#use std_core::primitive::i32::i32_mod;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_lt;
+#use std_core::primitive::i32::i32_lte;
+#use std_core::primitive::i32::i32_gt;
+#use std_core::primitive::i32::i32_gte;
+#use std_core::primitive::i32::i32_from_u8;
+#use std_core::primitive::u8::u8;
+#use std_core::primitive::u8::u8_from_i32;
+#use std_core::primitive::bool::bool_not;
+#use std_core::primitive::bool::bool_and;
+#use std_core::primitive::bool::bool_or;
+#use std_core::string::String;
+#use std_core::string::string_len;
+#use std_core::string::string_get_u8;
+#use std_core::string::string_free;
+#use std_core::string::string_from_static;
+#use std_core::path::pathbuf_new;
+#use std_core::path::pathbuf_push;
+#use std_core::path::pathbuf_free;
+
+#entrypoint main;
+#fn get32 : (data : ArrayVL u8) -> (p : i32) -> (ArrayVL u8, i32) {
+    #let (data, a) = array_get data p;
+    #let (data, b) = array_get data (i32_add p 1i32);
+    #let (data, c) = array_get data (i32_add p 2i32);
+    #let (data, d) = array_get data (i32_add p 3i32);
+    #let d = i32_from_u8 d;
+    #let d = #if i32_gte d 128i32 { i32_sub d 256i32 } #else { d };
+    (
+        data,
+        i32_add
+            (i32_add (i32_from_u8 a) (i32_mul (i32_from_u8 b) 256i32))
+            (i32_add (i32_mul (i32_from_u8 c) 65536i32) (i32_mul d 16777216i32))
+    )
+}
+#fn put32 : (data : ArrayVL u8) -> (p : i32) -> (v : i32) -> ArrayVL u8 {
+    #let negative = i32_lt v 0i32;
+    #let v = #if negative { i32_add v 16777216i32 } #else { v };
+    #let data = array_set data p (u8_from_i32 (i32_mod v 256i32));
+    #let data = array_set data (i32_add p 1i32) (u8_from_i32 (i32_mod (i32_div v 256i32) 256i32));
+    #let data = array_set data (i32_add p 2i32) (u8_from_i32 (i32_div v 65536i32));
+    array_set data (i32_add p 3i32) (#if negative { 255u8 } #else { 0u8 })
+}
+#fn require : (ok : bool) -> () #with IO {
+    #if bool_not ok {
+        #let _ <- IO::panic "invalid PFML3 request or checked operation failed\n";
+    };
+    ()
+}
+#fn slice : (data : ArrayVL u8) -> (p : i32) -> (n : i32) -> (ArrayVL u8, ArrayVL u8) {
+    #loop (data : ArrayVL u8 = data) (out : ArrayVL u8 = arrayvl_new u8 n) (i : i32 = 0i32) {
+        #if i32_gte i n {
+            #break (data, out);
+        };
+        #let (data, b) = array_get data (i32_add p i);
+        #continue data (array_set out i b) (i32_add i 1i32);
+    }
+}
+#fn batch : (data : ArrayVL u8) -> (size : i32) -> () #with IO {
+    #let data <- #loop (data : ArrayVL u8 = data) (p : i32 = 0i32) {
+        #if i32_eq p size {
+            #break data;
+        };
+        #let _ <- require (i32_gte (i32_sub size p) 32i32);
+        #let (data, sa) = get32 data p;
+        #let (data, sn) = get32 data (i32_add p 4i32);
+        #let (data, ta) = get32 data (i32_add p 8i32);
+        #let (data, tn) = get32 data (i32_add p 12i32);
+        #let (data, fa) = get32 data (i32_add p 16i32);
+        #let (data, fn) = get32 data (i32_add p 20i32);
+        #let (data, has) = get32 data (i32_add p 24i32);
+        #let (data, limit) = get32 data (i32_add p 28i32);
+        #let _ <- require
+            (
+                bool_and
+                    (bool_and (i32_gte sa 0i32) (i32_lte sa 8192i32))
+                    (
+                        bool_and
+                            (bool_and (i32_gte ta 0i32) (i32_lte ta 8192i32))
+                            (bool_and (i32_gte fa 0i32) (i32_lte fa 8192i32))
+                    )
+            );
+        #let p = i32_add p 32i32;
+        #let total = i32_add sa (i32_add ta fa);
+        #let _ <- require (i32_lte total (i32_sub size p));
+        #let (data, source) = slice data p sa;
+        #let (data, target) = slice data (i32_add p sa) ta;
+        #let (data, from) = slice data (i32_add p (i32_add sa ta)) fa;
+        // Run twice with the same returned owners, including after every checked error.
+        #let (source, target, from) <- #loop
+            (source : ArrayVL u8 = source)
+            (target : ArrayVL u8 = target)
+            (from : ArrayVL u8 = from)
+            (i : i32 = 0i32)
+        {
+            #if i32_eq i 2i32 {
+                #break (source, target, from);
+            };
+            #let (source, target, from, out, n) = plamo-pfml3::prompt_checked
+                source
+                sn
+                target
+                tn
+                from
+                fn
+                (i32_eq has 1i32)
+                limit;
+            #let header = put32 (arrayvl_new u8 4i32) 0i32 n;
+            #let _ <- plamo-tokenizer::io::write_bytes header 4i32;
+            #let _ <- #if i32_gte n 0i32 { plamo-tokenizer::io::write_bytes out n } #else {
+                array_free out;
+                ()
+            };
+            #continue source target from (i32_add i 1i32);
+        };
+        array_free source;
+        array_free target;
+        array_free from;
+        #continue data (i32_add p total);
+    };
+    array_free data;
+    ()
+}
+#fn main : () #with IO {
+    #let argc <- IO::argc ();
+    #let _ <- require (i32_eq argc 2i32);
+    #let path <- IO::arg 1i32;
+    #let (data, n) <- plamo-tokenizer::io::read_bytes path 1048576i32;
+    #let _ <- batch data n;
+    ()
+}

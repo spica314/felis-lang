@@ -1,0 +1,510 @@
+#use std_core::primitive::i64::i64_mul;
+#use std_core::primitive::i64::i64_gt;
+#use std_core::primitive::bool::bool_and;
+#use plamo-weights::schema::schema_start;
+#use plamo-weights::schema::schema_end;
+#use plamo-weights::schema::schema_payload_len;
+#use std_core::io::IO;
+#use std_core::io::FileDescriptor;
+#use std_core::path::PathBuf;
+#use std_core::path::pathbuf_free;
+#use std_core::primitive::array::ArrayVL;
+#use std_core::primitive::array::arrayvl_new;
+#use std_core::primitive::array::array_free;
+#use std_core::primitive::array::array_get;
+#use std_core::primitive::array::array_len;
+#use std_core::primitive::f32::f32;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_sub;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_lt;
+#use std_core::primitive::i32::i32_gte;
+#use std_core::primitive::i32::i32_from_i64;
+#use std_core::primitive::i64::i64_add;
+#use std_core::primitive::i64::i64_sub;
+#use std_core::primitive::i64::i64_div;
+#use std_core::primitive::i64::i64_lt;
+#use std_core::primitive::i64::i64_gte;
+#use std_core::primitive::i64::i64_from_i32;
+#use std_core::primitive::bool::bool_not;
+#use std_core::result::Result;
+#use std_safetensors::SafetensorsHeader;
+
+// Each node owns one array. Head and embedding are separate tensors; IDs do not own data.
+#pub #type PlamoHostWeights : Type[0] {
+    #pub empty : PlamoHostWeights,
+    #pub tensor : i32 -> ArrayVL f32 -> PlamoHostWeights -> PlamoHostWeights,
+}
+#pub #type PlamoLoadError : Type[0] {
+    #pub header : PlamoLoadError,
+    #pub schema : PlamoLoadError,
+    #pub io : i32 -> PlamoLoadError,
+    #pub eof : PlamoLoadError,
+    #pub trailing : PlamoLoadError,
+    #pub nonfinite : PlamoLoadError,
+}
+#pub #fn plamo_host_weights_free : (weights : PlamoHostWeights) -> () {
+    #loop (weights : PlamoHostWeights = weights) {
+        #match weights {
+            PlamoHostWeights::empty =>
+                {
+                    #break ();
+                },
+            PlamoHostWeights::tensor _ values tail =>
+                {
+                    array_free values;
+                    #continue tail;
+                },
+        };
+    }
+}
+#fn reverse_weights : (weights : PlamoHostWeights) -> PlamoHostWeights {
+    #loop
+        (weights : PlamoHostWeights = weights)
+        (result : PlamoHostWeights = PlamoHostWeights::empty)
+    {
+        #match weights {
+            PlamoHostWeights::empty =>
+                {
+                    #break result;
+                },
+            PlamoHostWeights::tensor id values tail =>
+                {
+                    #continue tail (PlamoHostWeights::tensor id values result);
+                },
+        };
+    }
+}
+// IDs and offsets must exist. Owners move through nodes; no F32 data is copied.
+#pub #fn plamo_host_weight_sample : (weights : PlamoHostWeights) ->
+    (id : i32) ->
+    (offset : i32) ->
+    (PlamoHostWeights, f32) {
+    #let (weights, value) = #loop
+        (weights : PlamoHostWeights = weights)
+        (reversed : PlamoHostWeights = PlamoHostWeights::empty)
+        (value : f32 = 0.0f32)
+    {
+        #match weights {
+            PlamoHostWeights::empty =>
+                {
+                    #break (reversed, value);
+                },
+            PlamoHostWeights::tensor actual values tail =>
+                {
+                    #let (values, value) = #if i32_eq actual id { array_get values offset } #else {
+                        (values, value)
+                    };
+                    #continue tail (PlamoHostWeights::tensor actual values reversed) value;
+                },
+        };
+    };
+    (reverse_weights weights, value)
+}
+#pub #fn plamo_host_weights_bytes : (weights : PlamoHostWeights) -> (PlamoHostWeights, i64) {
+    #let (weights, bytes) = #loop
+        (weights : PlamoHostWeights = weights)
+        (reversed : PlamoHostWeights = PlamoHostWeights::empty)
+        (total : i64 = 0i64)
+    {
+        #match weights {
+            PlamoHostWeights::empty =>
+                {
+                    #break (reversed, total);
+                },
+            PlamoHostWeights::tensor id values tail =>
+                {
+                    #let (values, length) = array_len values;
+                    #let bytes = i64_from_i32 length;
+                    #let size = i64_add (i64_add bytes bytes) (i64_add bytes bytes);
+                    #continue
+                        tail
+                        (PlamoHostWeights::tensor id values reversed)
+                        (i64_add total size);
+                },
+        };
+    };
+    (reverse_weights weights, bytes)
+}
+// Schema and physical ordering remain model-specific; byte IO is shared.
+#pub #fn payload_error : (error : std_safetensors::SafetensorsPayloadError) -> PlamoLoadError {
+    #match error {
+        std_safetensors::SafetensorsPayloadError::open_failed code => PlamoLoadError::io code,
+        std_safetensors::SafetensorsPayloadError::read_failed code => PlamoLoadError::io code,
+        std_safetensors::SafetensorsPayloadError::unexpected_eof => PlamoLoadError::eof,
+        std_safetensors::SafetensorsPayloadError::trailing_bytes => PlamoLoadError::trailing,
+        std_safetensors::SafetensorsPayloadError::invalid_header => PlamoLoadError::schema,
+        std_safetensors::SafetensorsPayloadError::invalid_index => PlamoLoadError::schema,
+        std_safetensors::SafetensorsPayloadError::unsupported_dtype => PlamoLoadError::schema,
+        std_safetensors::SafetensorsPayloadError::missing_tensor => PlamoLoadError::schema,
+        std_safetensors::SafetensorsPayloadError::duplicate_tensor => PlamoLoadError::schema,
+        std_safetensors::SafetensorsPayloadError::capacity_exceeded => PlamoLoadError::schema,
+        std_safetensors::SafetensorsPayloadError::invalid_selection => PlamoLoadError::schema,
+    }
+}
+#pub #fn skip_bytes : (fd : FileDescriptor) ->
+    (amount : i64) ->
+    (FileDescriptor, Result () PlamoLoadError)
+    #with IO
+{
+    #let (fd, result) <- std_safetensors::safetensors_skip_bytes fd amount;
+    #let result = #match result {
+        Result::ok _ _ _ => Result::ok () PlamoLoadError (),
+        Result::err _ _ error => Result::err () PlamoLoadError (payload_error error),
+    };
+    (fd, result)
+}
+
+// The validated header describes these exact ranges. Find the next tensor in
+// file order without relying on its canonical ID or allocating a second index.
+#pub #fn next_tensor : (position : i64) -> (i32, i64, i64) {
+    #loop
+        (id : i32 = 0i32)
+        (chosen : i32 = -1i32)
+        (start : i64 = schema_payload_len ())
+        (end : i64 = schema_payload_len ())
+    {
+        #if i32_gte id 163i32 {
+            #break (chosen, start, end);
+        };
+        #let candidate = schema_start id;
+        #if bool_and (i64_gte candidate position) (i64_lt candidate start) {
+            #continue (i32_add id 1i32) id candidate (schema_end id);
+        };
+        #continue (i32_add id 1i32) chosen start end;
+    }
+}
+#fn read_tensor : (fd : FileDescriptor) ->
+    (values : ArrayVL f32) ->
+    (width : i32) ->
+    (FileDescriptor, ArrayVL f32, Result i32 PlamoLoadError)
+    #with IO
+{
+    #let (fd, values, result) <- std_safetensors::safetensors_read_tensor_into
+        fd
+        values
+        width
+        std_safetensors::SafetensorsValuePolicy::finite_only;
+    #let result = #match result {
+        Result::ok _ _ count => Result::ok i32 PlamoLoadError count,
+        Result::err _ _ error =>
+            #match error {
+                std_safetensors::SafetensorsCheckedError::payload error =>
+                    Result::err i32 PlamoLoadError (payload_error error),
+                std_safetensors::SafetensorsCheckedError::nonfinite =>
+                    Result::err i32 PlamoLoadError PlamoLoadError::nonfinite,
+            },
+    };
+    (fd, values, result)
+}
+
+// The fixed owned validator establishes names/dtypes/shapes/ranges before any
+// tensor allocation. Read in physical order and publish canonical owners only
+// after the complete payload and EOF pass.
+#fn load_plan : (fd : FileDescriptor) -> Result PlamoHostWeights PlamoLoadError #with IO {
+    #let (fd, weights, result) <- #loop
+        (fd : FileDescriptor = fd)
+        (weights : PlamoHostWeights = PlamoHostWeights::empty)
+        (position : i64 = 0i64)
+        (loaded : i32 = 0i32)
+    {
+        #if i32_eq loaded 163i32 {
+            #let (fd, result) <- std_safetensors::safetensors_expect_eof fd;
+            #let result = #match result {
+                Result::ok _ _ _ => Result::ok () PlamoLoadError (),
+                Result::err _ _ e => Result::err () PlamoLoadError (payload_error e),
+            };
+            #break (fd, weights, result);
+        };
+        #let (chosen, start, end) = next_tensor position;
+        #if i32_lt chosen 0i32 {
+            #break (fd, weights, Result::err () PlamoLoadError PlamoLoadError::schema);
+        };
+        #let (fd, result) <- skip_bytes fd (i64_sub start position);
+        #match result {
+            Result::err _ _ e =>
+                {
+                    #break (fd, weights, Result::err () PlamoLoadError e);
+                },
+            Result::ok _ _ _ =>
+                {
+                    #let values = arrayvl_new f32 (i32_from_i64 (i64_div (i64_sub end start) 2i64));
+                    #let (fd, values, result) <- read_tensor fd values 2i32;
+                    #match result {
+                        Result::err _ _ e =>
+                            {
+                                array_free values;
+                                #break (fd, weights, Result::err () PlamoLoadError e);
+                            },
+                        Result::ok _ _ _ =>
+                            {
+                                #continue
+                                    fd
+                                    (PlamoHostWeights::tensor chosen values weights)
+                                    end
+                                    (i32_add loaded 1i32);
+                            },
+                    };
+                },
+        };
+    };
+    #let _ <- IO::sys_close fd;
+    #match result {
+        Result::ok _ _ _ => Result::ok PlamoHostWeights PlamoLoadError (canonical_order weights),
+        Result::err _ _ e =>
+            {
+                plamo_host_weights_free weights;
+                Result::err PlamoHostWeights PlamoLoadError e
+            },
+    }
+}
+#fn validate_header : (fd : FileDescriptor) -> (FileDescriptor, Result () PlamoLoadError) #with IO {
+    #let (fd, read) <- read_header fd;
+    #match read {
+        Result::err _ _ e => (fd, Result::err () PlamoLoadError e),
+        Result::ok _ _ header =>
+            #match header {
+                SafetensorsHeader::header bytes length =>
+                    {
+                        #let (bytes, valid) = plamo-weights::header::validate
+                            bytes
+                            (i32_sub length 8i32);
+                        array_free bytes;
+                        (
+                            fd,
+                            #if valid { Result::ok () PlamoLoadError () } #else {
+                                Result::err () PlamoLoadError PlamoLoadError::schema
+                            }
+                        )
+                    },
+            },
+    }
+}
+
+// The successful descriptor is positioned at the payload of the same file.
+#pub #fn open_checkpoint : (path : PathBuf) -> Result FileDescriptor PlamoLoadError #with IO {
+    #let (path, opened) <- IO::sys_open path 0i32 0i32;
+    pathbuf_free path;
+    #match opened {
+        Result::err _ _ code => Result::err FileDescriptor PlamoLoadError (PlamoLoadError::io code),
+        Result::ok _ _ fd =>
+            {
+                #let (fd, result) <- validate_header fd;
+                #match result {
+                    Result::err _ _ error =>
+                        {
+                            #let _ <- IO::sys_close fd;
+                            Result::err FileDescriptor PlamoLoadError error
+                        },
+                    Result::ok _ _ _ => Result::ok FileDescriptor PlamoLoadError fd,
+                }
+            },
+    }
+}
+
+#pub #fn plamo_load_weights : (path : PathBuf) -> Result PlamoHostWeights PlamoLoadError #with IO {
+    #let opened <- open_checkpoint path;
+    #match opened {
+        Result::err _ _ error => Result::err PlamoHostWeights PlamoLoadError error,
+        Result::ok _ _ fd => load_plan fd,
+    }
+}
+
+// Canonical order is independent of physical checkpoint order. Move array
+// owners through nodes without copying payloads or aliasing embedding/head.
+#fn canonical_order : (weights : PlamoHostWeights) -> PlamoHostWeights {
+    #loop
+        (input : PlamoHostWeights = weights)
+        (sorted : PlamoHostWeights = PlamoHostWeights::empty)
+    {
+        #match input {
+            PlamoHostWeights::empty =>
+                {
+                    #break sorted;
+                },
+            PlamoHostWeights::tensor id values tail =>
+                {
+                    #let (prefix, rest) = #loop
+                        (rest : PlamoHostWeights = sorted)
+                        (prefix : PlamoHostWeights = PlamoHostWeights::empty)
+                    {
+                        #match rest {
+                            PlamoHostWeights::empty =>
+                                {
+                                    #break (prefix, PlamoHostWeights::empty);
+                                },
+                            PlamoHostWeights::tensor other data next =>
+                                {
+                                    #if i32_lt other id {
+                                        #continue next (PlamoHostWeights::tensor other data prefix);
+                                    };
+                                    #break (prefix, PlamoHostWeights::tensor other data next);
+                                },
+                        };
+                    };
+                    #let sorted = #loop
+                        (prefix : PlamoHostWeights = prefix)
+                        (rest : PlamoHostWeights = PlamoHostWeights::tensor id values rest)
+                    {
+                        #match prefix {
+                            PlamoHostWeights::empty =>
+                                {
+                                    #break rest;
+                                },
+                            PlamoHostWeights::tensor other data next =>
+                                {
+                                    #continue next (PlamoHostWeights::tensor other data rest);
+                                },
+                        };
+                    };
+                    #continue tail sorted;
+                },
+        };
+    }
+}
+
+// Checked nonnegative signed-64-bit F32 budget. Never add before checking room.
+#pub #fn plamo_weight_budget_add : (total : i64) -> (elements : i64) -> Result i64 () {
+    #if i64_lt total 0i64 { Result::err i64 () () } #else {
+        #if i64_lt elements 0i64 { Result::err i64 () () } #else {
+            #if i64_gt elements (i64_div (i64_sub 9223372036854775807i64 total) 4i64) {
+                Result::err i64 () ()
+            } #else { Result::ok i64 () (i64_add total (i64_mul elements 4i64)) }
+        }
+    }
+}
+// Consume exactly one array owner; missing/already-taken IDs return an error.
+// The rest of the collection is returned on both paths, without payload copies.
+#pub #fn plamo_host_weight_take : (weights : PlamoHostWeights) ->
+    (id : i32) ->
+    (PlamoHostWeights, Result (ArrayVL f32) ()) {
+    #let (rest, prefix, result) = #loop
+        (rest : PlamoHostWeights = weights)
+        (prefix : PlamoHostWeights = PlamoHostWeights::empty)
+    {
+        #match rest {
+            PlamoHostWeights::empty =>
+                {
+                    #break (PlamoHostWeights::empty, prefix, Result::err (ArrayVL f32) () ());
+                },
+            PlamoHostWeights::tensor actual values tail =>
+                {
+                    #if i32_eq actual id {
+                        #break (tail, prefix, Result::ok (ArrayVL f32) () values);
+                    };
+                    #continue tail (PlamoHostWeights::tensor actual values prefix);
+                },
+        };
+    };
+    #let rest = #loop (prefix : PlamoHostWeights = prefix) (rest : PlamoHostWeights = rest) {
+        #match prefix {
+            PlamoHostWeights::empty =>
+                {
+                    #break rest;
+                },
+            PlamoHostWeights::tensor actual values tail =>
+                {
+                    #continue tail (PlamoHostWeights::tensor actual values rest);
+                },
+        };
+    };
+    (rest, result)
+}
+
+// Read header and payload from one descriptor. Never reopen a mutable path.
+#use std_core::primitive::array::array_set;
+#use std_core::primitive::i32::i32_mul;
+#use std_core::primitive::i32::i32_gt;
+#use std_core::primitive::i32::i32_from_u8;
+#fn read_exact : (fd : FileDescriptor) ->
+    (out : ArrayVL u8) ->
+    (n : i32) ->
+    (FileDescriptor, ArrayVL u8, Result () PlamoLoadError)
+    #with IO
+{
+    #let (fd, out, scratch, result) <- #loop
+        (fd : FileDescriptor = fd)
+        (out : ArrayVL u8 = out)
+        (scratch : ArrayVL u8 = arrayvl_new u8 4096i32)
+        (p : i32 = 0i32)
+    {
+        #if i32_gte p n {
+            #break (fd, out, scratch, Result::ok () PlamoLoadError ());
+        };
+        #let left = i32_sub n p;
+        #let request = #if i32_gt left 4096i32 { 4096i32 } #else { left };
+        #let (fd, scratch, k) <- IO::sys_read fd scratch request;
+        #if i32_lt k 0i32 {
+            #break (fd, out, scratch, Result::err () PlamoLoadError (PlamoLoadError::io k));
+        };
+        #if i32_eq k 0i32 {
+            #break (fd, out, scratch, Result::err () PlamoLoadError PlamoLoadError::eof);
+        };
+        #let (out, scratch) = #loop
+            (out : ArrayVL u8 = out)
+            (scratch : ArrayVL u8 = scratch)
+            (i : i32 = 0i32)
+        {
+            #if i32_gte i k {
+                #break (out, scratch);
+            };
+            #let (scratch, b) = array_get scratch i;
+            #continue (array_set out (i32_add p i) b) scratch (i32_add i 1i32);
+        };
+        #continue fd out scratch (i32_add p k);
+    };
+    array_free scratch;
+    (fd, out, result)
+}
+#fn read_header : (fd : FileDescriptor) -> (FileDescriptor, Result SafetensorsHeader PlamoLoadError)
+    #with IO
+{
+    #let (fd, prefix, result) <- read_exact fd (arrayvl_new u8 8i32) 8i32;
+    #match result {
+        Result::err _ _ error =>
+            {
+                array_free prefix;
+                (fd, Result::err SafetensorsHeader PlamoLoadError error)
+            },
+        Result::ok _ _ _ =>
+            {
+                // Reject before accumulation can overflow; cap header at one MiB.
+                #let (prefix, n) = #loop
+                    (prefix : ArrayVL u8 = prefix)
+                    (i : i32 = 7i32)
+                    (n : i32 = 0i32)
+                {
+                    #if i32_lt i 0i32 {
+                        #break (prefix, n);
+                    };
+                    #let (prefix, b) = array_get prefix i;
+                    #let n = i32_add (i32_mul n 256i32) (i32_from_u8 b);
+                    #if i32_gt n 1048576i32 {
+                        #break (prefix, -1i32);
+                    };
+                    #continue prefix (i32_sub i 1i32) n;
+                };
+                array_free prefix;
+                #if i32_lt n 1i32 {
+                    (fd, Result::err SafetensorsHeader PlamoLoadError PlamoLoadError::header)
+                } #else {
+                    #let (fd, bytes, result) <- read_exact fd (arrayvl_new u8 n) n;
+                    #match result {
+                        Result::err _ _ error =>
+                            {
+                                array_free bytes;
+                                (fd, Result::err SafetensorsHeader PlamoLoadError error)
+                            },
+                        Result::ok _ _ _ =>
+                            (
+                                fd,
+                                Result::ok
+                                    SafetensorsHeader
+                                    PlamoLoadError
+                                    (SafetensorsHeader::header bytes (i32_add n 8i32))
+                            ),
+                    }
+                }
+            },
+    }
+}

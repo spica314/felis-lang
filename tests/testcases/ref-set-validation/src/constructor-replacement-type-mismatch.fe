@@ -10,9 +10,7 @@
     err : i32 -> LocalResult,
 }
 
-#fn replace_option : (option : LocalOption) -> LocalOption {
-    LocalResult::ok 2i32
-}
+#fn replace_option : (option : LocalOption) -> LocalOption { LocalResult::ok 2i32 }
 
 #entrypoint main;
 

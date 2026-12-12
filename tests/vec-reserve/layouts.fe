@@ -1,0 +1,150 @@
+#use std_core::primitive::array::Array;
+#use std_core::primitive::array::ArrayVL;
+#use std_core::primitive::array::array_new;
+#use std_core::primitive::array::arrayvl_new;
+#use std_core::primitive::array::arrayvl_resize;
+#use std_core::primitive::array::array_set;
+#use std_core::primitive::array::array_len;
+#use std_core::primitive::array::array_free;
+#use std_core::primitive::array::array_share_get;
+#use std_core::primitive::array::array_share_clone;
+#use std_core::primitive::rc::Rc;
+#use std_core::primitive::rc::rc_new;
+#use std_core::primitive::rc::rc_share;
+#use std_core::primitive::rc::rc_read;
+#use std_core::primitive::rc::rc_release;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_gte;
+#use std_core::primitive::vec::Vec;
+#use std_core::primitive::vec::vec_new;
+#use std_core::primitive::vec::vec_push;
+#use std_core::primitive::vec::vec_set;
+#use std_core::primitive::vec::vec_len;
+#use std_core::primitive::vec::vec_capacity;
+#use std_core::primitive::vec::vec_arrayvl;
+#use std_core::primitive::vec::vec_free;
+#use std_core::primitive::vec::vec_share_get;
+#use std_core::primitive::vec::vec_share_copy_into;
+#use reserve-test::seed;
+#fn seed : Rc i32 { rc_new i32 37i32 }
+#struct Cell : Type[0] { child : Rc i32, stamp : i32, }
+#type Chain : Type[0] { end : Chain, next : Rc i32 -> Rc Chain -> Chain, }
+#type Holder : Type[0] { empty : Holder, nested : Rc Cell -> Holder, }
+#bind_builtin "rc_read:Chain" #as chain_read;
+#bind_builtin "rc_read:Holder" #as holder_read;
+#bind_builtin "rc_read:Cell" #as cell_read;
+#struct Bundle : Type[0] { p : Rc Chain, }
+#fn pass : (p : Rc Chain) -> (n : i32) -> Rc Chain {
+    #let Bundle { p = p } = Bundle { p = p };
+    #if i32_eq n 0i32 { p } #else { pass p (i32_add n -1i32) }
+}
+// Capture an imported child and merge actual owner/alias payloads on return.
+#fn make_chain : (n : i32) -> Rc Chain {
+    #if i32_eq n 0i32 {
+        rc_new Chain (Chain::next seed (rc_new Chain Chain::end))
+    } #else {
+        rc_new Chain (Chain::next (rc_new i32 5i32) (rc_new Chain Chain::end))
+    }
+}
+#fn finish_chain : (c : Chain) -> i32 {
+    #match c {
+        Chain::end => 0i32,
+        Chain::next child tail => {
+            #let (child,n) = rc_read i32 child;
+            rc_release i32 child;
+            #let (tail,c) = chain_read tail;
+            rc_release Chain tail;
+            i32_add n (finish_chain c)
+        },
+    }
+}
+#fn check : (actual : i32) -> (expected : i32) -> i32 { #if i32_eq actual expected { 0i32 } #else { 1i32 } }
+#use std_core::primitive::vec::vec_reserve;
+#entrypoint main;
+#fn main : () #with IO {
+    // The same nominal ADT and pointer layout contain different child rights.
+    #let borrowed = make_chain 0i32;
+    #let owned = make_chain 1i32;
+    #let a = array_new (Rc Chain) 3i32;
+    #let a = array_set a 0i32 borrowed;
+    #let a = array_set a 2i32 owned;
+    #let (a,b) = array_share_clone a;
+    #let (a,p) = array_share_get a 0i32;
+    #let p = pass p 2i32;
+    #let p = #loop (p : Rc Chain = p) (n : i32 = 2i32) {
+        #if i32_eq n 0i32 { #break p; } #else { #continue p (i32_add n -1i32); }
+    };
+    array_free a;
+    #let (p,c) = chain_read p;
+    rc_release Chain p;
+    #let errors = check (finish_chain c) 37i32;
+    #let (b,p) = array_share_get b 2i32;
+    #let p = #if i32_eq errors 0i32 { p } #else { p };
+    array_free b;
+    #let (p,c) = chain_read p;
+    rc_release Chain p;
+    #let errors = i32_add errors (check (finish_chain c) 5i32);
+    #let v = vec_push (Rc Chain) (vec_new (Rc Chain) 0i32) (make_chain 0i32);
+    #let v = vec_push (Rc Chain) v (make_chain 1i32);
+    #let v = vec_reserve (Rc Chain) v 9i32;
+    #let v = vec_reserve (Rc Chain) v 0i32;
+    #let (v,p) = vec_share_get (Rc Chain) v 1i32;
+    #let (p,c) = chain_read p;
+    rc_release Chain p;
+    #let errors = i32_add errors (check (finish_chain c) 5i32);
+    vec_free (Rc Chain) v;
+    // Vec growth, overwrite, shared copy and a tagged nested parent.
+    #let v = vec_new (Rc Holder) 0i32;
+    #let v = vec_push (Rc Holder) v (rc_new Holder (Holder::nested (rc_new Cell (Cell { child = seed, stamp = 7i32 }))));
+    #let v = vec_push (Rc Holder) v (rc_new Holder Holder::empty);
+    #let v = vec_set (Rc Holder) v 1i32 (rc_new Holder (Holder::nested (rc_new Cell (Cell { child = rc_new i32 5i32, stamp = 9i32 }))));
+    #let v = vec_reserve (Rc Holder) v 7i32;
+    #let v = vec_reserve (Rc Holder) v 0i32;
+    #let w = arrayvl_new (Rc Holder) 2i32;
+    #let (v,w) = vec_share_copy_into (Rc Holder) v w;
+    #let (v,p) = vec_share_get (Rc Holder) v 0i32;
+    vec_free (Rc Holder) v;
+    array_free w;
+    #let (p,h) = holder_read p;
+    rc_release Holder p;
+    #let errors = #match h {
+        Holder::empty => i32_add errors 1i32,
+        Holder::nested c => {
+            #let (c,cell) = cell_read c;
+            rc_release Cell c;
+            #let Cell { child = child, stamp = stamp } = cell;
+            #let (child,n) = rc_read i32 child;
+            rc_release i32 child;
+            i32_add errors (i32_add (check n 37i32) (check stamp 7i32))
+        },
+    };
+    // Mixed sparse ArrayVL: resize removes only the actual owning suffix.
+    #let a = arrayvl_new (Rc Cell) 4i32;
+    #let a = array_set a 0i32 (rc_new Cell (Cell { child = seed, stamp = 7i32 }));
+    #let a = array_set a 3i32 (rc_new Cell (Cell { child = rc_new i32 9i32, stamp = 9i32 }));
+    #let (a,p) = array_share_get a 0i32;
+    #let a = arrayvl_resize a 2i32;
+    #let a = arrayvl_resize a 5i32;
+    #let a = array_set a 4i32 (rc_new Cell (Cell { child = rc_new i32 11i32, stamp = 11i32 }));
+    array_free a;
+    #let (p,cell) = cell_read p;
+    rc_release Cell p;
+    #let (child,n) = rc_read i32 cell.child;
+    rc_release i32 child;
+    #let errors = i32_add errors (check n 37i32);
+    // Tuple payloads retain per-object callbacks across mixed replacements.
+    #let a = arrayvl_new (Rc (Rc i32,i32)) 3i32;
+    #let a = array_set a 0i32 (rc_new (Rc i32,i32) (seed,7i32));
+    #let a = array_set a 2i32 (rc_new (Rc i32,i32) ((rc_new i32 9i32),9i32));
+    #let (a,b) = array_share_clone a;
+    #let (b,p) = array_share_get b 0i32;
+    #let a = array_set a 0i32 (rc_new (Rc i32,i32) ((rc_new i32 13i32),13i32));
+    #let b = array_set b 2i32 (rc_new (Rc i32,i32) (seed,17i32));
+    array_free a; array_free b;
+    rc_release (Rc i32,i32) p;
+    // Each alias child survived every container and parent cleanup above.
+    #let (s,n) = rc_read i32 seed;
+    rc_release i32 s;
+    #let _ : () <- IO::sys_exit (i32_add errors (check n 37i32)); ()
+}

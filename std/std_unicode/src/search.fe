@@ -1,0 +1,53 @@
+// Original search and adapter code: MIT OR Apache-2.0.
+#use std_core::primitive::array::ArrayVL;
+#use std_core::primitive::array::arrayvl_new;
+#use std_core::primitive::array::array_set;
+#use std_core::primitive::static_bytes::StaticBytes;
+#use std_core::primitive::static_bytes::static_bytes_get;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_sub;
+#use std_core::primitive::i32::i32_mul;
+#use std_core::primitive::i32::i32_div;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_lt;
+#use std_core::primitive::i32::i32_gt;
+#use std_core::primitive::i32::i32_gte;
+#use std_core::primitive::i32::i32_from_u8;
+#fn value : (encoded : StaticBytes) -> (index : i32) -> i32 {
+    #loop (j : i32 = 0i32) (v : i32 = 0i32) {
+        #if i32_eq j 6i32 {
+            #break v;
+        };
+        #let c = i32_from_u8 (static_bytes_get encoded (i32_add (i32_mul index 6i32) j));
+        #let digit = #if i32_lt c 58i32 { i32_sub c 48i32 } #else { i32_sub c 87i32 };
+        #continue (i32_add j 1i32) (i32_add (i32_mul v 16i32) digit);
+    }
+}
+#pub #fn lookup : (encoded : StaticBytes) -> (count : i32) -> (cp : i32) -> i32 {
+    #if i32_lt cp 0i32 { 0i32 } #else {
+        #if i32_gt cp 1114111i32 { 0i32 } #else {
+            #loop (low : i32 = 0i32) (high : i32 = count) {
+                #if i32_gte low high {
+                    #break 0i32;
+                };
+                #let mid = i32_div (i32_add low high) 2i32;
+                #let index = i32_mul mid 3i32;
+                #if i32_lt cp (value encoded index) {
+                    #continue low mid;
+                };
+                #if i32_gt cp (value encoded (i32_add index 1i32)) {
+                    #continue (i32_add mid 1i32) high;
+                };
+                #break value encoded (i32_add index 2i32);
+            }
+        }
+    }
+}
+#pub #fn ranges : (encoded : StaticBytes) -> (count : i32) -> ArrayVL i32 {
+    #loop (out : ArrayVL i32 = arrayvl_new i32 (i32_mul count 3i32)) (i : i32 = 0i32) {
+        #if i32_eq i (i32_mul count 3i32) {
+            #break out;
+        };
+        #continue (array_set out i (value encoded i)) (i32_add i 1i32);
+    }
+}

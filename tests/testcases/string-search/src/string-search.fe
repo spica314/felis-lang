@@ -1,0 +1,283 @@
+#use std_core::string::String;
+#use std_core::string::string_from_static;
+#use std_core::string::string_new;
+#use std_core::string::string_push_u8;
+#use std_core::string::string_free;
+#use std_core::string::string_eq;
+#use std_core::string::string_starts_with;
+#use std_core::string::string_ends_with;
+#use std_core::string::string_find;
+#use std_core::string::string_find_u8;
+#use std_core::string::mark_string_eq;
+#use std_core::string::mark_string_starts_with;
+#use std_core::string::mark_string_starts_with_at;
+#use std_core::primitive::static_bytes::StaticBytes;
+#use std_core::primitive::bool::bool_not;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::option::Option;
+#use std_core::io::IO;
+#entrypoint main;
+
+#fn position : (value : Option i32) -> i32 {
+    #match value {
+        Option::some _ found => found,
+        Option::none _ => -1i32,
+    }
+}
+
+#fn check_find : (source_original : StaticBytes) ->
+    (needle_original : StaticBytes) ->
+    (start : i32) ->
+    (expected : i32) ->
+    bool {
+    #let (source, needle, found) = string_find
+        (string_from_static source_original)
+        (string_from_static needle_original)
+        start;
+    // Reading the returned owners also confirms the comparison did not alter bytes.
+    #let (source, original, equal) = string_eq source (string_from_static source_original);
+    string_free source;
+    string_free original;
+    #let (needle, original, needle_equal) = string_eq needle (string_from_static needle_original);
+    string_free needle;
+    string_free original;
+    std_core::primitive::bool::bool_and
+        equal
+        (std_core::primitive::bool::bool_and needle_equal (i32_eq (position found) expected))
+}
+
+#fn check_eq : (left : StaticBytes) -> (right : StaticBytes) -> (expected : bool) -> bool {
+    #let (left, right, result) = string_eq (string_from_static left) (string_from_static right);
+    #let (left, right, old) = mark_string_eq left right;
+    #let parity = #if result { i32_eq old 1i32 } #else { i32_eq old 0i32 };
+    string_free left;
+    string_free right;
+    std_core::primitive::bool::bool_and parity (#if result { expected } #else { bool_not expected })
+}
+
+#fn check_prefix : (left : StaticBytes) -> (right : StaticBytes) -> (expected : bool) -> bool {
+    #let (left, right, result) = string_starts_with
+        (string_from_static left)
+        (string_from_static right);
+    #let (left, right, old) = mark_string_starts_with left right;
+    #let parity = #if result { i32_eq old 1i32 } #else { i32_eq old 0i32 };
+    string_free left;
+    string_free right;
+    std_core::primitive::bool::bool_and parity (#if result { expected } #else { bool_not expected })
+}
+
+#fn check_suffix : (left : StaticBytes) -> (right : StaticBytes) -> (expected : bool) -> bool {
+    #let (left, right, result) = string_ends_with
+        (string_from_static left)
+        (string_from_static right);
+    #let parity = std_core::primitive::bool::true;
+    string_free left;
+    string_free right;
+    std_core::primitive::bool::bool_and parity (#if result { expected } #else { bool_not expected })
+}
+
+#fn check_byte : (start : i32) -> (expected : i32) -> bool {
+    // Capacity is 12, logical length is 3: the unused tail must not match zero.
+    #let source = string_push_u8
+        (string_push_u8 (string_push_u8 (string_new 12i32) 255u8) 0u8)
+        255u8;
+    #let (source, found) = string_find_u8 source 0u8 start;
+    #let (source, needle, binary) = string_find
+        source
+        (string_push_u8 (string_push_u8 (string_new 8i32) 0u8) 255u8)
+        0i32;
+    #let (source, suffix, suffix_match) = string_ends_with
+        source
+        (string_push_u8 (string_new 4i32) 255u8);
+    string_free source;
+    string_free needle;
+    string_free suffix;
+    std_core::primitive::bool::bool_and
+        suffix_match
+        (
+            std_core::primitive::bool::bool_and
+                (i32_eq (position found) expected)
+                (i32_eq (position binary) 1i32)
+        )
+}
+
+#fn main : () #with IO {
+    #if check_eq "" "" true { () } #else {
+        #let _ : () <- IO::sys_exit 1i32;
+        ()
+    };
+    #if check_eq "abc" "abc" true { () } #else {
+        #let _ : () <- IO::sys_exit 2i32;
+        ()
+    };
+    #if check_eq "abc" "xbc" false { () } #else {
+        #let _ : () <- IO::sys_exit 3i32;
+        ()
+    };
+    #if check_eq "abc" "abx" false { () } #else {
+        #let _ : () <- IO::sys_exit 4i32;
+        ()
+    };
+    #if check_eq "abc" "ab" false { () } #else {
+        #let _ : () <- IO::sys_exit 5i32;
+        ()
+    };
+    #if check_eq "" "a" false { () } #else {
+        #let _ : () <- IO::sys_exit 6i32;
+        ()
+    };
+    #if check_prefix "" "" true { () } #else {
+        #let _ : () <- IO::sys_exit 7i32;
+        ()
+    };
+    #if check_prefix "abc" "" true { () } #else {
+        #let _ : () <- IO::sys_exit 8i32;
+        ()
+    };
+    #if check_prefix "ab" "abc" false { () } #else {
+        #let _ : () <- IO::sys_exit 9i32;
+        ()
+    };
+    #if check_prefix "" "a" false { () } #else {
+        #let _ : () <- IO::sys_exit 10i32;
+        ()
+    };
+    #if check_prefix "abc" "abc" true { () } #else {
+        #let _ : () <- IO::sys_exit 11i32;
+        ()
+    };
+    #if check_prefix "abc" "x" false { () } #else {
+        #let _ : () <- IO::sys_exit 12i32;
+        ()
+    };
+    #if check_prefix "abc" "ab" true { () } #else {
+        #let _ : () <- IO::sys_exit 13i32;
+        ()
+    };
+    #if check_suffix "" "" true { () } #else {
+        #let _ : () <- IO::sys_exit 14i32;
+        ()
+    };
+    #if check_suffix "abc" "" true { () } #else {
+        #let _ : () <- IO::sys_exit 15i32;
+        ()
+    };
+    #if check_suffix "ab" "abc" false { () } #else {
+        #let _ : () <- IO::sys_exit 16i32;
+        ()
+    };
+    #if check_suffix "" "a" false { () } #else {
+        #let _ : () <- IO::sys_exit 17i32;
+        ()
+    };
+    #if check_suffix "abc" "abc" true { () } #else {
+        #let _ : () <- IO::sys_exit 18i32;
+        ()
+    };
+    #if check_suffix "abc" "x" false { () } #else {
+        #let _ : () <- IO::sys_exit 19i32;
+        ()
+    };
+    #if check_suffix "abc" "bc" true { () } #else {
+        #let _ : () <- IO::sys_exit 20i32;
+        ()
+    };
+    #if check_find "ababa" "aba" 0i32 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 21i32;
+        ()
+    };
+    #if check_find "ababa" "aba" 1i32 2i32 { () } #else {
+        #let _ : () <- IO::sys_exit 22i32;
+        ()
+    };
+    #if check_find "aaaaa" "aa" 2i32 2i32 { () } #else {
+        #let _ : () <- IO::sys_exit 23i32;
+        ()
+    };
+    #if check_find "abcdef" "ef" 0i32 4i32 { () } #else {
+        #let _ : () <- IO::sys_exit 24i32;
+        ()
+    };
+    #if check_find "abcdef" "cd" 0i32 2i32 { () } #else {
+        #let _ : () <- IO::sys_exit 25i32;
+        ()
+    };
+    #if check_find "abc" "z" 0i32 -1i32 { () } #else {
+        #let _ : () <- IO::sys_exit 26i32;
+        ()
+    };
+    #if check_find "abc" "abcd" 0i32 -1i32 { () } #else {
+        #let _ : () <- IO::sys_exit 27i32;
+        ()
+    };
+    #if check_find "abc" "" 0i32 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 28i32;
+        ()
+    };
+    #if check_find "abc" "" 3i32 3i32 { () } #else {
+        #let _ : () <- IO::sys_exit 29i32;
+        ()
+    };
+    #if check_find "abc" "" -1i32 -1i32 { () } #else {
+        #let _ : () <- IO::sys_exit 30i32;
+        ()
+    };
+    #if check_find "abc" "" 4i32 -1i32 { () } #else {
+        #let _ : () <- IO::sys_exit 31i32;
+        ()
+    };
+    #if check_find "abc" "a" 3i32 -1i32 { () } #else {
+        #let _ : () <- IO::sys_exit 32i32;
+        ()
+    };
+    #if check_find "" "" 0i32 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 33i32;
+        ()
+    };
+    #if check_find "" "x" 0i32 -1i32 { () } #else {
+        #let _ : () <- IO::sys_exit 34i32;
+        ()
+    };
+    #if check_find "abc" "a" -2147483648i32 -1i32 { () } #else {
+        #let _ : () <- IO::sys_exit 35i32;
+        ()
+    };
+    #if check_find "abc" "a" 2147483647i32 -1i32 { () } #else {
+        #let _ : () <- IO::sys_exit 36i32;
+        ()
+    };
+    #if check_byte -1i32 -1i32 { () } #else {
+        #let _ : () <- IO::sys_exit 37i32;
+        ()
+    };
+    #if check_byte 0i32 1i32 { () } #else {
+        #let _ : () <- IO::sys_exit 38i32;
+        ()
+    };
+    #if check_byte 1i32 1i32 { () } #else {
+        #let _ : () <- IO::sys_exit 39i32;
+        ()
+    };
+    #if check_byte 2i32 -1i32 { () } #else {
+        #let _ : () <- IO::sys_exit 40i32;
+        ()
+    };
+    #if check_byte 3i32 -1i32 { () } #else {
+        #let _ : () <- IO::sys_exit 41i32;
+        ()
+    };
+    #if check_byte 4i32 -1i32 { () } #else {
+        #let _ : () <- IO::sys_exit 42i32;
+        ()
+    };
+    #if check_byte 2147483647i32 -1i32 { () } #else {
+        #let _ : () <- IO::sys_exit 43i32;
+        ()
+    };
+    #if check_byte -2147483648i32 -1i32 { () } #else {
+        #let _ : () <- IO::sys_exit 44i32;
+        ()
+    };
+    #let _ : () <- IO::sys_exit 0i32;
+    ()
+}

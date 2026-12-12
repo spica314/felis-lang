@@ -1,0 +1,12 @@
+// Original API and adapter code: MIT OR Apache-2.0.
+#use std_core::primitive::array::ArrayVL;
+#use std_core::primitive::bool::bool;
+#use std_core::primitive::i32::i32_eq;
+#use std_unicode::data16::encoded;
+#use std_unicode::data16::count;
+#pub #fn kind : (cp : i32) -> i32 { std_unicode::search::lookup (encoded ()) (count ()) cp }
+#pub #fn is_letter : (cp : i32) -> bool { i32_eq (kind cp) 1i32 }
+#pub #fn is_number : (cp : i32) -> bool { i32_eq (kind cp) 2i32 }
+#pub #fn is_white_space : (cp : i32) -> bool { i32_eq (kind cp) 3i32 }
+// Compatibility adapter: allocated once per tokenizer owner, never by predicates.
+#pub #fn ranges : (unit : ()) -> ArrayVL i32 { std_unicode::search::ranges (encoded ()) (count ()) }

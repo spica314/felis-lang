@@ -1,0 +1,96 @@
+#use std_core::string::String;
+#use std_core::primitive::vec::Vec;
+#use std_core::primitive::array::ArrayVL;
+#use std_core::primitive::array::arrayvl_new;
+#use std_core::primitive::array::array_free;
+#use std_core::primitive::rc::Rc;
+#use std_core::primitive::rc::rc_new;
+#use std_core::primitive::rc::rc_read;
+#use std_core::primitive::rc::rc_release;
+
+#type Bit : Type[0] {
+    zero : Bit,
+    one : i32 -> Bit,
+}
+#struct Pair : Type[0] {
+    text : String,
+    handle : Rc i32,
+}
+#type Choice : Type[0] {
+    wrap : (Bit, Pair) -> Choice,
+}
+
+#fn choose : (value : Choice) -> i32 {
+    #match value {
+        Choice::wrap (
+            Bit::zero,
+            Pair {
+                text = text,
+                handle = r
+            }
+        ) =>
+            {
+                array_free (std_core::string::string_as_arrayvl text);
+                rc_release i32 r;
+                0i32
+            },
+        Choice::wrap (
+            (Bit::one n),
+            Pair {
+                handle = r,
+                text = text
+            }
+        )
+            #if i32_eq n 0i32 =>
+            {
+                array_free (std_core::string::string_as_arrayvl text);
+                rc_release i32 r;
+                1i32
+            },
+        Choice::wrap (
+            (Bit::one n),
+            Pair {
+                handle = r,
+                text = text
+            }
+        )
+            #if i32_eq n 30i32 =>
+            {
+                #let (bytes, len) = std_core::primitive::array::array_len
+                    (std_core::string::string_as_arrayvl text);
+                array_free bytes;
+                #let (r, extra) = rc_read i32 r;
+                rc_release i32 r;
+                i32_add n (i32_add len extra)
+            },
+        Choice::wrap (
+            (Bit::one n),
+            Pair {
+                handle = r,
+                text = text
+            }
+        ) =>
+            {
+                // main stores a full two-byte string, so its backing length is the logical length.
+                #let (bytes, len) = std_core::primitive::array::array_len
+                    (std_core::string::string_as_arrayvl text);
+                array_free bytes;
+                #let (r, extra) = rc_read i32 r;
+                rc_release i32 r;
+                i32_add n (i32_add len extra)
+            },
+    }
+}
+
+#entrypoint main;
+#fn main : () #with IO {
+    #let text = std_core::string::string_from_vec
+        (std_core::primitive::vec::vec_from_arrayvl u8 (arrayvl_new u8 2i32) 2i32);
+    #let pair = Pair {
+        text = text,
+        handle = rc_new i32 5i32
+    };
+    #let n = choose (Choice::wrap (Bit::one 30i32, pair));
+    #let _ : () <- IO::sys_exit n;
+    ()
+}

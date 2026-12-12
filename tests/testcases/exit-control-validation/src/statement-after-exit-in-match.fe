@@ -11,9 +11,10 @@
 #fn main : () #with IO {
     #let flag : Flag = Flag::yes;
     #match flag {
-        Flag::yes => {
-            #let _ : () <- IO::sys_exit 1i32;
-        },
+        Flag::yes =>
+            {
+                #let _ : () <- IO::sys_exit 1i32;
+            },
         Flag::no => (),
     };
     #let unreachable : i32 = 2i32;

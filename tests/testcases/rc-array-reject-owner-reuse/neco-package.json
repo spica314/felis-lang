@@ -1,0 +1,6 @@
+{
+    "name": "rc-array-reject-owner-reuse",
+    "felis-bin-entrypoints": [
+        "src/rc-array-reject-owner-reuse.fe"
+    ]
+}

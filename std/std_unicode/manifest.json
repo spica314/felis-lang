@@ -1,0 +1,69 @@
+{
+  "unicode_version": "16.0.0",
+  "generator_version": 1,
+  "inputs": {
+    "14.0.0": {
+      "UnicodeData.txt": {
+        "url": "https://www.unicode.org/Public/14.0.0/ucd/UnicodeData.txt",
+        "sha256": "36018e68657fdcb3485f636630ffe8c8532e01c977703d2803f5b89d6c5feafb"
+      },
+      "PropList.txt": {
+        "url": "https://www.unicode.org/Public/14.0.0/ucd/PropList.txt",
+        "sha256": "6bddfdb850417a5bee6deff19290fd1b138589909afb50f5a049f343bf2c6722"
+      },
+      "CaseFolding.txt": {
+        "url": "https://www.unicode.org/Public/14.0.0/ucd/CaseFolding.txt",
+        "sha256": "a566cd48687b2cd897e02501118b2413c14ae86d318f9abbbba97feb84189f0f"
+      },
+      "ReadMe.txt": {
+        "url": "https://www.unicode.org/Public/14.0.0/ucd/ReadMe.txt",
+        "sha256": "7316825946e47cdfb77f6c9037c611d74d58b2e55761ea0d6dfa162fa07a926a"
+      }
+    },
+    "15.0.0": {
+      "UnicodeData.txt": {
+        "url": "https://www.unicode.org/Public/15.0.0/ucd/UnicodeData.txt",
+        "sha256": "806e9aed65037197f1ec85e12be6e8cd870fc5608b4de0fffd990f689f376a73"
+      },
+      "PropList.txt": {
+        "url": "https://www.unicode.org/Public/15.0.0/ucd/PropList.txt",
+        "sha256": "e05c0a2811d113dae4abd832884199a3ea8d187ee1b872d8240a788a96540bfd"
+      },
+      "CaseFolding.txt": {
+        "url": "https://www.unicode.org/Public/15.0.0/ucd/CaseFolding.txt",
+        "sha256": "cdd49e55eae3bbf1f0a3f6580c974a0263cb86a6a08daa10fbf705b4808a56f7"
+      },
+      "ReadMe.txt": {
+        "url": "https://www.unicode.org/Public/15.0.0/ucd/ReadMe.txt",
+        "sha256": "53672c0d0b5185e3cf04c8e970d544c3af81ae7c8eeba0b9cf6d355aa954ae1f"
+      }
+    },
+    "16.0.0": {
+      "UnicodeData.txt": {
+        "url": "https://www.unicode.org/Public/16.0.0/ucd/UnicodeData.txt",
+        "sha256": "ff58e5823bd095166564a006e47d111130813dcf8bf234ef79fa51a870edb48f"
+      },
+      "PropList.txt": {
+        "url": "https://www.unicode.org/Public/16.0.0/ucd/PropList.txt",
+        "sha256": "53d614508e2a0b2305a8aa21cd60d993de9326cdf65993660dfcce4503548583"
+      },
+      "CaseFolding.txt": {
+        "url": "https://www.unicode.org/Public/16.0.0/ucd/CaseFolding.txt",
+        "sha256": "6f1f9c588eb4a5c718d9e8f93b782685e5c7fec872cf05e8e6878053599e09bb"
+      },
+      "ReadMe.txt": {
+        "url": "https://www.unicode.org/Public/16.0.0/ucd/ReadMe.txt",
+        "sha256": "14cafa23788d3a20dd21d6b0cdcb8d6dab520781fcd9ad9392f3b88ea607e633"
+      }
+    }
+  },
+  "profiles": {
+    "category": "L/N/White_Space16.0.0",
+    "smollm2": "L14.0.0/N15.0.0/White_Space14.0.0"
+  },
+  "license": {
+    "url": "https://www.unicode.org/license.txt",
+    "retrieved_at": "2026-10-30",
+    "sha256": "e7a93b009565cfce55919a381437ac4db883e9da2126fa28b91d12732bc53d96"
+  }
+}

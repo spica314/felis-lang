@@ -1,0 +1,7 @@
+{
+    "name": "counter_example",
+    "dependencies": {
+        "finite_model": { "workspace": true }
+    },
+    "felis-test-entrypoints": ["src/counter-test.fe"]
+}

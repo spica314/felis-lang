@@ -1,0 +1,97 @@
+#use std_core::Clone;
+#use std_core::Copy;
+#use std_core::primitive::i32::i32;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_sub;
+#use std_core::primitive::i64::i64;
+#use std_core::primitive::u8::u8;
+#use std_core::primitive::f32::f32;
+#use std_core::primitive::bool::bool;
+#use std_core::primitive::array::Array;
+#use std_core::primitive::array::ArrayVL;
+#use std_core::primitive::array::array_new;
+#use std_core::primitive::array::arrayvl_new;
+#use std_core::primitive::array::array_set;
+#use std_core::primitive::array::array_get;
+#use std_core::primitive::array::array_free;
+#use std_core::primitive::array::array_len;
+#use std_core::primitive::vec::Vec;
+#use std_core::primitive::vec::vec_new;
+#use std_core::primitive::vec::vec_push;
+#use std_core::primitive::vec::vec_set;
+#use std_core::primitive::vec::vec_get;
+#use std_core::primitive::vec::vec_len;
+#use std_core::primitive::vec::vec_capacity;
+#use std_core::primitive::vec::vec_free;
+#use std_core::primitive::rc::Rc;
+#use std_core::primitive::rc::rc_new;
+#use std_core::primitive::rc::rc_read;
+#use std_core::primitive::rc::rc_release;
+#use std_core::primitive::leak_box::LeakBox;
+#use std_core::primitive::leak_box::leak_box_new;
+#use std_core::primitive::leak_box::leak_box_read;
+#use std_core::string::String;
+#use std_core::string::string_new;
+#use std_core::string::string_push_u8;
+#use std_core::string::string_get_u8;
+#use std_core::string::string_set_u8;
+#use std_core::string::string_len;
+#use std_core::string::string_capacity;
+#use std_core::string::string_free;
+#entrypoint main;
+#fn check : i32 {
+    #let bytes = vec_push u8 (vec_new u8 4i32) 23u8;
+    #let (bytes, copy) = Clone::clone (Vec u8) bytes;
+    #let copy = vec_set u8 copy 0i32 99u8;
+    #let (bytes, left) = vec_get u8 bytes 0i32;
+    #let (copy, right) = vec_get u8 copy 0i32;
+    #let (copy, len) = vec_len u8 copy;
+    #let (copy, capacity) = vec_capacity u8 copy;
+    #let _ = vec_free u8 bytes;
+    #let _ = vec_free u8 copy;
+    #let value = string_push_u8 (string_new 3i32) 23u8;
+    #let (value, copy) = Clone::clone String value;
+    #let copy = string_set_u8 copy 0i32 99u8;
+    #let (value, sleft) = string_get_u8 value 0i32;
+    #let (copy, sright) = string_get_u8 copy 0i32;
+    #let (copy, slen) = string_len copy;
+    #let (copy, scapacity) = string_capacity copy;
+    #let _ = string_free value;
+    #let _ = string_free copy;
+    #let value = rc_new i32 37i32;
+    #let (value, copy) = Clone::clone (Rc i32) value;
+    #let _ = rc_release i32 value;
+    #let (copy, result) = rc_read i32 copy;
+    #let _ = rc_release i32 copy;
+    #let array = array_set (arrayvl_new i32 1i32) 0i32 37i32;
+    #let (array, copy) = Clone::clone (ArrayVL i32) array;
+    #let copy = array_set copy 0i32 99i32;
+    #let (array, aleft) = array_get array 0i32;
+    #let (copy, aright) = array_get copy 0i32;
+    #let _ = array_free array;
+    #let _ = array_free copy;
+    #if std_core::primitive::u8::u8_eq left 23u8 {
+        #if std_core::primitive::u8::u8_eq right 99u8 {
+            #if std_core::primitive::u8::u8_eq sleft 23u8 {
+                #if std_core::primitive::u8::u8_eq sright 99u8 {
+                    #if i32_eq (i32_add len capacity) 5i32 {
+                        #if i32_eq (i32_add slen scapacity) 4i32 {
+                            #if i32_eq result 37i32 {
+                                #if i32_eq aleft 37i32 {
+                                    #if i32_eq aright 99i32 { 0i32 } #else { 9i32 }
+                                } #else { 8i32 }
+                            } #else { 7i32 }
+                        } #else { 6i32 }
+                    } #else { 5i32 }
+                } #else { 4i32 }
+            } #else { 3i32 }
+        } #else { 2i32 }
+    } #else { 1i32 }
+}
+
+#use std_core::io::IO;
+#fn main : () #with IO {
+    #let _ <- IO::sys_exit (check);
+    ()
+}

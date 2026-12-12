@@ -10,6 +10,10 @@ pub trait Parse: Sized {
     ) -> Result<Option<Self>>;
 
     fn parse(tokens: &[Token], i: &mut usize) -> Result<Option<Self>> {
-        Self::parse_with_option(tokens, i, None)
+        let start = *i;
+        Self::parse_with_option(tokens, i, None).map_err(|error| match tokens.get(start) {
+            Some(token) => error.with_fallback_span(token.span()),
+            None => error,
+        })
     }
 }

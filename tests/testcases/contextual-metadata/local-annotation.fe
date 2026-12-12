@@ -1,0 +1,1 @@
+#fn meta : (T : Type[0]) -> Type[0] { T } #struct Info : Type[0] { kind : Type[0], value : i32, } #entrypoint main; #fn main : () #with IO { #let info = Info {kind = meta i32,value=0i32}; #let n : info.kind = 37i32; #let _ : () <- IO::sys_exit n; () }

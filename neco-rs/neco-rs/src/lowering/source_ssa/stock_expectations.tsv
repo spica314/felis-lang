@@ -1,0 +1,302 @@
+array-basic::src/array-basic.fe	accept	42		
+array-byte-scan::src/array-byte-scan.fe	accept	3		
+array-type-annotation::src/array-type-annotation.fe	accept	42		
+arrayvl-len::src/arrayvl-len.fe	accept	42		
+base64-cleanup::src/base64-cleanup.fe	accept	0		
+base64-decode-dest-reuse::src/base64-decode-dest-reuse.fe	reject	error[EOWN001]: ownership: `dest` defined at main:9:10, first moved at main:12:9, reused at main:18:9\n  --> base64-decode-dest-reuse/src/base64-decode-dest-reuse.fe:18:9 [bytes 609..613]\n    18 |         dest\n       |         ^^^^ here\n  ::: base64-decode-dest-reuse/src/base64-decode-dest-reuse.fe:9:10 [bytes 306..310]\n     9 |     #let dest = arrayvl_new u8 8i32;\n       |          ^^^^ owner defined here\n  ::: base64-decode-dest-reuse/src/base64-decode-dest-reuse.fe:12:9 [bytes 428..432]\n    12 |         dest\n       |         ^^^^ owner first consumed here\n  = note: subject base64-decode-dest-reuse::main binding#1 `dest`: moved\n            reuse at base64-decode-dest-reuse/src/base64-decode-dest-reuse.fe:18:9 [bytes 609..613]\n              Definition at base64-decode-dest-reuse/src/base64-decode-dest-reuse.fe:9:10 [bytes 306..310] (binding#1)\n              Move at base64-decode-dest-reuse/src/base64-decode-dest-reuse.fe:12:9 [bytes 428..432] (binding#1)
+base64-decode-source-reuse::src/base64-decode-source-reuse.fe	reject	error[EOWN001]: ownership: `source` defined at main:8:10, first moved at main:11:9, reused at main:17:9\n  --> base64-decode-source-reuse/src/base64-decode-source-reuse.fe:17:9 [bytes 585..591]\n    17 |         source\n       |         ^^^^^^ here\n  ::: base64-decode-source-reuse/src/base64-decode-source-reuse.fe:8:10 [bytes 261..267]\n     8 |     #let source = string_from_static "Zg==";\n       |          ^^^^^^ owner defined here\n  ::: base64-decode-source-reuse/src/base64-decode-source-reuse.fe:11:9 [bytes 413..419]\n    11 |         source\n       |         ^^^^^^ owner first consumed here\n  = note: subject base64-decode-source-reuse::main binding#0 `source`: moved\n            reuse at base64-decode-source-reuse/src/base64-decode-source-reuse.fe:17:9 [bytes 585..591]\n              Definition at base64-decode-source-reuse/src/base64-decode-source-reuse.fe:8:10 [bytes 261..267] (binding#0)\n              Move at base64-decode-source-reuse/src/base64-decode-source-reuse.fe:11:9 [bytes 413..419] (binding#0)
+base64-encode-dest-reuse::src/base64-encode-dest-reuse.fe	reject	error[EOWN001]: ownership: `dest` defined at main:9:10, first moved at main:12:9, reused at main:18:9\n  --> base64-encode-dest-reuse/src/base64-encode-dest-reuse.fe:18:9 [bytes 609..613]\n    18 |         dest\n       |         ^^^^ here\n  ::: base64-encode-dest-reuse/src/base64-encode-dest-reuse.fe:9:10 [bytes 306..310]\n     9 |     #let dest = arrayvl_new u8 8i32;\n       |          ^^^^ owner defined here\n  ::: base64-encode-dest-reuse/src/base64-encode-dest-reuse.fe:12:9 [bytes 428..432]\n    12 |         dest\n       |         ^^^^ owner first consumed here\n  = note: subject base64-encode-dest-reuse::main binding#1 `dest`: moved\n            reuse at base64-encode-dest-reuse/src/base64-encode-dest-reuse.fe:18:9 [bytes 609..613]\n              Definition at base64-encode-dest-reuse/src/base64-encode-dest-reuse.fe:9:10 [bytes 306..310] (binding#1)\n              Move at base64-encode-dest-reuse/src/base64-encode-dest-reuse.fe:12:9 [bytes 428..432] (binding#1)
+base64-encode-source-reuse::src/base64-encode-source-reuse.fe	reject	error[EOWN001]: ownership: `source` defined at main:8:10, first moved at main:11:9, reused at main:17:9\n  --> base64-encode-source-reuse/src/base64-encode-source-reuse.fe:17:9 [bytes 585..591]\n    17 |         source\n       |         ^^^^^^ here\n  ::: base64-encode-source-reuse/src/base64-encode-source-reuse.fe:8:10 [bytes 261..267]\n     8 |     #let source = string_from_static "Zg==";\n       |          ^^^^^^ owner defined here\n  ::: base64-encode-source-reuse/src/base64-encode-source-reuse.fe:11:9 [bytes 413..419]\n    11 |         source\n       |         ^^^^^^ owner first consumed here\n  = note: subject base64-encode-source-reuse::main binding#0 `source`: moved\n            reuse at base64-encode-source-reuse/src/base64-encode-source-reuse.fe:17:9 [bytes 585..591]\n              Definition at base64-encode-source-reuse/src/base64-encode-source-reuse.fe:8:10 [bytes 261..267] (binding#0)\n              Move at base64-encode-source-reuse/src/base64-encode-source-reuse.fe:11:9 [bytes 413..419] (binding#0)
+base64-len-source-reuse::src/base64-len-source-reuse.fe	reject	error[EOWN001]: ownership: `source` defined at main:8:10, first moved at main:10:9, reused at main:14:9\n  --> base64-len-source-reuse/src/base64-len-source-reuse.fe:14:9 [bytes 481..487]\n    14 |         source\n       |         ^^^^^^ here\n  ::: base64-len-source-reuse/src/base64-len-source-reuse.fe:8:10 [bytes 261..267]\n     8 |     #let source = string_from_static "Zg==";\n       |          ^^^^^^ owner defined here\n  ::: base64-len-source-reuse/src/base64-len-source-reuse.fe:10:9 [bytes 354..360]\n    10 |         source\n       |         ^^^^^^ owner first consumed here\n  = note: subject base64-len-source-reuse::main binding#0 `source`: moved\n            reuse at base64-len-source-reuse/src/base64-len-source-reuse.fe:14:9 [bytes 481..487]\n              Definition at base64-len-source-reuse/src/base64-len-source-reuse.fe:8:10 [bytes 261..267] (binding#0)\n              Move at base64-len-source-reuse/src/base64-len-source-reuse.fe:10:9 [bytes 354..360] (binding#0)
+base64::src/base64.fe	accept	0		
+binary-integers-read-reuse::src/binary-integers-read-reuse.fe	reject	error[EOWN001]: ownership: `owner` defined at main:6:10, first moved at main:7:43, reused at main:8:40\n  --> binary-integers-read-reuse/src/binary-integers-read-reuse.fe:8:40 [bytes 282..287]\n     8 | ...(again, result) = read_u32_le owner 0i32;\n       |                                  ^^^^^ here\n  ::: binary-integers-read-reuse/src/binary-integers-read-reuse.fe:6:10 [bytes 154..159]\n     6 |     #let owner = string_from_static "1234";\n       |          ^^^^^ owner defined here\n  ::: binary-integers-read-reuse/src/binary-integers-read-reuse.fe:7:43 [bytes 231..236]\n     7 | ...turned, result) = read_u32_le owner 0i32;\n       |                                  ^^^^^ owner first consumed here\n  = note: subject binary-integers-read-reuse::main binding#0 `owner`: moved\n            reuse at binary-integers-read-reuse/src/binary-integers-read-reuse.fe:8:40 [bytes 282..287]\n              Definition at binary-integers-read-reuse/src/binary-integers-read-reuse.fe:6:10 [bytes 154..159] (binding#0)\n              Move at binary-integers-read-reuse/src/binary-integers-read-reuse.fe:7:43 [bytes 231..236] (binding#0)
+binary-integers-write-reuse::src/binary-integers-write-reuse.fe	reject	error[EOWN001]: ownership: `owner` defined at main:6:10, first moved at main:7:44, reused at main:8:41\n  --> binary-integers-write-reuse/src/binary-integers-write-reuse.fe:8:41 [bytes 287..292]\n     8 | ...again, result) = write_u32_le owner 0i32 0i64;\n       |                                  ^^^^^ here\n  ::: binary-integers-write-reuse/src/binary-integers-write-reuse.fe:6:10 [bytes 158..163]\n     6 |     #let owner = arrayvl_new u8 4i32;\n       |          ^^^^^ owner defined here\n  ::: binary-integers-write-reuse/src/binary-integers-write-reuse.fe:7:44 [bytes 230..235]\n     7 | ...urned, result) = write_u32_le owner 0i32 0i64;\n       |                                  ^^^^^ owner first consumed here\n  = note: subject binary-integers-write-reuse::main binding#0 `owner`: moved\n            reuse at binary-integers-write-reuse/src/binary-integers-write-reuse.fe:8:41 [bytes 287..292]\n              Definition at binary-integers-write-reuse/src/binary-integers-write-reuse.fe:6:10 [bytes 158..163] (binding#0)\n              Move at binary-integers-write-reuse/src/binary-integers-write-reuse.fe:7:44 [bytes 230..235] (binding#0)
+binary-integers::src/binary-integers.fe	accept	0		
+book-byte-file-io::src/main.fe	accept	64		
+book-data-sharing::src/main.fe	accept	0		
+book-host-device::src/main.fe	accept	0		
+book-library-errors::src/main.fe	accept	0		
+book-nat::src/main.fe	accept	0		
+book-owned-state::src/main.fe	accept	0		
+book-reject-branch::src/main.fe	reject	error[EOWN003]: ownership: branches leave different ownership of `values`\n  --> book-reject-branch/src/main.fe:15:5 [bytes 520..588]\n    15 |     #if i32_eq 0i32 0i32 {\n       |     ^^^^^^^^^^^^^^^^^^^^^^ here\n      | ...\n    17 |     } #else { () };\n       | ^^^^^^^^^^^^^^^^^^\n  ::: book-reject-branch/src/main.fe:14:10 [bytes 485..491]\n    14 |     #let values = arrayvl_new i32 1i32;\n       |          ^^^^^^ owner defined here\n  ::: book-reject-branch/src/main.fe:15:26 [bytes 541..575]\n    15 |     #if i32_eq 0i32 0i32 {\n       |                          ^ first branch: owner moved\n      | ...\n    17 |     } #else { () };\n       | ^^^^^\n  ::: book-reject-branch/src/main.fe:16:20 [bytes 562..568]\n    16 |         array_free values;\n       |                    ^^^^^^ owner consumed on this branch\n  ::: book-reject-branch/src/main.fe:17:13 [bytes 582..588]\n    17 |     } #else { () };\n       |             ^^^^^^ other branch: owner live\n  = note: subject book-reject-branch::main binding#0 `values`: live\n            merge at book-reject-branch/src/main.fe:15:5 [bytes 520..588]\n              Definition at book-reject-branch/src/main.fe:14:10 [bytes 485..491] (binding#0)\n            first branch: moved\n              Definition at book-reject-branch/src/main.fe:14:10 [bytes 485..491] (binding#0)\n              Move at book-reject-branch/src/main.fe:16:20 [bytes 562..568] (binding#0)\n              BranchMoved at book-reject-branch/src/main.fe:15:26 [bytes 541..575] (binding#0)\n              path then (static path) at book-reject-branch/src/main.fe:15:9 [bytes 524..530]\n            other branch: live\n              Definition at book-reject-branch/src/main.fe:14:10 [bytes 485..491] (binding#0)\n              BranchLive at book-reject-branch/src/main.fe:17:13 [bytes 582..588] (binding#0)\n              path else (static path) at book-reject-branch/src/main.fe:15:9 [bytes 524..530]
+book-reject-moved::src/main.fe	reject	error[EOWN001]: ownership: `values` defined at main:14:10, first moved at main:15:16, reused at main:16:16\n  --> book-reject-moved/src/main.fe:16:16 [bytes 554..560]\n    16 |     array_free values;\n       |                ^^^^^^ here\n  ::: book-reject-moved/src/main.fe:14:10 [bytes 485..491]\n    14 |     #let values = arrayvl_new i32 1i32;\n       |          ^^^^^^ owner defined here\n  ::: book-reject-moved/src/main.fe:15:16 [bytes 531..537]\n    15 |     array_free values;\n       |                ^^^^^^ owner first consumed here\n  = note: subject book-reject-moved::main binding#0 `values`: moved\n            reuse at book-reject-moved/src/main.fe:16:16 [bytes 554..560]\n              Definition at book-reject-moved/src/main.fe:14:10 [bytes 485..491] (binding#0)\n              Move at book-reject-moved/src/main.fe:15:16 [bytes 531..537] (binding#0)
+book-reject-type-metadata::src/main.fe	reject	error[ETYPE001]: type mismatch: expected T, got i32\n  --> book-reject-type-metadata/src/main.fe:14:22 [bytes 511..519]\n    14 |     #let value : T = identity T 37i32;\n       |                      ^^^^^^^^ here\n  ::: book-reject-type-metadata/src/main.fe:14:18 [bytes 507..508]\n    14 |     #let value : T = identity T 37i32;\n       |                  ^ expected type declared here\n  = expected: T\n  = actual: i32
+bool-basic::src/bool-basic.fe	accept	42		
+borrow-reduction-arrays::src/borrow-reduction-arrays.fe	accept	38		
+borrow-reduction-fixed-array::src/borrow-reduction-fixed-array.fe	accept	38		
+bounded-file-read::src/main.fe	accept	101		
+checked-integer-arithmetic::src/main.fe	accept	101		
+cli-args::src/cli-args.fe	accept	101		
+clone-copy-traits::src/main.fe	accept	0		
+clone-owned-cleanup::src/main.fe	accept	0		
+clone-reject-copy-conflict::src/main.fe	reject	trait declaration: manual Clone conflicts with the standard value-copy Clone
+clone-reject-owner-reuse::src/main.fe	reject	error[EOWN001]: ownership: `value` defined at main:44:10, first moved at main:45:45, reused at main:46:25\n  --> clone-reject-owner-reuse/src/main.fe:46:25 [bytes 1752..1757]\n    46 |     #let _ = array_free value;\n       |                         ^^^^^ here\n  ::: clone-reject-owner-reuse/src/main.fe:44:10 [bytes 1648..1653]\n    44 |     #let value = arrayvl_new u8 1i32;\n       |          ^^^^^ owner defined here\n  ::: clone-reject-owner-reuse/src/main.fe:45:45 [bytes 1721..1726]\n    45 | ...) = Clone::clone (ArrayVL u8) value;\n       |                                  ^^^^^ owner first consumed here\n  = note: subject clone-reject-owner-reuse::main binding#0 `value`: moved\n            reuse at clone-reject-owner-reuse/src/main.fe:46:25 [bytes 1752..1757]\n              Definition at clone-reject-owner-reuse/src/main.fe:44:10 [bytes 1648..1653] (binding#0)\n              Move at clone-reject-owner-reuse/src/main.fe:45:45 [bytes 1721..1726] (binding#0)
+comments-basic::src/comments-basic.fe	accept	0	48656c6c6f2c20776f726c64210a	
+compile-ptx-arithmetic::src/compile-ptx-arithmetic.fe	accept	0		
+compile-ptx-function-call::src/compile-ptx-function-call.fe	accept	0		
+compile-ptx-if::src/compile-ptx-if.fe	accept	0		
+compiler-expression-limits::src/nested-conversion-argument.fe	accept	42		
+compiler-expression-limits::src/nested-user-call-argument.fe	accept	42		
+constrained-generic-impls::src/main.fe	accept	37		
+constructor-validation::src/invalid-constructor-result-type.fe	reject	error[ETYPE002]: constructor `single` result type must be `Value`\n  --> constructor-validation/src/invalid-constructor-result-type.fe:4:21 [bytes 81..86]\n     4 |     single : i32 -> Vaule,\n       |                     ^^^^^ type/kind rejected here\n  ::: constructor-validation/src/invalid-constructor-result-type.fe:3:7 [bytes 43..48]\n     3 | #type Value : Type[0] {\n       |       ^^^^^ nominal type contract declared here\n  = expected: constructor-validation::Value
+continue::src/continue.fe	accept	50		
+control-flow-tail-validation::src/else-tail-expression.fe	reject	error[ETYPE001]: type mismatch: expected i32, got ()\n  --> control-flow-tail-validation/src/else-tail-expression.fe:8:5 [bytes 155..212]\n     8 |     #if false {\n       |     ^^^^^^^^^^^ here\n      | ...\n    10 |     } #else { i32_add 1i32 2i32 };\n       | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  = expected: i32\n  = actual: ()
+control-flow-tail-validation::src/if-tail-expression.fe	reject	error[ETYPE001]: type mismatch: expected (), got i32\n  --> control-flow-tail-validation/src/if-tail-expression.fe:8:5 [bytes 154..184]\n     8 |     #if true { i32_add 1i32 2i32 };\n       |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ here\n  = expected: ()\n  = actual: i32
+control-flow-tail-validation::src/loop-tail-expression.fe	reject	tail expressions in `#loop` statement blocks are not supported
+copy-reject-owned::src/main.fe	reject	trait declaration: Copy implementation requires structurally Copy payloads
+cuda-compile-ptx-arithmetic-module-load::src/cuda-compile-ptx-arithmetic-module-load.fe	accept	0		
+cuda-compile-ptx-f32-launch::src/cuda-compile-ptx-f32-launch.fe	accept	0		
+cuda-compile-ptx-module-load::src/cuda-compile-ptx-module-load.fe	accept	0		
+cuda-compile-ptx-render-launch::src/cuda-compile-ptx-render-launch.fe	accept	0		
+cuda-compile-ptx-special-registers-module-load::src/cuda-compile-ptx-special-registers-module-load.fe	accept	0		
+cuda-compile-ptx-struct-module-load::src/cuda-compile-ptx-struct-module-load.fe	accept	0		
+cuda-cu-device-ctx-create::src/cuda-cu-device-ctx-create.fe	accept	0		
+cuda-cu-init::src/cuda-cu-init.fe	accept	0		
+effect-validation::src/effectful-array-helper-equals.fe	reject	error[EEFFECT001]: IO expression must be bound with <-; memory operations do not hide argument effects\n  --> effect-validation/src/effectful-array-helper-equals.fe:12:24 [bytes 357..367]\n    12 |     #let value : i32 = read_first array;\n       |                        ^^^^^^^^^^ expression requires explicit IO sequencing\n  ::: effect-validation/src/effectful-array-helper-equals.fe:10:21 [bytes 276..278]\n    10 | #fn main : () #with IO {\n       |                     ^^ enclosing function contract declared here\n  ::: effect-validation/src/effectful-array-helper-equals.fe:8:53 [bytes 227..229]\n     8 | ...y : ArrayVL i32) -> i32 #with IO { array_get array 0i32 }\n       |                                  ^^ called function contract declared here
+effect-validation::src/effectful-call-equals.fe	reject	error[EEFFECT001]: IO expression must be bound with <-; memory operations do not hide argument effects\n  --> effect-validation/src/effectful-call-equals.fe:13:25 [bytes 282..293]\n    13 |     #let status : i32 = read_status 42i32;\n       |                         ^^^^^^^^^^^ expression requires explicit IO sequencing\n  ::: effect-validation/src/effectful-call-equals.fe:12:21 [bytes 253..255]\n    12 | #fn main : () #with IO {\n       |                     ^^ enclosing function contract declared here\n  ::: effect-validation/src/effectful-call-equals.fe:7:49 [bytes 165..167]\n     7 | ...(fallback : i32) -> i32 #with IO {\n       |                                  ^^ called function contract declared here
+effect-validation::src/effectful-reference-helper-equals.fe	reject	error[EEFFECT001]: IO expression must be bound with <-; memory operations do not hide argument effects\n  --> effect-validation/src/effectful-reference-helper-equals.fe:11:25 [bytes 185..200]\n    11 |     #let result : i32 = effectful_value 42i32;\n       |                         ^^^^^^^^^^^^^^^ expression requires explicit IO sequencing\n  ::: effect-validation/src/effectful-reference-helper-equals.fe:10:21 [bytes 156..158]\n    10 | #fn main : () #with IO {\n       |                     ^^ enclosing function contract declared here\n  ::: effect-validation/src/effectful-reference-helper-equals.fe:5:50 [bytes 92..94]\n     5 | ... : (value : i32) -> i32 #with IO {\n       |                                  ^^ called function contract declared here
+effect-validation::src/unknown-function-effect.fe	reject	function `helper` effect must be `IO` or `PTX`
+effectful-call-bind::src/effectful-call-bind.fe	accept	0		
+entrypoint-validation::src/entrypoint-non-unit-result.fe	reject	entrypoint `main` must declare result type `()`
+entrypoint-validation::src/entrypoint-parameter.fe	reject	entrypoint `main` must not declare parameters
+entrypoint-validation::src/multiple-entrypoints.fe	reject	multiple #entrypoint declarations are not supported: main, fallback
+enum-match-basic::src/enum-match-basic.fe	accept	42		
+enum-match-payload::src/enum-match-payload-pair.fe	accept	42		
+enum-match-payload::src/enum-match-payload-single.fe	accept	42		
+enum-match-string::src/enum-match-string.fe	accept	65		
+enum-match-struct-string::src/enum-match-struct-string.fe	accept	65		
+equality-basic::src/enum-eq-false.fe	accept	42		
+equality-basic::src/enum-eq-true.fe	accept	42		
+equality-basic::src/enum-payload-eq-false.fe	accept	42		
+equality-basic::src/enum-payload-eq-true.fe	accept	42		
+equality-basic::src/struct-eq-false.fe	accept	42		
+equality-basic::src/struct-eq-true.fe	accept	42		
+exit-0::src/exit-0.fe	accept	0		
+exit-42::src/exit-42.fe	accept	42		
+exit-control-validation::src/statement-after-exit-in-block.fe	reject	statements after `IO::sys_exit` are not supported
+exit-control-validation::src/statement-after-exit-in-else.fe	reject	statements after `IO::sys_exit` are not supported
+exit-control-validation::src/statement-after-exit-in-if.fe	reject	statements after `IO::sys_exit` are not supported
+exit-control-validation::src/statement-after-exit-in-loop.fe	reject	statements after `IO::sys_exit` are not supported
+exit-control-validation::src/statement-after-exit-in-match.fe	accept	1		
+explicit-finish::src/main.fe	accept	0		
+f32-ops::src/f32-ops.fe	accept	42		
+f32-reference-slots::src/f32-block-reference-slot.fe	accept	42		
+f32-reference-slots::src/f32-function-reference-slot.fe	accept	42		
+fn-call::src/fn-call.fe	accept	42		
+fn-cli-arg-reference::src/fn-cli-arg-reference.fe	accept	101		
+fn-reference-annotation::src/fn-reference-annotation.fe	accept	43		
+fn-return::src/fn-return.fe	accept	42		
+function-generics::src/function-generics.fe	accept	42		
+generic-rc::src/main.fe	accept	37		
+hello-world::src/hello-world.fe	accept	0	48656c6c6f2c20776f726c64210a	
+hex-literals::src/hex-literals.fe	accept	0	410a	
+http-client::src/main.fe	accept	0		
+http-server::src/main.fe	accept	0		
+i32-add-exit-local::src/i32-add-exit-local.fe	accept	10		
+i32-exit-local::src/i32-exit-local.fe	accept	3		
+i32-ops::src/i32-ops.fe	accept	42		
+i32-reference-annotation::src/i32-reference-annotation.fe	accept	42		
+i64-array::src/i64-array.fe	accept	42		
+i64-bit-operations-cuda::src/main.fe	accept	0		
+i64-bit-operations::src/main.fe	accept	0		
+i64-ops::src/i64-ops.fe	accept	42		
+i64-reference-annotation::src/i64-reference-annotation.fe	accept	42		
+if::src/if-bool-function-condition.fe	accept	42		
+if::src/if-else-false.fe	accept	42		
+if::src/if-else-if-fallback.fe	accept	42		
+if::src/if-else-if-true.fe	accept	42		
+if::src/if-else-true.fe	accept	42		
+if::src/if-false.fe	accept	42		
+if::src/if-true.fe	accept	42		
+import-aliases::src/main.fe	accept	42		
+integer-text-parse-reuse::src/integer-text-parse-reuse.fe	reject	error[EOWN001]: ownership: `source` defined at main:6:10, first moved at main:7:49, reused at main:8:46\n  --> integer-text-parse-reuse/src/integer-text-parse-reuse.fe:8:46 [bytes 310..316]\n     8 | ..., result) = parse_i32_decimal source 0i32 1i32;\n       |                                  ^^^^^^ here\n  ::: integer-text-parse-reuse/src/integer-text-parse-reuse.fe:6:10 [bytes 166..172]\n     6 |     #let source = string_from_static "1";\n       |          ^^^^^^ owner defined here\n  ::: integer-text-parse-reuse/src/integer-text-parse-reuse.fe:7:49 [bytes 247..253]\n     7 | ..., result) = parse_i32_decimal source 0i32 1i32;\n       |                                  ^^^^^^ owner first consumed here\n  = note: subject integer-text-parse-reuse::main binding#0 `source`: moved\n            reuse at integer-text-parse-reuse/src/integer-text-parse-reuse.fe:8:46 [bytes 310..316]\n              Definition at integer-text-parse-reuse/src/integer-text-parse-reuse.fe:6:10 [bytes 166..172] (binding#0)\n              Move at integer-text-parse-reuse/src/integer-text-parse-reuse.fe:7:49 [bytes 247..253] (binding#0)
+integer-text-write-reuse::src/integer-text-write-reuse.fe	reject	error[EOWN001]: ownership: `dest` defined at main:6:10, first moved at main:7:54, reused at main:8:51\n  --> integer-text-write-reuse/src/integer-text-write-reuse.fe:8:51 [bytes 322..326]\n     8 | ...ult) = write_i32_decimal_into dest 0i32 1i32;\n       |                                  ^^^^ here\n  ::: integer-text-write-reuse/src/integer-text-write-reuse.fe:6:10 [bytes 174..178]\n     6 |     #let dest = arrayvl_new u8 12i32;\n       |          ^^^^ owner defined here\n  ::: integer-text-write-reuse/src/integer-text-write-reuse.fe:7:54 [bytes 256..260]\n     7 | ...ult) = write_i32_decimal_into dest 0i32 1i32;\n       |                                  ^^^^ owner first consumed here\n  = note: subject integer-text-write-reuse::main binding#0 `dest`: moved\n            reuse at integer-text-write-reuse/src/integer-text-write-reuse.fe:8:51 [bytes 322..326]\n              Definition at integer-text-write-reuse/src/integer-text-write-reuse.fe:6:10 [bytes 174..178] (binding#0)\n              Move at integer-text-write-reuse/src/integer-text-write-reuse.fe:7:54 [bytes 256..260] (binding#0)
+integer-text::src/integer-text.fe	accept	0		
+libc-start-hello::src/libc-start-hello.fe	accept	0	48656c6c6f2066726f6d206c6962632073746172740a	
+local-let-validation::src/pure-let-type-mismatch.fe	reject	error[ETYPE001]: type mismatch: expected bool, got i32\n  --> local-let-validation/src/pure-let-type-mismatch.fe:5:25 [bytes 137..142]\n     5 |     #let local : bool = value;\n       |                         ^^^^^ here\n  ::: local-let-validation/src/pure-let-type-mismatch.fe:5:18 [bytes 130..134]\n     5 |     #let local : bool = value;\n       |                  ^^^^ expected type declared here\n  = expected: bool\n  = actual: i32
+loop-control-validation::src/statement-after-break.fe	reject	statements after loop control are not supported
+loop-control-validation::src/statement-after-continue.fe	reject	statements after loop control are not supported
+loop-values::src/sum.fe	accept	3		
+loop::src/loop.fe	accept	55		
+match-arm-loop-control::src/main.fe	accept	2	787878	
+match-guards::src/main.fe	accept	37		
+modifier-validation::src/unknown-struct-modifier.fe	reject	unknown struct modifier `refcounted` on `Point`
+modifier-validation::src/unknown-type-modifier.fe	reject	unknown type modifier `refcounted` on `Token`
+multi-bin-private-modules::src/server.fe	accept	42		
+multi-bin-private-modules::src/tool.fe	accept	7		
+native-sonames::src/main.fe	accept	0	48656c6c6f2066726f6d206c6962632073746172740a	
+native-sonames::src/main.fe	accept	0	48656c6c6f2066726f6d206c6962632073746172740a	
+neco-test-failure::src/fail.fe	accept	42		
+neco-test-failure::src/pass.fe	accept	0		
+neco-test-success::src/first.fe	accept	0		
+neco-test-success::src/second.fe	accept	0		
+negative-i64-literal::src/negative-i64-literal.fe	accept	42		
+nested-match-patterns::src/main.fe	accept	37		
+open-array-path::src/open-array-path.fe	accept	101		
+open-read-close::src/open-read-close.fe	accept	101		
+open-write-close::src/open-write-close.fe	accept	0		
+owned-library::src/main.fe	accept	42		
+owned-memory::src/main.fe	accept	42		
+panic-basic::src/panic-basic.fe	accept	101		70616e69632d62617369630a
+parameter-validation::src/duplicate-constructor-parameters.fe	reject	duplicate parameter `value` in constructor `pair`
+parameter-validation::src/duplicate-io-function-parameters.fe	reject	duplicate parameter `value` in function `write_value`
+parameter-validation::src/duplicate-pure-function-parameters.fe	reject	duplicate parameter `value` in function `pick`
+pathbuf-pop::src/pathbuf-pop.fe	accept	101		
+primitive-conversions::src/primitive-conversions.fe	accept	112		
+primitive-reference-values::src/bool-ref-set.fe	accept	42		
+primitive-reference-values::src/u8-ref-set.fe	accept	42		
+ptx-bf16-mma::main.fe	accept	0		
+ptx-global-reduction::main.fe	accept	0		
+ptx-shared-exchange::main.fe	accept	0		
+ptx-shared-reduction::main.fe	accept	0		
+qualified-builtin-validation::src/qualified-array-type.fe	reject	ownership: builtin `IO::array_new` unavailable in owned unit; legacy IO/reference bridges are forbidden
+qualified-builtin-validation::src/qualified-bool-comparison.fe	reject	ownership: builtin `missing::i32_eq` unavailable in owned unit; legacy IO/reference bridges are forbidden
+qualified-builtin-validation::src/qualified-i32-primitive.fe	reject	ownership: builtin `missing::i32_add` unavailable in owned unit; legacy IO/reference bridges are forbidden
+rc-array-corrupt-clone::src/rc-array-corrupt-clone.fe	accept	0		
+rc-array-corrupt-get::src/rc-array-corrupt-get.fe	accept	0		
+rc-array-counts::src/rc-array-counts.fe	accept	0		
+rc-array-global-array::src/rc-array-global-array.fe	accept	0		
+rc-array-global-share::src/rc-array-global-share.fe	accept	0		
+rc-array-owner-graph-counts::src/rc-array-owner-graph-counts.fe	accept	0		
+rc-array-owner-graph-layouts::src/rc-array-owner-graph-layouts.fe	accept	0		
+rc-array-owner-graph-metadata::src/rc-array-owner-graph-metadata.fe	accept	0		
+rc-array-parent-owning::src/rc-array-parent-owning.fe	accept	0		
+rc-array-reject-clone::src/rc-array-reject-clone.fe	reject	ownership: Rc arrays require array_share_get/array_share_clone
+rc-array-reject-generic-copy::src/rc-array-reject-generic-copy.fe	reject	trait declaration: unsatisfied trait constraint `std_core::clone::Copy` for Named("Rc", [Scalar("i32")])
+rc-array-reject-generic-discard::src/rc-array-reject-generic-discard.fe	reject	trait declaration: unsatisfied trait constraint `std_core::clone::Copy` for Named("Rc", [Scalar("i32")])
+rc-array-reject-generic-get::src/rc-array-reject-generic-get.fe	reject	ownership: Rc arrays require array_share_get/array_share_clone (including generic wrappers)
+rc-array-reject-get::src/rc-array-reject-get.fe	reject	ownership: Rc arrays require array_share_get/array_share_clone
+rc-array-reject-global-alias::src/rc-array-reject-global-alias.fe	reject	source SSA: Rc array storage requires an owning handle; explicitly share imported Rc values
+rc-array-reject-gpu-transfer::src/rc-array-reject-gpu-transfer.fe	reject	ownership: CUDA transfer requires scalar elements
+rc-array-reject-mutable-payload::src/rc-array-reject-mutable-payload.fe	reject	ownership: RC payload cannot contain uniquely owned mutable storage
+rc-array-reject-owner-reuse::src/rc-array-reject-owner-reuse.fe	reject	error[EOWN001]: ownership: `a` defined at main:32:10, first moved at main:33:16, reused at main:34:16\n  --> rc-array-reject-owner-reuse/src/rc-array-reject-owner-reuse.fe:34:16 [bytes 1310..1311]\n    34 |     array_free a;\n       |                ^ here\n  ::: rc-array-reject-owner-reuse/src/rc-array-reject-owner-reuse.fe:32:10 [bytes 1246..1247]\n    32 |     #let a = arrayvl_new (Rc i32) 1i32;\n       |          ^ owner defined here\n  ::: rc-array-reject-owner-reuse/src/rc-array-reject-owner-reuse.fe:33:16 [bytes 1292..1293]\n    33 |     array_free a;\n       |                ^ owner first consumed here\n  = note: subject rc-array-reject-owner-reuse::main binding#0 `a`: moved\n            reuse at rc-array-reject-owner-reuse/src/rc-array-reject-owner-reuse.fe:34:16 [bytes 1310..1311]\n              Definition at rc-array-reject-owner-reuse/src/rc-array-reject-owner-reuse.fe:32:10 [bytes 1246..1247] (binding#0)\n              Move at rc-array-reject-owner-reuse/src/rc-array-reject-owner-reuse.fe:33:16 [bytes 1292..1293] (binding#0)
+rc-array-reject-parent-alias-layout::src/rc-array-reject-parent-alias-layout.fe	accept	0		
+rc-array-reject-payload-mismatch::src/rc-array-reject-payload-mismatch.fe	reject	error[ETYPE001]: type mismatch: expected (Rc i32), got (Rc i64)\n  --> rc-array-reject-payload-mismatch/src/rc-array-reject-payload-mismatch.fe:33:14 [bytes 1290..1299]\n    33 |     #let a = array_set a 0i32 (rc_new i64 1i64);\n       |              ^^^^^^^^^ here\n  = expected: (Rc i32)\n  = actual: (Rc i64)
+rc-array-reject-rc-reuse::src/rc-array-reject-rc-reuse.fe	reject	error[EOWN001]: ownership: `r` defined at main:32:10, first moved at main:34:31, reused at main:35:31\n  --> rc-array-reject-rc-reuse/src/rc-array-reject-rc-reuse.fe:35:31 [bytes 1370..1371]\n    35 |     #let a = array_set a 1i32 r;\n       |                               ^ here\n  ::: rc-array-reject-rc-reuse/src/rc-array-reject-rc-reuse.fe:32:10 [bytes 1246..1247]\n    32 |     #let r = rc_new i32 1i32;\n       |          ^ owner defined here\n  ::: rc-array-reject-rc-reuse/src/rc-array-reject-rc-reuse.fe:34:31 [bytes 1337..1338]\n    34 |     #let a = array_set a 0i32 r;\n       |                               ^ owner first consumed here\n  = note: subject rc-array-reject-rc-reuse::main binding#0 `r`: moved\n            reuse at rc-array-reject-rc-reuse/src/rc-array-reject-rc-reuse.fe:35:31 [bytes 1370..1371]\n              Definition at rc-array-reject-rc-reuse/src/rc-array-reject-rc-reuse.fe:32:10 [bytes 1246..1247] (binding#0)\n              Move at rc-array-reject-rc-reuse/src/rc-array-reject-rc-reuse.fe:34:31 [bytes 1337..1338] (binding#0)
+rc-array-reject-scalar-clone::src/rc-array-reject-scalar-clone.fe	reject	ownership: array sharing requires Rc elements
+rc-array-reject-scalar-share::src/rc-array-reject-scalar-share.fe	reject	ownership: array sharing requires Rc elements
+rc-array-reject-unselected-get::src/rc-array-reject-unselected-get.fe	reject	ownership: Rc arrays require array_share_get/array_share_clone
+rc-array-reject-unused-vec-get::src/rc-array-reject-unused-vec-get.fe	reject	ownership: Rc arrays require array_share_get/array_share_clone (including generic wrappers)
+rc-array-reject-vec-copy::src/rc-array-reject-vec-copy.fe	reject	ownership: Rc arrays require array_share_get/array_share_clone (including generic wrappers)
+rc-array-reject-vec-scalar-share::src/rc-array-reject-vec-scalar-share.fe	reject	ownership: array sharing requires Rc elements (including generic wrappers)
+rc-array-trap-capacity-overflow::src/rc-array-trap-capacity-overflow.fe	accept	signal:4		
+rc-array-trap-copy-capacity::src/rc-array-trap-copy-capacity.fe	accept	signal:4		
+rc-array-trap-empty::src/rc-array-trap-empty.fe	accept	signal:4		
+rc-array-trap-fake-negative::src/rc-array-trap-fake-negative.fe	accept	signal:4		
+rc-array-trap-fake-too-long::src/rc-array-trap-fake-too-long.fe	accept	signal:4		
+rc-array-trap-fake-vec::src/rc-array-trap-fake-vec.fe	accept	signal:4		
+rc-array-trap-negative-index::src/rc-array-trap-negative-index.fe	accept	signal:4		
+rc-array-trap-negative-length::src/rc-array-trap-negative-length.fe	accept	signal:4		
+rc-array-trap-negative-resize::src/rc-array-trap-negative-resize.fe	accept	signal:4		
+rc-array-trap-reexpanded::src/rc-array-trap-reexpanded.fe	accept	signal:4		
+rc-array-trap-vec-boundary::src/rc-array-trap-vec-boundary.fe	accept	signal:4		
+rc-array-trap-wide-index::src/rc-array-trap-wide-index.fe	accept	signal:4		
+rc-arrays::src/rc-arrays.fe	accept	0		
+ref-set-validation::src/constructor-replacement-type-mismatch.fe	reject	error[ETYPE001]: type mismatch: expected LocalOption, got LocalResult\n  --> ref-set-validation/src/constructor-replacement-type-mismatch.fe:13:62 [bytes 265..280]\n    13 | ...LocalOption) -> LocalOption { LocalResult::ok 2i32 }\n       |                                  ^^^^^^^^^^^^^^^ here\n  ::: ref-set-validation/src/constructor-replacement-type-mismatch.fe:13:48 [bytes 251..262]\n    13 | ...n : (option : LocalOption) -> LocalOption { LocalResult::ok 2i32 }\n       |                                  ^^^^^^^^^^^ expected type declared here\n  = expected: LocalOption\n  = actual: LocalResult
+ref-set-validation::src/struct-replacement-type-mismatch.fe	reject	error[ETYPE001]: type mismatch: expected Span, got Point\n  --> ref-set-validation/src/struct-replacement-type-mismatch.fe:13:5 [bytes 185..190]\n    13 |     Point {\n       |     ^^^^^ here\n  ::: ref-set-validation/src/struct-replacement-type-mismatch.fe:12:37 [bytes 174..178]\n    12 | ...place_span : (span : Span) -> Span {\n       |                                  ^^^^ expected type declared here\n  = expected: Span\n  = actual: Point
+reference-builtins::src/reference-builtins.fe	accept	82		
+signed-hex-literals::src/signed-hex-literals.fe	accept	42		
+std-ascii::src/main.fe	accept	42		
+std-f32-le::src/main.fe	accept	42		
+std-felis-parser::src/main.fe	accept	42		
+std-json-whitespace::src/main.fe	accept	42		
+std-json::src/std-json-1.fe	accept	251		
+std-json::src/std-json-10.fe	accept	251		
+std-json::src/std-json-11.fe	accept	251		
+std-json::src/std-json-2.fe	accept	251		
+std-json::src/std-json-3.fe	accept	251		
+std-json::src/std-json-4.fe	accept	251		
+std-json::src/std-json-5.fe	accept	251		
+std-json::src/std-json-6.fe	accept	251		
+std-json::src/std-json-7.fe	accept	251		
+std-json::src/std-json-8.fe	accept	251		
+std-json::src/std-json-9.fe	accept	251		
+std-key::src/main.fe	accept	37		
+std-option-result::src/std-option-none.fe	accept	42		
+std-option-result::src/std-option-some.fe	accept	42		
+std-option-result::src/std-result-err.fe	accept	42		
+std-option-result::src/std-result-ok.fe	accept	42		
+std-safetensors-batch-trace::src/main.fe	accept	67		
+std-safetensors-batch::src/main.fe	accept	67		
+std-safetensors-bf16-batch::src/main.fe	accept	67		
+std-safetensors-bf16-bits::src/main.fe	accept	1		
+std-safetensors-bf16-index::src/main.fe	accept	42		
+std-safetensors-bf16-trace::src/main.fe	accept	67		
+std-safetensors-index::src/main.fe	accept	42		
+std-safetensors-payload::src/main.fe	accept	1		
+std-safetensors-short-read::src/main.fe	accept	1		
+std-unicode::src/main.fe	accept	0	ucd:16.0.0-LN,14.0.0-L,15.0.0-N	
+std-xorshift-cuda::src/main.fe	accept	0		
+std-xorshift::src/main.fe	accept	0		
+stdin-to-stdout::src/stdin-to-stdout.fe	accept	0		
+string-append-alias::src/main.fe	reject	error[EOWN001]: ownership: `dest` defined at main:6:10, first moved at main:7:50, reused at main:7:55\n  --> string-append-alias/src/main.fe:7:55 [bytes 252..256]\n     7 | ...) = string_append_string dest dest;\n       |                                  ^^^^ here\n  ::: string-append-alias/src/main.fe:6:10 [bytes 167..171]\n     6 |     #let dest = string_from_static "a";\n       |          ^^^^ owner defined here\n  ::: string-append-alias/src/main.fe:7:50 [bytes 247..251]\n     7 | ...ource) = string_append_string dest dest;\n       |                                  ^^^^ owner first consumed here\n  = note: subject string-append-alias::main binding#0 `dest`: moved\n            reuse at string-append-alias/src/main.fe:7:55 [bytes 252..256]\n              Definition at string-append-alias/src/main.fe:6:10 [bytes 167..171] (binding#0)\n              Move at string-append-alias/src/main.fe:7:50 [bytes 247..251] (binding#0)
+string-append-reuse::src/main.fe	reject	error[EOWN001]: ownership: `dest` defined at main:6:10, first moved at main:7:40, reused at main:8:17\n  --> string-append-reuse/src/main.fe:8:17 [bytes 263..267]\n     8 |     string_free dest;\n       |                 ^^^^ here\n  ::: string-append-reuse/src/main.fe:6:10 [bytes 167..171]\n     6 |     #let dest = string_from_static "a";\n       |          ^^^^ owner defined here\n  ::: string-append-reuse/src/main.fe:7:40 [bytes 237..241]\n     7 | ...result = string_append_static dest "b";\n       |                                  ^^^^ owner first consumed here\n  = note: subject string-append-reuse::main binding#0 `dest`: moved\n            reuse at string-append-reuse/src/main.fe:8:17 [bytes 263..267]\n              Definition at string-append-reuse/src/main.fe:6:10 [bytes 167..171] (binding#0)\n              Move at string-append-reuse/src/main.fe:7:40 [bytes 237..241] (binding#0)
+string-append-source-reuse::src/main.fe	reject	error[EOWN001]: ownership: `source` defined at main:7:10, first moved at main:8:70, reused at main:9:17\n  --> string-append-source-reuse/src/main.fe:9:17 [bytes 328..334]\n     9 |     string_free source;\n       |                 ^^^^^^ here\n  ::: string-append-source-reuse/src/main.fe:7:10 [bytes 202..208]\n     7 |     #let source = string_from_static "a";\n       |          ^^^^^^ owner defined here\n  ::: string-append-source-reuse/src/main.fe:8:70 [bytes 304..310]\n     8 | ...pend_string (string_new 0i32) source;\n       |                                  ^^^^^^ owner first consumed here\n  = note: subject string-append-source-reuse::main binding#0 `source`: moved\n            reuse at string-append-source-reuse/src/main.fe:9:17 [bytes 328..334]\n              Definition at string-append-source-reuse/src/main.fe:7:10 [bytes 202..208] (binding#0)\n              Move at string-append-source-reuse/src/main.fe:8:70 [bytes 304..310] (binding#0)
+string-append::src/main.fe	accept	0		
+string-basic::src/string-basic.fe	accept	42		
+string-search-reuse::src/string-search-reuse.fe	reject	error[EOWN001]: ownership: `source` defined at main:6:10, first moved at main:7:39, reused at main:7:46\n  --> string-search-reuse/src/string-search-reuse.fe:7:46 [bytes 236..242]\n     7 | ... right, _) = string_eq source source;\n       |                                  ^^^^^^ here\n  ::: string-search-reuse/src/string-search-reuse.fe:6:10 [bytes 156..162]\n     6 |     #let source = string_from_static "abc";\n       |          ^^^^^^ owner defined here\n  ::: string-search-reuse/src/string-search-reuse.fe:7:39 [bytes 229..235]\n     7 | ... (left, right, _) = string_eq source source;\n       |                                  ^^^^^^ owner first consumed here\n  = note: subject string-search-reuse::main binding#0 `source`: moved\n            reuse at string-search-reuse/src/string-search-reuse.fe:7:46 [bytes 236..242]\n              Definition at string-search-reuse/src/string-search-reuse.fe:6:10 [bytes 156..162] (binding#0)\n              Move at string-search-reuse/src/string-search-reuse.fe:7:39 [bytes 229..235] (binding#0)
+string-search::src/string-search.fe	accept	0		
+struct-basic::src/struct-declaration.fe	accept	42		
+struct-basic::src/struct-field-access.fe	accept	42		
+struct-basic::src/struct-mut-reference-block.fe	accept	42		
+struct-basic::src/struct-mut-reference-if.fe	accept	42		
+struct-basic::src/struct-mut-reference-loop.fe	accept	42		
+struct-basic::src/struct-mut-reference.fe	accept	42		
+struct-basic::src/struct-nested-field-access.fe	accept	42		
+struct-basic::src/struct-rc-field-access.fe	accept	42		
+struct-basic::src/struct-rc-mut-reference.fe	accept	42		
+struct-basic::src/struct-rc-reference.fe	accept	42		
+struct-basic::src/struct-reference.fe	accept	42		
+trait-declarations::src/main.fe	accept	37		
+trait-impl-reject-constraint::src/main.fe	reject	trait declaration: unsatisfied trait constraint `trait-impl-reject-constraint::Step` for Scalar("i32")
+trait-impl-reject-duplicate::src/main.fe	reject	trait declaration: duplicate trait implementation
+trait-impl-reject-effect::src/main.fe	reject	trait declaration: implementation method effect mismatch
+trait-impl-reject-extra::src/main.fe	reject	trait declaration: extra implementation method `other`
+trait-impl-reject-linear::src/main.fe	reject	error[EOWN001]: ownership: `x` defined at $impl$trait-impl-reject-linear::Duplicate$55$duplicate parameter/declaration 0, first moved at $impl$trait-impl-reject-linear::Duplicate$55$duplicate:11:57, reused at $impl$trait-impl-reject-linear::Duplicate$55$duplicate:11:60\n  --> trait-impl-reject-linear/src/main.fe:11:60 [bytes 329..330]\n    11 | ...32) -> (Rc i32, Rc i32) { (x, x) }\n       |                                  ^ here\n  ::: trait-impl-reject-linear/src/main.fe:11:57 [bytes 326..327]\n    11 | ...c i32) -> (Rc i32, Rc i32) { (x, x) }\n       |                                  ^ owner first consumed here\n  = note: subject trait-impl-reject-linear::$impl$trait-impl-reject-linear::Duplicate$55$duplicate binding#0 `x`: moved\n            reuse at trait-impl-reject-linear/src/main.fe:11:60 [bytes 329..330]\n              Parameter at position unavailable (binding#0)\n              Move at trait-impl-reject-linear/src/main.fe:11:57 [bytes 326..327] (binding#0)
+trait-impl-reject-missing::src/main.fe	reject	trait declaration: missing implementation methods
+trait-impl-reject-signature::src/main.fe	reject	trait declaration: implementation signature mismatch for `step`
+trait-impl-reject-unconstrained::src/main.fe	reject	trait declaration: unconstrained type variable in trait call
+trait-implementations::src/main.fe	accept	37		
+trait-ptx-launch::src/main.fe	accept	0		
+trait-reject-as-type::src/trait-reject-as-type.fe	reject	trait declaration: a trait contract is not a type or runtime value
+trait-reject-call::src/trait-reject-call.fe	reject	trait declaration: unsatisfied trait constraint `trait-reject-call::Duplicate` for Scalar("i32")
+trait-reject-duplicate::src/trait-reject-duplicate.fe	reject	trait declaration: duplicate declaration `Duplicate`
+trait-reject-invalid-type::src/trait-reject-invalid-type.fe	reject	trait declaration: method signature must contain types
+trait-reject-kind::src/trait-reject-kind.fe	reject	trait declaration: trait requires exactly one Type[0] parameter and Type[0] result
+trait-reject-method-duplicate::src/trait-reject-method-duplicate.fe	reject	trait declaration: duplicate method `duplicate` in `Duplicate`
+trait-reject-private-import::src/main.fe	reject	trait declaration: private declaration `trait-reject-private-import::contracts::Private`
+trait-reject-unknown-type::src/trait-reject-unknown-type.fe	reject	trait declaration: unknown name `trait-reject-unknown-type::Missing`
+type-aliases::src/main.fe	accept	42		
+type-application-validation::src/type-universe-variable.fe	reject	error[ETYPE002]: source type: Type requires one nonnegative universe level\n  --> type-application-validation/src/type-universe-variable.fe:6:18 [bytes 89..93]\n     6 |     #let value : Type level = 1i32;\n       |                  ^^^^ builtin type annotation rejected here\n  ::: type-application-validation/src/type-universe-variable.fe:5:5 [bytes 60..64]\n     5 | #fn main : () {\n       |     ^^^^ enclosing function contract declared here\n  = expected: one nonnegative universe level
+type-application-validation::src/unknown-applied-type.fe	reject	error[ETYPE001]: type mismatch: expected (Missing i32), got i32\n  --> type-application-validation/src/unknown-applied-type.fe:6:32 [bytes 103..104]\n     6 | ...   #let value : Missing i32 = 1i32;\n       |                                  ^ here\n  ::: type-application-validation/src/unknown-applied-type.fe:6:18 [bytes 89..96]\n     6 |     #let value : Missing i32 = 1i32;\n       |                  ^^^^^^^ expected type declared here\n  = expected: (Missing i32)\n  = actual: i32
+type-generics::src/type-generics-err.fe	accept	42		
+type-generics::src/type-generics-none.fe	accept	42		
+type-generics::src/type-generics-ok.fe	accept	42		
+type-generics::src/type-generics-some.fe	accept	42		
+type-kind-validation::src/invalid-struct-kind.fe	reject	error[ETYPE002]: struct `Point` kind must end in `Type[0]`\n  --> type-kind-validation/src/invalid-struct-kind.fe:3:17 [bytes 53..56]\n     3 | #struct Point : i32 {\n       |                 ^^^ type/kind rejected here\n  ::: type-kind-validation/src/invalid-struct-kind.fe:3:9 [bytes 45..50]\n     3 | #struct Point : i32 {\n       |         ^^^^^ nominal type contract declared here\n  = expected: Type[0]
+type-kind-validation::src/invalid-type-kind.fe	reject	error[ETYPE002]: type `Value` kind must end in `Type[0]`\n  --> type-kind-validation/src/invalid-type-kind.fe:4:15 [bytes 89..93]\n     4 | #type Value : bool {\n       |               ^^^^ type/kind rejected here\n  ::: type-kind-validation/src/invalid-type-kind.fe:4:7 [bytes 81..86]\n     4 | #type Value : bool {\n       |       ^^^^^ nominal type contract declared here\n  = expected: Type[0]
+type-name-collision::src/type-name-collision.fe	reject	type name `Token` is already used by an algebraic type
+type-rc-match::src/type-match-reference.fe	accept	42		
+type-rc-match::src/type-rc-match-fn.fe	accept	42		
+type-rc-match::src/type-rc-match-list.fe	accept	42		
+type-rc-match::src/type-rc-match-mut-rc-reference.fe	accept	42		
+type-rc-match::src/type-rc-match-mut-reference.fe	accept	42		
+type-rc-match::src/type-rc-match-pair.fe	accept	42		
+type-rc-match::src/type-rc-match-ref-updated-recursive-stack.fe	accept	4		
+type-rc-match::src/type-rc-match-reference.fe	accept	42		
+type-rc-match::src/type-rc-match-single.fe	accept	42		
+type-rc-parser-basic::src/type-rc-parser-basic.fe	accept	42		
+u8-array-hello-world::src/u8-array-hello-world.fe	accept	0	68656c6c6f2c20776f726c640a	
+u8-ops::src/u8-ops.fe	accept	42		
+vec-copy-capacity::src/main.fe	accept	signal:4		
+vec-copy-into::src/main.fe	accept	42		
+vec-generic-get::src/vec-generic-get.fe	accept	42		
+vec-generic-push::src/vec-generic-push.fe	accept	42		
+vec-invalid-length::src/main.fe	accept	signal:4		
+vec-type-annotation::src/vec-type-annotation.fe	accept	42		
+vec-u8-helpers::src/vec-u8-helpers.fe	accept	99		
+verified-runtime::src/main.fe	accept	37		
+workspace-basic::src/main.fe	reject	entrypoint body must end with `()`
+workspace-dependency-without-workspace::src/main.fe	reject	`workspace: true` dependencies require a containing workspace
+workspace-runtime-dependency::src/main.fe	accept	42		
+workspace-type-dependency::src/main.fe	accept	101		

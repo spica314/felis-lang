@@ -1,0 +1,6 @@
+{
+    "name": "trait-reject-private-import",
+    "felis-bin-entrypoints": [
+        "src/main.fe"
+    ]
+}

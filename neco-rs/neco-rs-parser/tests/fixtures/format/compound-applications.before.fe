@@ -1,0 +1,22 @@
+// An argument owns the indent of its complete header and body.
+#fn blocks:(){call_with_descriptive_function_name () {#let value=first_argument_with_descriptive_name;value} last_argument_with_descriptive_name}
+#fn structures:(){call_with_descriptive_function_name Point{x=first_argument_with_descriptive_name,y=second_argument_with_descriptive_name} last_argument_with_descriptive_name}
+#fn branches:(){call_with_descriptive_function_name #if condition_with_descriptive_name{first_argument_with_descriptive_name} #else{second_argument_with_descriptive_name} last_argument_with_descriptive_name}
+#fn matches:(){call_with_descriptive_function_name #match value_with_descriptive_name{First=>first_argument_with_descriptive_name,_=>second_argument_with_descriptive_name,} last_argument_with_descriptive_name}
+#fn loops:(){call_with_descriptive_function_name #loop (state:i32=initial_value_with_descriptive_name){#break state;} last_argument_with_descriptive_name}
+// Comments and postfix punctuation remain with their complete argument.
+#fn comments:(){call_with_descriptive_function_name /* before */ Point{x=first_argument_with_descriptive_name,/* field */y=second_argument_with_descriptive_name}.value // after
+last_argument_with_descriptive_name}
+// Nested calls get their own layout; short calls retain compact simple blocks.
+#fn nested:(){outer_function_with_descriptive_name (call_with_descriptive_function_name Point{x=first_argument_with_descriptive_name,y=second_argument_with_descriptive_name} last_argument_with_descriptive_name) final_argument_with_descriptive_name}
+#fn short:(){call () {value} other}
+// A compound loop argument still uses complete state-header units.
+#fn long_loop:(){call_with_descriptive_function_name #loop (first_state_with_descriptive_name:i32=first_initial_value_with_descriptive_name) (second_state_with_descriptive_name:i32=second_initial_value_with_descriptive_name){#break first_state_with_descriptive_name;} final_argument_with_descriptive_name}
+// Multiline comment bytes are opaque inside an argument body.
+#fn multiline:(){call_with_descriptive_function_name Point{x=first_argument_with_descriptive_name,/* keep
+  these  bytes */y=second_argument_with_descriptive_name} last_argument_with_descriptive_name}
+// Compound callees also keep their own header/body and argument boundaries.
+#fn block_callee:(){{#let function=select_function_with_descriptive_name;function} first_argument_with_descriptive_name second_argument_with_descriptive_name}
+#fn if_callee:(){#let result=#if condition_with_descriptive_name{first_function_with_descriptive_name} #else{second_function_with_descriptive_name} first_argument_with_descriptive_name second_argument_with_descriptive_name;result}
+#fn match_callee:(){#let result=#match value_with_descriptive_name{First=>first_function_with_descriptive_name,_=>second_function_with_descriptive_name,} first_argument_with_descriptive_name second_argument_with_descriptive_name;result}
+#fn loop_callee:(){#let result=#loop (first_state_with_descriptive_name:i32=first_initial_value_with_descriptive_name) (second_state_with_descriptive_name:i32=second_initial_value_with_descriptive_name){#break function_with_descriptive_name;} first_argument_with_descriptive_name second_argument_with_descriptive_name;result}

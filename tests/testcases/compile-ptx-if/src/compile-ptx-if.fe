@@ -2,9 +2,7 @@
 
 #fn threshold_kernel : (view : DeviceView f32) -> DeviceView f32 #with PTX {
     #let (view, value) <- device_get view 0i32;
-    #let view = #if f32_gte value 1.0f32 {
-        device_set view 1i32 2.0f32
-    } #else {
+    #let view = #if f32_gte value 1.0f32 { device_set view 1i32 2.0f32 } #else {
         device_set view 1i32 3.0f32
     };
     view
@@ -14,6 +12,4 @@
 
 #entrypoint main;
 
-#fn main : () #with IO {
-    ()
-}
+#fn main : () #with IO { () }

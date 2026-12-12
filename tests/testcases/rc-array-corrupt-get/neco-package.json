@@ -1,0 +1,6 @@
+{
+    "name": "rc-array-corrupt-get",
+    "felis-bin-entrypoints": [
+        "src/rc-array-corrupt-get.fe"
+    ]
+}

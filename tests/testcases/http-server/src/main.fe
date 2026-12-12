@@ -1,0 +1,131 @@
+#use std_core::io::IO;
+#use std_core::io::FileDescriptor;
+#use std_core::result::Result;
+#use std_core::primitive::array::ArrayVL;
+#use std_core::primitive::array::arrayvl_new;
+#use std_core::primitive::array::array_get;
+#use std_core::primitive::array::array_set;
+#use std_core::primitive::array::array_free;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_sub;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_lt;
+#use std_core::primitive::i32::i32_gt;
+#use std_core::primitive::i32::i32_gte;
+#use std_core::primitive::i32::i32_from_u8;
+#use std_core::primitive::bool::bool_and;
+#use std_core::primitive::bool::bool_or;
+#use std_core::primitive::bool::bool_not;
+#use std_core::string::string_len;
+#use std_core::string::string_get_u8;
+#use std_core::string::string_free;
+#use std_core::string::string_from_static;
+#use std_core::integer_text::parse_i32_decimal;
+#use std_core::net::listen_loopback;
+#use std_core::net::accept;
+#use std_core::net::send_all;
+#use std_core::net::close;
+
+#use std_http::server::Request;
+#use std_http::server::ServerError;
+#fn serve : (fd : FileDescriptor) -> (discard : bool) -> () #with IO {
+    #let (fd, received) <- std_http::server::receive fd;
+    #let (body, n, status) <- #match received {
+        Result::ok _ _ request =>
+            #if discard {
+                std_http::server::free request;
+                (arrayvl_new u8 0i32, 0i32, 200i32)
+            } #else {
+                #let (method, mn, target, tn, headers, hn, body, bn) = std_http::server::into_parts
+                    request;
+                #let out <- IO::stdout;
+                #let (method, _) <- IO::sys_write out method mn;
+                #let _ <- IO::sys_write out "\n" 1i32;
+                #let (target, _) <- IO::sys_write out target tn;
+                #let _ <- IO::sys_write out "\n" 1i32;
+                #let (headers, _) <- IO::sys_write out headers hn;
+                array_free method;
+                array_free target;
+                array_free headers;
+                (body, bn, 200i32)
+            },
+        Result::err _ _ e => (arrayvl_new u8 0i32, 0i32, std_http::server::error_status e),
+    };
+    #let (fd, body, sent) <- std_http::server::send_json fd status body n;
+    #let out <- IO::stdout;
+    #let (body, _) <- IO::sys_write out body n;
+    array_free body;
+    #let _ <- close fd;
+    ()
+}
+#fn positive_arg : (i : i32) -> i32 #with IO {
+    #let text <- IO::arg i;
+    #let (text, n) = string_len text;
+    #let (text, parsed) = parse_i32_decimal text 0i32 n;
+    string_free text;
+    #let value = #match parsed {
+        Result::ok _ _ v => v,
+        Result::err _ _ e => 0i32,
+    };
+    #if bool_not (i32_gt value 0i32) {
+        #let _ <- IO::panic "http-server: expected a positive integer\n";
+    };
+    value
+}
+#entrypoint main;
+#fn main : () #with IO {
+    #let argc <- IO::argc ();
+    #if i32_eq argc 1i32 {
+        #let _ <- IO::sys_exit 0i32;
+    };
+    #if i32_gt argc 4i32 {
+        #let _ <- IO::panic "usage: http-server [PORT [MAX-CONNECTIONS]]\n";
+    };
+    #let port <- #if i32_gt argc 1i32 { positive_arg 1i32 } #else { 8080i32 };
+    #if i32_gt port 65535i32 {
+        #let _ <- IO::panic "http-server: port must be 1..65535\n";
+    };
+    #let limit <- #if i32_gt argc 2i32 { positive_arg 2i32 } #else { 0i32 };
+    #let result <- listen_loopback port 16i32;
+    #match result {
+        Result::err _ _ e =>
+            {
+                #let _ <- IO::panic "http-server: listen failed\n";
+            },
+        Result::ok _ _ listener =>
+            {
+                // Readiness marker for deterministic tests, without spending a connection.
+                #let out <- IO::stdout;
+                #let _ <- IO::sys_write out "R\n" 2i32;
+                #let (listener, status) <- #loop
+                    (listener : FileDescriptor = listener)
+                    (remaining : i32 = limit)
+                {
+                    #let (listener, result) <- accept listener;
+                    #let ok <- #match result {
+                        Result::err _ _ e => false,
+                        Result::ok _ _ fd =>
+                            {
+                                #let _ <- serve fd (i32_eq argc 4i32);
+                                true
+                            },
+                    };
+                    #if bool_not ok {
+                        #break (listener, 1i32);
+                    };
+                    #if i32_eq remaining 1i32 {
+                        #break (listener, 0i32);
+                    };
+                    // Unlimited mode does not increment a counter that could overflow.
+                    #continue
+                        listener
+                        (#if i32_eq remaining 0i32 { 0i32 } #else { i32_sub remaining 1i32 });
+                };
+                #let _ <- close listener;
+                #if i32_eq status 1i32 {
+                    #let _ <- IO::panic "http-server: accept failed\n";
+                };
+            },
+    };
+    ()
+}

@@ -1,0 +1,1 @@
+{"name": "plamo-pfml3-check", "dependencies": {"plamo-pfml3": {"workspace": true}, "plamo-tokenizer": {"workspace": true}}, "felis-bin-entrypoints": ["src/main.fe"]}

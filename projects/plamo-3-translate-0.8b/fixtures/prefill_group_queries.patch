@@ -1,0 +1,11 @@
+--- a/projects/plamo-3-translate-0.8b/plamo-math/src/prefill.fe
++++ b/projects/plamo-3-translate-0.8b/plamo-math/src/prefill.fe
+@@ -345,7 +345,7 @@
+  #let (active,kr,v,partial,gate,_) <- #loop (q : ArrayVLPTX f32 = active) (kr : ArrayVLPTX f32 = kr)
+   (v : ArrayVLPTX f32 = v) (partial : ArrayVLPTX f32 = partial) (gate : ArrayVLPTX f32 = gate) (base : i32 = 0i32) {
+   #if i32_eq base count { #break (q,kr,v,partial,gate,base); };
+-  #let next = i32_add base 1i32;
++  #let next = i32_add base 16i32;
+   #let end = #if i32_lt count next { count } #else { next };
+   #let queries = i32_sub end base;
+   #let tiles = i32_div (i32_add end 63i32) 64i32;

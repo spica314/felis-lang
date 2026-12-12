@@ -1,21 +1,33 @@
-use crate::{Error, Result};
+use crate::{Error, Result, lossless::SourcePieceKind};
+use std::ops::Range;
 
 use super::*;
 
-pub fn skip_trivia(chars: &[char], i: &mut usize, r: &mut usize, c: &mut usize) -> Result<()> {
+fn skip_trivia(
+    chars: &[char],
+    i: &mut usize,
+    r: &mut usize,
+    c: &mut usize,
+    observe: &mut impl FnMut(SourcePieceKind, Range<usize>),
+) -> Result<()> {
     while *i < chars.len() {
         if chars[*i].is_whitespace() {
-            if chars[*i] == '\n' {
-                *r += 1;
-                *c = 0;
-            } else {
-                *c += 1;
+            let start_i = *i;
+            while *i < chars.len() && chars[*i].is_whitespace() {
+                if chars[*i] == '\n' {
+                    *r += 1;
+                    *c = 0;
+                } else {
+                    *c += 1;
+                }
+                *i += 1;
             }
-            *i += 1;
+            observe(SourcePieceKind::Whitespace, start_i..*i);
             continue;
         }
 
         if chars[*i..].starts_with(&['/', '/']) {
+            let start_i = *i;
             while *i < chars.len() {
                 let ch = chars[*i];
                 *i += 1;
@@ -26,10 +38,22 @@ pub fn skip_trivia(chars: &[char], i: &mut usize, r: &mut usize, c: &mut usize) 
                 }
                 *c += 1;
             }
+            let mut end = *i;
+            if chars.get(end.wrapping_sub(1)) == Some(&'\n') {
+                end -= 1;
+                if end > start_i && chars[end - 1] == '\r' {
+                    end -= 1;
+                }
+            }
+            observe(SourcePieceKind::LineComment, start_i..end);
+            if end < *i {
+                observe(SourcePieceKind::Whitespace, end..*i);
+            }
             continue;
         }
 
         if chars[*i..].starts_with(&['/', '*']) {
+            let start_i = *i;
             let start = FilePos { r: *r, c: *c };
             *i += 2;
             *c += 2;
@@ -54,6 +78,7 @@ pub fn skip_trivia(chars: &[char], i: &mut usize, r: &mut usize, c: &mut usize) 
                     },
                 ));
             }
+            observe(SourcePieceKind::BlockComment, start_i..*i);
             continue;
         }
 
@@ -63,6 +88,15 @@ pub fn skip_trivia(chars: &[char], i: &mut usize, r: &mut usize, c: &mut usize) 
 }
 
 pub(crate) fn lex(source: &str) -> Result<Vec<Token>> {
+    scan(source, |_, _| {})
+}
+
+// Observer ranges count Unicode scalars, directly from the scanner cursor, rather
+// than reconstructing offsets from diagnostic row/column spans.
+pub(crate) fn scan(
+    source: &str,
+    mut observe: impl FnMut(SourcePieceKind, Range<usize>),
+) -> Result<Vec<Token>> {
     let chars: Vec<_> = source.chars().collect();
 
     let mut tokens = vec![];
@@ -70,12 +104,17 @@ pub(crate) fn lex(source: &str) -> Result<Vec<Token>> {
     let mut r = 0;
     let mut c = 0;
 
+    let mut token_start = None;
     while i < chars.len() {
-        skip_trivia(&chars, &mut i, &mut r, &mut c)?;
+        if let Some(start) = token_start.take() {
+            observe(SourcePieceKind::Token(tokens.len() - 1), start..i);
+        }
+        skip_trivia(&chars, &mut i, &mut r, &mut c, &mut observe)?;
         if i == chars.len() {
             break;
         }
 
+        token_start = Some(i);
         if chars[i] == '#' {
             // keyword
             let start = FilePos { r, c };
@@ -92,6 +131,8 @@ pub(crate) fn lex(source: &str) -> Result<Vec<Token>> {
             let kind = match lexeme.as_str() {
                 "#as" => TokenKeywordKind::As,
                 "#bind_builtin" => TokenKeywordKind::BindBuiltin,
+                "#block_x" => TokenKeywordKind::BlockX,
+                "#return" => TokenKeywordKind::Return,
                 "#break" => TokenKeywordKind::Break,
                 "#compile_ptx" => TokenKeywordKind::CompilePtx,
                 "#continue" => TokenKeywordKind::Continue,
@@ -99,9 +140,19 @@ pub(crate) fn lex(source: &str) -> Result<Vec<Token>> {
                 "#else" => TokenKeywordKind::Else,
                 "#fn" => TokenKeywordKind::Fn,
                 "#struct" => TokenKeywordKind::Struct,
+                "#trait" => TokenKeywordKind::Trait,
+                "#impl" => TokenKeywordKind::Impl,
+                "#requires" => TokenKeywordKind::Requires,
                 "#pub" => TokenKeywordKind::Pub,
                 "#type" => TokenKeywordKind::Type,
+                "#type_alias" => TokenKeywordKind::TypeAlias,
                 "#theorem" => TokenKeywordKind::Theorem,
+                "#model" => TokenKeywordKind::Model,
+                "#init" => TokenKeywordKind::Init,
+                "#action" => TokenKeywordKind::Action,
+                "#invariant" => TokenKeywordKind::Invariant,
+                "#terminal" => TokenKeywordKind::Terminal,
+                "#when" => TokenKeywordKind::When,
                 "#to" => TokenKeywordKind::To,
                 "#prop" => TokenKeywordKind::Prop,
                 "#if" => TokenKeywordKind::If,
@@ -148,6 +199,16 @@ pub(crate) fn lex(source: &str) -> Result<Vec<Token>> {
                     start,
                     end: FilePos { r, c },
                 },
+            }));
+            continue;
+        }
+        if chars[i..].starts_with(&['-', '?', '>']) {
+            let start = FilePos { r, c };
+            i += 3;
+            c += 3;
+            tokens.push(Token::PartialArrow(Span {
+                start,
+                end: FilePos { r, c },
             }));
             continue;
         }
@@ -461,7 +522,11 @@ pub(crate) fn lex(source: &str) -> Result<Vec<Token>> {
         ));
     }
 
-    // eof
+    if let Some(start) = token_start {
+        observe(SourcePieceKind::Token(tokens.len() - 1), start..i);
+    }
+
+    // eof has no source bytes and is not a lossless piece.
     tokens.push(Token::EndOfFile(TokenEndOfFile {
         span: Span {
             start: FilePos { r, c },

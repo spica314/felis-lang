@@ -1,0 +1,247 @@
+#use std_core::io::IO;
+#use std_core::io::FileDescriptor;
+#use std_core::result::Result;
+#use std_core::primitive::array::ArrayVL;
+#use std_core::primitive::array::arrayvl_new;
+#use std_core::primitive::array::array_get;
+#use std_core::primitive::array::array_set;
+#use std_core::primitive::array::array_free;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_sub;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_lt;
+#use std_core::primitive::i32::i32_gt;
+#use std_core::primitive::i32::i32_gte;
+#use std_core::primitive::i32::i32_from_u8;
+#use std_core::primitive::bool::bool_and;
+#use std_core::primitive::bool::bool_or;
+#use std_core::primitive::bool::bool_not;
+#use std_core::string::string_len;
+#use std_core::string::string_get_u8;
+#use std_core::string::string_free;
+#use std_core::string::string_from_static;
+#use std_core::integer_text::parse_i32_decimal;
+#use std_core::net::listen_loopback;
+#use std_core::net::accept;
+#use std_core::net::send_all;
+#use std_core::net::close;
+
+// All indexing is restricted to bytes already received.
+#fn byte_is : (a : ArrayVL u8) -> (i : i32) -> (expected : i32) -> (ArrayVL u8, bool) {
+    #let (a, b) = array_get a i;
+    (a, i32_eq (i32_from_u8 b) expected)
+}
+#fn valid_line : (a : ArrayVL u8) -> (end : i32) -> (ArrayVL u8, bool) {
+    #if i32_lt end 14i32 { (a, false) } #else {
+        #let (a, g) = byte_is a 0i32 71i32;
+        #let (a, e) = byte_is a 1i32 69i32;
+        #let (a, t) = byte_is a 2i32 84i32;
+        #let (a, sp) = byte_is a 3i32 32i32;
+        #let start = i32_sub end 9i32;
+        #let target_ok = i32_gt start 4i32;
+        #let (a, target_ok) = #loop (a : ArrayVL u8 = a) (ok : bool = target_ok) (i : i32 = 4i32) {
+            #if i32_eq i start {
+                #break (a, ok);
+            };
+            #let (a, b) = array_get a i;
+            #let code = i32_from_u8 b;
+            #continue
+                a
+                (bool_and ok (bool_and (i32_gt code 32i32) (bool_not (i32_eq code 127i32))))
+                (i32_add i 1i32);
+        };
+        #let expected = string_from_static " HTTP/1.";
+        #let (a, expected, version_ok) = #loop
+            (a : ArrayVL u8 = a)
+            (expected : std_core::string::String = expected)
+            (ok : bool = true)
+            (i : i32 = 0i32)
+        {
+            #if i32_eq i 8i32 {
+                #break (a, expected, ok);
+            };
+            #let (expected, b) = string_get_u8 expected i;
+            #let (a, same) = byte_is a (i32_add start i) (i32_from_u8 b);
+            #continue a expected (bool_and ok same) (i32_add i 1i32);
+        };
+        string_free expected;
+        #let (a, v) = array_get a (i32_sub end 1i32);
+        (
+            a,
+            bool_and
+                (bool_and (bool_and g e) (bool_and t sp))
+                (
+                    bool_and
+                        target_ok
+                        (
+                            bool_and
+                                version_ok
+                                (
+                                    bool_or
+                                        (i32_eq (i32_from_u8 v) 48i32)
+                                        (i32_eq (i32_from_u8 v) 49i32)
+                                )
+                        )
+                )
+        )
+    }
+}
+#fn receive : (fd : FileDescriptor) -> (FileDescriptor, bool) #with IO {
+    #let a = arrayvl_new u8 4096i32;
+    #let scratch = arrayvl_new u8 4096i32;
+    #let (fd, a, scratch, valid) <- #loop
+        (fd : FileDescriptor = fd)
+        (a : ArrayVL u8 = a)
+        (scratch : ArrayVL u8 = scratch)
+        (used : i32 = 0i32)
+        (scan : i32 = 0i32)
+        (line_end : i32 = -1i32)
+    {
+        #if i32_eq used 4096i32 {
+            #break (fd, a, scratch, false);
+        };
+        #let (fd, scratch, n) <- IO::sys_read fd scratch (i32_sub 4096i32 used);
+        #if i32_eq n -4i32 {
+            #continue fd a scratch used scan line_end;
+        };
+        #if bool_not (i32_gt n 0i32) {
+            #break (fd, a, scratch, false);
+        };
+        #let (fd, a, scratch) = #loop
+            (fd : FileDescriptor = fd)
+            (a : ArrayVL u8 = a)
+            (scratch : ArrayVL u8 = scratch)
+            (i : i32 = 0i32)
+        {
+            #if i32_eq i n {
+                #break (fd, a, scratch);
+            };
+            #let (scratch, b) = array_get scratch i;
+            #continue fd (array_set a (i32_add used i) b) scratch (i32_add i 1i32);
+        };
+        #let used = i32_add used n;
+        #let (fd, a, scan, line_end, done) = #loop
+            (fd : FileDescriptor = fd)
+            (a : ArrayVL u8 = a)
+            (i : i32 = scan)
+            (line_end : i32 = line_end)
+        {
+            #if i32_eq i used {
+                #break (fd, a, i, line_end, false);
+            };
+            #let (a, lf) = byte_is a i 10i32;
+            #let (a, cr) = #if i32_gte i 1i32 { byte_is a (i32_sub i 1i32) 13i32 } #else {
+                (a, false)
+            };
+            #let line_end = #if bool_and (i32_lt line_end 0i32) (bool_and cr lf) { i32_sub i 1i32 }
+                #else { line_end };
+            #let (a, done) = #if bool_and (i32_gte i 3i32) (bool_and cr lf) {
+                #let (a, cr) = byte_is a (i32_sub i 3i32) 13i32;
+                #let (a, lf) = byte_is a (i32_sub i 2i32) 10i32;
+                (a, bool_and cr lf)
+            } #else { (a, false) };
+            #if done {
+                #break (fd, a, i, line_end, true);
+            };
+            #continue fd a (i32_add i 1i32) line_end;
+        };
+        #if done {
+            #let (a, valid) = valid_line a line_end;
+            #break (fd, a, scratch, valid);
+        };
+        #continue fd a scratch used scan line_end;
+    };
+    array_free a;
+    array_free scratch;
+    (fd, valid)
+}
+#fn respond : (fd : FileDescriptor) -> FileDescriptor #with IO {
+    #let text = string_from_static
+        "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 13\r\nConnection: close\r\n\r\nhello, world\n";
+    #let (text, n) = string_len text;
+    #let (text, buffer) = #loop
+        (text : std_core::string::String = text)
+        (buffer : ArrayVL u8 = arrayvl_new u8 n)
+        (i : i32 = 0i32)
+    {
+        #if i32_eq i n {
+            #break (text, buffer);
+        };
+        #let (text, b) = string_get_u8 text i;
+        #continue text (array_set buffer i b) (i32_add i 1i32);
+    };
+    string_free text;
+    #let (fd, buffer, result) <- send_all fd buffer n;
+    array_free buffer;
+    fd
+}
+#fn positive_arg : (i : i32) -> i32 #with IO {
+    #let text <- IO::arg i;
+    #let (text, n) = string_len text;
+    #let (text, parsed) = parse_i32_decimal text 0i32 n;
+    string_free text;
+    #let value = #match parsed {
+        Result::ok _ _ v => v,
+        Result::err _ _ e => 0i32,
+    };
+    #if bool_not (i32_gt value 0i32) {
+        #let _ <- IO::panic "hello-http: expected a positive integer\n";
+    };
+    value
+}
+#entrypoint main;
+#fn main : () #with IO {
+    #let argc <- IO::argc ();
+    #if i32_gt argc 3i32 {
+        #let _ <- IO::panic "usage: hello-http [PORT [MAX-CONNECTIONS]]\n";
+    };
+    #let port <- #if i32_gt argc 1i32 { positive_arg 1i32 } #else { 8080i32 };
+    #if i32_gt port 65535i32 {
+        #let _ <- IO::panic "hello-http: port must be 1..65535\n";
+    };
+    #let limit <- #if i32_gt argc 2i32 { positive_arg 2i32 } #else { 0i32 };
+    #let result <- listen_loopback port 16i32;
+    #match result {
+        Result::err _ _ e =>
+            {
+                #let _ <- IO::panic "hello-http: listen failed\n";
+            },
+        Result::ok _ _ listener =>
+            {
+                // Readiness marker for deterministic tests, without spending a connection.
+                #let out <- IO::stdout;
+                #let _ <- IO::sys_write out "R\n" 2i32;
+                #let (listener, status) <- #loop
+                    (listener : FileDescriptor = listener)
+                    (remaining : i32 = limit)
+                {
+                    #let (listener, result) <- accept listener;
+                    #let ok <- #match result {
+                        Result::err _ _ e => false,
+                        Result::ok _ _ fd =>
+                            {
+                                #let (fd, valid) <- receive fd;
+                                #let fd <- #if valid { respond fd } #else { fd };
+                                #let _ <- close fd;
+                                true
+                            },
+                    };
+                    #if bool_not ok {
+                        #break (listener, 1i32);
+                    };
+                    #if i32_eq remaining 1i32 {
+                        #break (listener, 0i32);
+                    };
+                    // Unlimited mode does not increment a counter that could overflow.
+                    #continue
+                        listener
+                        (#if i32_eq remaining 0i32 { 0i32 } #else { i32_sub remaining 1i32 });
+                };
+                #let _ <- close listener;
+                #if i32_eq status 1i32 {
+                    #let _ <- IO::panic "hello-http: accept failed\n";
+                };
+            },
+    };
+    ()
+}

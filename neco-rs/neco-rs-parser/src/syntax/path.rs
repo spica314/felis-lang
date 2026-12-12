@@ -7,6 +7,7 @@ use super::Term;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PathExpression {
+    pub span: Option<crate::Span>,
     pub token_keyword_package: Option<TokenKeyword>,
     pub segments: Vec<TokenIdentifier>,
 }
@@ -25,6 +26,7 @@ impl Parse for PathExpression {
         i: &mut usize,
         _: Option<Self::ParseOption>,
     ) -> Result<Option<Self>> {
+        let start = *i;
         let mut k = *i;
 
         let mut segments = vec![];
@@ -59,6 +61,10 @@ impl Parse for PathExpression {
 
         *i = k;
         Ok(Some(Self {
+            span: Some(crate::Span {
+                start: tokens[start].span().start,
+                end: tokens[k - 1].span().end,
+            }),
             token_keyword_package,
             segments,
         }))

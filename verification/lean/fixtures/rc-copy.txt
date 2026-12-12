@@ -1,0 +1,121 @@
+ownership-rc-copy 1
+case empty accept
+endcase
+case one accept
+fresh
+release
+endcase
+case read_owner_return accept
+fresh
+read
+read
+release
+endcase
+case shared_read accept
+fresh
+share
+read
+swap
+read
+release
+read
+release
+endcase
+case three_shares accept
+fresh
+share
+share
+share
+release
+swap
+release
+release
+release
+endcase
+case different_objects accept
+fresh
+fresh
+share
+swap
+release
+swap
+read
+release
+read
+release
+endcase
+case sequential_epochs accept
+fresh
+release
+fresh
+read
+share
+release
+release
+fresh
+release
+endcase
+case reverse_release accept
+fresh
+fresh
+fresh
+swap
+release
+swap
+release
+release
+endcase
+case missing_release ownership
+fresh
+endcase
+case missing_shared_release ownership
+fresh
+share
+release
+endcase
+case underflow structure
+release
+endcase
+case consumed_read structure
+fresh
+release
+read
+endcase
+case consumed_share structure
+fresh
+release
+share
+endcase
+case double_release structure
+fresh
+release
+release
+endcase
+case missing_swap_operand structure
+fresh
+swap
+release
+endcase
+case distinguish_objects accept
+fresh
+fresh-false
+read-false
+share
+swap
+read-false
+release
+swap
+read-true
+release
+read-false
+release
+endcase
+case false_payload_return accept
+fresh-false
+read-false
+share
+read-false
+release
+read-false
+release
+endcase

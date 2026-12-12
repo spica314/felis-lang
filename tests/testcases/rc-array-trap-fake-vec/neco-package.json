@@ -1,0 +1,6 @@
+{
+    "name": "rc-array-trap-fake-vec",
+    "felis-bin-entrypoints": [
+        "src/rc-array-trap-fake-vec.fe"
+    ]
+}

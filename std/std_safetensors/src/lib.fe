@@ -1,45 +1,2961 @@
+#use std_core::primitive::vec::vec_arrayvl;
+#use std_core::primitive::vec::vec_from_arrayvl;
 #use std_core::io::FileDescriptor;
 #use std_core::io::IO;
+#use std_core::io::file_descriptor_code;
 #use std_core::path::PathBuf;
 #use std_core::path::pathbuf_free;
 #use std_core::primitive::array::ArrayVL;
 #use std_core::primitive::array::array_free;
 #use std_core::primitive::array::array_get;
+#use std_core::primitive::array::array_set;
 #use std_core::primitive::array::arrayvl_new;
+#use std_core::primitive::bool::bool_and;
 #use std_core::primitive::i32::i32;
 #use std_core::primitive::i32::i32_add;
 #use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_from_i64;
 #use std_core::primitive::i32::i32_from_u8;
-#use std_core::primitive::i32::i32_mul;
+#use std_core::primitive::i32::i32_gte;
+#use std_core::primitive::i32::i32_gt;
+#use std_core::primitive::i32::i32_lt;
+#use std_core::primitive::i32::i32_lte;
+#use std_core::primitive::i32::i32_sub;
+#use std_core::primitive::i64::i64;
+#use std_core::primitive::i64::i64_add;
+#use std_core::primitive::i64::i64_from_i32;
+#use std_core::primitive::i64::i64_from_u8;
+#use std_core::primitive::i64::i64_gt;
+#use std_core::primitive::i64::i64_lte;
+#use std_core::primitive::i64::i64_mul;
 #use std_core::primitive::u8::u8;
 #use std_core::result::Result;
 
+#pub #type SafetensorsHeader : Type[0] {
+    #pub header : ArrayVL u8 -> i32 -> SafetensorsHeader,
+}
+
 #pub #type SafetensorsReadError : Type[0] {
-    unknown_error : SafetensorsReadError,
+    #pub unknown_error : SafetensorsReadError,
+    #pub open_failed : i32 -> SafetensorsReadError,
+    #pub read_failed : i32 -> SafetensorsReadError,
+    #pub unexpected_eof : SafetensorsReadError,
+    #pub header_length_out_of_range : SafetensorsReadError,
 }
 
-#pub #fn safetensors_header_len_from_bytes : (byte0 : u8) -> (byte1 : u8) -> (byte2 : u8) -> (byte3 : u8) -> i32 {
-    #let part0 : i32 = i32_from_u8 byte0;
-    #let part1 : i32 = i32_mul (i32_from_u8 byte1) 256i32;
-    #let part2 : i32 = i32_mul (i32_from_u8 byte2) 65536i32;
-    #let part3 : i32 = i32_mul (i32_from_u8 byte3) 16777216i32;
-    i32_add (i32_add part0 part1) (i32_add part2 part3)
+// The hard cap keeps the allocation bounded. Callers may choose a smaller cap.
+#pub #fn safetensors_header_max_len : (unit : ()) -> i32 { 16777216i32 }
+
+// Read repeatedly because IO::sys_read is allowed to return any positive short count.
+// The syscall writes at the start of its buffer, so each read uses a bounded scratch
+// buffer and copies the received prefix into the destination at its current offset.
+#fn safetensors_read_exact_into : (fd : FileDescriptor) ->
+    (destination : ArrayVL u8) ->
+    (start : i32) ->
+    (end : i32) ->
+    (FileDescriptor, ArrayVL u8, Result i32 SafetensorsReadError)
+    #with IO
+{
+    #let scratch = arrayvl_new u8 4096i32;
+    #let (fd, destination, scratch, result) <- #loop
+        (fd : FileDescriptor = fd)
+        (destination : ArrayVL u8 = destination)
+        (scratch : ArrayVL u8 = scratch)
+        (offset : i32 = start)
+    {
+        #if i32_gte offset end {
+            #break (fd, destination, scratch, Result::ok i32 SafetensorsReadError offset);
+        };
+        #let remaining = i32_sub end offset;
+        #let request = #if i32_gt remaining 4096i32 { 4096i32 } #else { remaining };
+        #let (fd, scratch, count) <- IO::sys_read fd scratch request;
+        #if i32_lt count 0i32 {
+            #break
+                (
+                    fd,
+                    destination,
+                    scratch,
+                    Result::err i32 SafetensorsReadError (SafetensorsReadError::read_failed count)
+                );
+        } #else {
+            #if i32_eq count 0i32 {
+                #break
+                    (
+                        fd,
+                        destination,
+                        scratch,
+                        Result::err i32 SafetensorsReadError SafetensorsReadError::unexpected_eof
+                    );
+            } #else {
+                #let (destination, scratch) = #loop
+                    (destination : ArrayVL u8 = destination)
+                    (scratch : ArrayVL u8 = scratch)
+                    (index : i32 = 0i32)
+                {
+                    #if i32_gte index count {
+                        #break (destination, scratch);
+                    };
+                    #let (scratch, byte) = array_get scratch index;
+                    #let destination = array_set destination (i32_add offset index) byte;
+                    #continue destination scratch (i32_add index 1i32);
+                };
+                #continue fd destination scratch (i32_add offset count);
+            };
+        };
+    };
+    array_free scratch;
+    (fd, destination, result)
 }
 
-#pub #fn safetensors_read_header_len : (path : PathBuf) -> Result i32 SafetensorsReadError #with IO {
-    #let (path, fd) <- IO::sys_open path 0i32 0i32;
-    pathbuf_free path;
-    #let prefix : ArrayVL u8 = arrayvl_new u8 8i32;
-    #let (prefix, count) <- IO::sys_read fd prefix 8i32;
-    #let _ <- IO::sys_close fd;
-    #let (prefix, byte0) = array_get prefix 0i32;
-    #let (prefix, byte1) = array_get prefix 1i32;
-    #let (prefix, byte2) = array_get prefix 2i32;
-    #let (prefix, byte3) = array_get prefix 3i32;
-    array_free prefix;
-    #if i32_eq count 8i32 {
-        Result::ok i32 SafetensorsReadError (safetensors_header_len_from_bytes byte0 byte1 byte2 byte3)
+// The high bit is checked before constructing an i64, so every multiplication and
+// addition below remains within the signed range.
+#fn safetensors_header_len_from_bytes : (byte0 : u8) ->
+    (byte1 : u8) ->
+    (byte2 : u8) ->
+    (byte3 : u8) ->
+    (byte4 : u8) ->
+    (byte5 : u8) ->
+    (byte6 : u8) ->
+    (byte7 : u8) ->
+    Result i64 SafetensorsReadError {
+    #let result = #if i32_gte (i32_from_u8 byte7) 128i32 {
+        Result::err i64 SafetensorsReadError SafetensorsReadError::header_length_out_of_range
     } #else {
-        Result::err i32 SafetensorsReadError SafetensorsReadError::unknown_error
+        #let value = i64_from_u8 byte7;
+        #let value = i64_add (i64_mul value 256i64) (i64_from_u8 byte6);
+        #let value = i64_add (i64_mul value 256i64) (i64_from_u8 byte5);
+        #let value = i64_add (i64_mul value 256i64) (i64_from_u8 byte4);
+        #let value = i64_add (i64_mul value 256i64) (i64_from_u8 byte3);
+        #let value = i64_add (i64_mul value 256i64) (i64_from_u8 byte2);
+        #let value = i64_add (i64_mul value 256i64) (i64_from_u8 byte1);
+        #let value = i64_add (i64_mul value 256i64) (i64_from_u8 byte0);
+        #let result = #if i64_gt value 0i64 { Result::ok i64 SafetensorsReadError value } #else {
+            Result::err i64 SafetensorsReadError SafetensorsReadError::header_length_out_of_range
+        };
+        result
+    };
+    result
+}
+
+#pub #fn safetensors_read_header_with_limit : (path : PathBuf) ->
+    (max_header_len : i32) ->
+    Result SafetensorsHeader SafetensorsReadError
+    #with IO
+{
+    #let hard_limit = safetensors_header_max_len ();
+    #let valid_limit = bool_and (i32_gte max_header_len 1i32) (i32_lte max_header_len hard_limit);
+    #let result <- #if valid_limit {
+        #let (path, opened) <- IO::sys_open path 0i32 0i32;
+        pathbuf_free path;
+        #let open_result <- #match opened {
+            Result::err _ _ fd_code =>
+                {
+                    Result::err
+                        SafetensorsHeader
+                        SafetensorsReadError
+                        (SafetensorsReadError::open_failed fd_code)
+                },
+            Result::ok _ _ fd =>
+                {
+                    #let prefix = arrayvl_new u8 8i32;
+                    #let (fd, prefix, prefix_result) <- safetensors_read_exact_into
+                        fd
+                        prefix
+                        0i32
+                        8i32;
+                    #match prefix_result {
+                        Result::err _ _ error =>
+                            {
+                                #let _ <- IO::sys_close fd;
+                                array_free prefix;
+                                Result::err SafetensorsHeader SafetensorsReadError error
+                            },
+                        Result::ok _ _ _ =>
+                            {
+                                #let (prefix, byte0) = array_get prefix 0i32;
+                                #let (prefix, byte1) = array_get prefix 1i32;
+                                #let (prefix, byte2) = array_get prefix 2i32;
+                                #let (prefix, byte3) = array_get prefix 3i32;
+                                #let (prefix, byte4) = array_get prefix 4i32;
+                                #let (prefix, byte5) = array_get prefix 5i32;
+                                #let (prefix, byte6) = array_get prefix 6i32;
+                                #let (prefix, byte7) = array_get prefix 7i32;
+                                #let length_result = safetensors_header_len_from_bytes
+                                    byte0
+                                    byte1
+                                    byte2
+                                    byte3
+                                    byte4
+                                    byte5
+                                    byte6
+                                    byte7;
+                                array_free prefix;
+                                #match length_result {
+                                    Result::err _ _ error =>
+                                        {
+                                            #let _ <- IO::sys_close fd;
+                                            Result::err SafetensorsHeader SafetensorsReadError error
+                                        },
+                                    Result::ok _ _ header_len_i64 =>
+                                        {
+                                            #let limit_i64 = i64_from_i32 max_header_len;
+                                            #let capacity_i64 = i64_from_i32 2147483639i32;
+                                            #let read_result <- #if bool_and
+                                                (i64_lte header_len_i64 limit_i64)
+                                                (i64_lte header_len_i64 capacity_i64) {
+                                                #let header_len = i32_from_i64 header_len_i64;
+                                                #let header = arrayvl_new u8 header_len;
+                                                #let (fd, header, header_result) <-
+                                                    safetensors_read_exact_into
+                                                        fd
+                                                        header
+                                                        0i32
+                                                        header_len;
+                                                #let _ <- IO::sys_close fd;
+                                                #match header_result {
+                                                    Result::ok _ _ _ =>
+                                                        Result::ok
+                                                            SafetensorsHeader
+                                                            SafetensorsReadError
+                                                            (
+                                                                SafetensorsHeader::header
+                                                                    header
+                                                                    (i32_add 8i32 header_len)
+                                                            ),
+                                                    Result::err _ _ error =>
+                                                        {
+                                                            array_free header;
+                                                            Result::err
+                                                                SafetensorsHeader
+                                                                SafetensorsReadError
+                                                                error
+                                                        },
+                                                }
+                                            } #else {
+                                                #let _ <- IO::sys_close fd;
+                                                Result::err
+                                                    SafetensorsHeader
+                                                    SafetensorsReadError
+                                                    SafetensorsReadError::header_length_out_of_range
+                                            };
+                                            read_result
+                                        },
+                                }
+                            },
+                    }
+                },
+        };
+        open_result
+    } #else {
+        pathbuf_free path;
+        Result::err
+            SafetensorsHeader
+            SafetensorsReadError
+            SafetensorsReadError::header_length_out_of_range
+    };
+    result
+}
+
+#pub #fn safetensors_read_header : (path : PathBuf) -> Result SafetensorsHeader SafetensorsReadError
+    #with IO
+{
+    #let result <- safetensors_read_header_with_limit path (safetensors_header_max_len ());
+    result
+}
+
+// Compatibility helper: retain the old return shape while using the checked reader.
+#pub #fn safetensors_read_header_len : (path : PathBuf) -> Result i32 SafetensorsReadError
+    #with IO
+{
+    #let result <- safetensors_read_header path;
+    #match result {
+        Result::ok _ _ header =>
+            #match header {
+                SafetensorsHeader::header bytes payload_start =>
+                    {
+                        array_free bytes;
+                        Result::ok i32 SafetensorsReadError (i32_sub payload_start 8i32)
+                    },
+            },
+        Result::err _ _ error => Result::err i32 SafetensorsReadError error,
     }
+}
+
+// The index owns flat byte and integer vectors. Each name and shape ends at the
+// corresponding offset in name_ends and shape_ends; ranges holds start/end pairs.
+#use std_core::primitive::vec::Vec;
+#use std_core::primitive::vec::vec_new;
+#use std_core::primitive::vec::vec_len;
+#use std_core::primitive::vec::vec_get;
+#use std_core::primitive::vec::vec_push;
+#use std_core::primitive::vec::vec_free;
+#use std_core::primitive::leak_box::LeakBox;
+#use std_core::primitive::leak_box::leak_box_new;
+#use std_core::primitive::leak_box::leak_box_read;
+#use std_core::primitive::static_bytes::StaticBytes;
+#use std_core::primitive::static_bytes::static_bytes_len;
+#use std_core::primitive::static_bytes::static_bytes_get;
+#use std_core::primitive::bool::bool_not;
+#use std_core::primitive::bool::bool_or;
+#use std_core::primitive::i64::i64_div;
+#use std_core::primitive::i64::i64_eq;
+#use std_core::primitive::i64::i64_gte;
+#use std_core::primitive::i64::i64_lt;
+#use std_core::primitive::i64::i64_sub;
+#use std_core::string::string_from_arrayvl;
+#use std_core::string::string_as_arrayvl;
+#use std_json::Json;
+#use std_json::JsonString;
+#use std_json::JsonArray;
+#use std_json::JsonObject;
+#use std_json::JsonParseError;
+#use std_json::json_parse_header;
+#use std_json::json_parse_header_with_string_limit;
+
+#pub #type SafetensorsTensorIndex : Type[0] {
+    #pub index : Vec u8 ->
+        Vec i32 ->
+        Vec i64 ->
+        Vec i32 ->
+        Vec i64 ->
+        Vec u8 ->
+        Vec i32 ->
+        SafetensorsTensorIndex,
+}
+
+// Explicit mixed-dtype index. Width 2 means BF16, width 4 means F32.
+#pub #type SafetensorsTypedIndex : Type[0] {
+    #pub typed_index : SafetensorsTensorIndex -> Vec i32 -> SafetensorsTypedIndex,
+}
+#pub #fn safetensors_typed_index_free : (index : SafetensorsTypedIndex) -> () {
+    #match index {
+        SafetensorsTypedIndex::typed_index index widths =>
+            {
+                safetensors_tensor_index_free index;
+                vec_free i32 widths;
+                ()
+            },
+    }
+}
+
+#pub #type SafetensorsIndexError : Type[0] {
+    #pub invalid_json : SafetensorsIndexError,
+    #pub resource_limit_exceeded : SafetensorsIndexError,
+    #pub invalid_schema : SafetensorsIndexError,
+    #pub unsupported_dtype : SafetensorsIndexError,
+}
+
+#fn tensor_index_empty : (unit : ()) -> SafetensorsTensorIndex {
+    SafetensorsTensorIndex::index
+        (vec_new u8 0i32)
+        (vec_new i32 0i32)
+        (vec_new i64 0i32)
+        (vec_new i32 0i32)
+        (vec_new i64 0i32)
+        (vec_new u8 0i32)
+        (vec_new i32 0i32)
+}
+
+#pub #fn safetensors_tensor_index_free : (index : SafetensorsTensorIndex) -> () {
+    #match index {
+        SafetensorsTensorIndex::index names name_ends shape shape_ends ranges metadata
+            metadata_ends =>
+            {
+                vec_free u8 names;
+                vec_free i32 name_ends;
+                vec_free i64 shape;
+                vec_free i32 shape_ends;
+                vec_free i64 ranges;
+                vec_free u8 metadata;
+                vec_free i32 metadata_ends;
+                ()
+            },
+    }
+}
+
+#fn json_string_equals : (left : LeakBox JsonString) -> (right : LeakBox JsonString) -> bool {
+    #loop (left : LeakBox JsonString = left) (right : LeakBox JsonString = right) {
+        #let l = leak_box_read JsonString left;
+        #let r = leak_box_read JsonString right;
+        #let (done, equal, next_left, next_right) = #match l {
+            JsonString::string_empty =>
+                #match r {
+                    JsonString::string_empty => (true, true, left, right),
+                    JsonString::string_cons _ _ => (true, false, left, right),
+                },
+            JsonString::string_cons a next_left =>
+                #match r {
+                    JsonString::string_empty => (true, false, left, right),
+                    JsonString::string_cons b next_right =>
+                        (false, u8_eq a b, next_left, next_right),
+                },
+        };
+        #if done {
+            #break equal;
+        };
+        #if bool_not equal {
+            #break false;
+        };
+        #continue next_left next_right;
+    }
+}
+
+#fn json_string_is : (value : LeakBox JsonString) -> (literal : StaticBytes) -> bool {
+    #let length = static_bytes_len literal;
+    #loop (value : LeakBox JsonString = value) (index : i32 = 0i32) {
+        #let fields = leak_box_read JsonString value;
+        #let (empty, byte, tail) = #match fields {
+            JsonString::string_empty => (true, 0u8, value),
+            JsonString::string_cons byte tail => (false, byte, tail),
+        };
+        #if empty {
+            #break (i32_eq index length);
+        };
+        #if i32_gte index length {
+            #break false;
+        };
+        #let expected = static_bytes_get literal index;
+        #if bool_not (u8_eq byte expected) {
+            #break false;
+        };
+        #continue tail (i32_add index 1i32);
+    }
+}
+
+#fn json_object_contains_key : (items : LeakBox JsonObject) -> (key : LeakBox JsonString) -> bool {
+    #loop (items : LeakBox JsonObject = items) {
+        #let fields = leak_box_read JsonObject items;
+        #let (empty, other, tail) = #match fields {
+            JsonObject::object_empty => (true, key, items),
+            JsonObject::object_cons other _ tail => (false, other, tail),
+        };
+        #if empty {
+            #break false;
+        };
+        #if json_string_equals key other {
+            #break true;
+        };
+        #continue tail;
+    }
+}
+
+#fn json_string_append : (bytes : Vec u8) -> (value : LeakBox JsonString) -> Vec u8 {
+    #loop (bytes : Vec u8 = bytes) (value : LeakBox JsonString = value) {
+        #let fields = leak_box_read JsonString value;
+        #let (empty, byte, tail) = #match fields {
+            JsonString::string_empty => (true, 0u8, value),
+            JsonString::string_cons byte tail => (false, byte, tail),
+        };
+        #if empty {
+            #break bytes;
+        };
+        #continue (vec_push u8 bytes byte) tail;
+    }
+}
+
+#fn index_add_metadata : (index : SafetensorsTensorIndex) ->
+    (key : LeakBox JsonString) ->
+    (value : LeakBox JsonString) ->
+    SafetensorsTensorIndex {
+    #match index {
+        SafetensorsTensorIndex::index names name_ends shape shape_ends ranges metadata
+            metadata_ends =>
+            {
+                #let metadata = json_string_append metadata key;
+                #let (metadata, key_end) = vec_len u8 metadata;
+                #let metadata_ends = vec_push i32 metadata_ends key_end;
+                #let metadata = json_string_append metadata value;
+                #let (metadata, value_end) = vec_len u8 metadata;
+                SafetensorsTensorIndex::index
+                    names
+                    name_ends
+                    shape
+                    shape_ends
+                    ranges
+                    metadata
+                    (vec_push i32 metadata_ends value_end)
+            },
+    }
+}
+
+#fn validate_metadata : (index : SafetensorsTensorIndex) ->
+    (items : LeakBox JsonObject) ->
+    (SafetensorsTensorIndex, i32) {
+    #loop (index : SafetensorsTensorIndex = index) (items : LeakBox JsonObject = items) {
+        #let fields = leak_box_read JsonObject items;
+        #let empty_key = leak_box_new JsonString (JsonString::string_empty);
+        #let empty_value = leak_box_new Json (Json::null);
+        #let (empty, key, value, tail) = #match fields {
+            JsonObject::object_empty => (true, empty_key, empty_value, items),
+            JsonObject::object_cons key value tail => (false, key, value, tail),
+        };
+        #if empty {
+            #break (index, 0i32);
+        };
+        #if json_object_contains_key tail key {
+            #break (index, 1i32);
+        };
+        #let value_fields = leak_box_read Json value;
+        #let (is_string, text) = #match value_fields {
+            Json::string text => (true, text),
+            Json::null => (false, empty_key),
+            Json::json_true => (false, empty_key),
+            Json::json_false => (false, empty_key),
+            Json::number_i32 _ => (false, empty_key),
+            Json::number_i64 _ => (false, empty_key),
+            Json::array _ => (false, empty_key),
+            Json::object _ => (false, empty_key),
+        };
+        #if bool_not is_string {
+            #break (index, 1i32);
+        };
+        #continue (index_add_metadata index key text) tail;
+    }
+}
+
+#fn json_nonnegative_i64 : (value : LeakBox Json) -> (i64, bool) {
+    #let fields = leak_box_read Json value;
+    #match fields {
+        Json::number_i64 number => (number, i64_gte number 0i64),
+        Json::number_i32 number => (i64_from_i32 number, i32_gte number 0i32),
+        Json::null => (0i64, false),
+        Json::json_true => (0i64, false),
+        Json::json_false => (0i64, false),
+        Json::string _ => (0i64, false),
+        Json::array _ => (0i64, false),
+        Json::object _ => (0i64, false),
+    }
+}
+
+#fn shape_contains_zero : (items : LeakBox JsonArray) -> bool {
+    #loop (items : LeakBox JsonArray = items) {
+        #let fields = leak_box_read JsonArray items;
+        #let placeholder = leak_box_new Json (Json::null);
+        #let (empty, value, tail) = #match fields {
+            JsonArray::array_empty => (true, placeholder, items),
+            JsonArray::array_cons value tail => (false, value, tail),
+        };
+        #if empty {
+            #break false;
+        };
+        #let (dimension, _) = json_nonnegative_i64 value;
+        #if i64_eq dimension 0i64 {
+            #break true;
+        };
+        #continue tail;
+    }
+}
+
+#fn index_add_shape : (index : SafetensorsTensorIndex) ->
+    (items : LeakBox JsonArray) ->
+    (width : i32) ->
+    (SafetensorsTensorIndex, i64, i32) {
+    #let zero = shape_contains_zero items;
+    #let initial_count = #if zero { 0i64 } #else { 1i64 };
+    #loop
+        (index : SafetensorsTensorIndex = index)
+        (items : LeakBox JsonArray = items)
+        (count : i64 = initial_count)
+    {
+        #let fields = leak_box_read JsonArray items;
+        #let placeholder = leak_box_new Json (Json::null);
+        #let (empty, value, tail) = #match fields {
+            JsonArray::array_empty => (true, placeholder, items),
+            JsonArray::array_cons value tail => (false, value, tail),
+        };
+        #if empty {
+            #break (index, count, 0i32);
+        };
+        #let (dimension, valid) = json_nonnegative_i64 value;
+        #if bool_not valid {
+            #break (index, 0i64, 1i32);
+        };
+        #let limit = i64_div 9223372036854775807i64 (i64_from_i32 width);
+        #if bool_and (i64_gt dimension 0i64) (i64_gt count (i64_div limit dimension)) {
+            #break (index, 0i64, 1i32);
+        };
+        #let index = #match index {
+            SafetensorsTensorIndex::index names name_ends shape shape_ends ranges metadata
+                metadata_ends =>
+                SafetensorsTensorIndex::index
+                    names
+                    name_ends
+                    (vec_push i64 shape dimension)
+                    shape_ends
+                    ranges
+                    metadata
+                    metadata_ends,
+        };
+        #continue index tail (i64_mul count dimension);
+    }
+}
+
+#fn json_offsets : (value : LeakBox Json) -> (i64, i64, bool) {
+    #let fields = leak_box_read Json value;
+    #match fields {
+        Json::array items =>
+            {
+                #let first = leak_box_read JsonArray items;
+                #match first {
+                    JsonArray::array_empty => (0i64, 0i64, false),
+                    JsonArray::array_cons start tail =>
+                        {
+                            #let second = leak_box_read JsonArray tail;
+                            #match second {
+                                JsonArray::array_empty => (0i64, 0i64, false),
+                                JsonArray::array_cons end rest =>
+                                    {
+                                        #let last = leak_box_read JsonArray rest;
+                                        #match last {
+                                            JsonArray::array_empty =>
+                                                {
+                                                    #let (start, start_valid) = json_nonnegative_i64
+                                                        start;
+                                                    #let (end, end_valid) = json_nonnegative_i64
+                                                        end;
+                                                    (start, end, bool_and start_valid end_valid)
+                                                },
+                                            JsonArray::array_cons _ _ => (0i64, 0i64, false),
+                                        }
+                                    },
+                            }
+                        },
+                }
+            },
+        Json::null => (0i64, 0i64, false),
+        Json::json_true => (0i64, 0i64, false),
+        Json::json_false => (0i64, 0i64, false),
+        Json::number_i32 _ => (0i64, 0i64, false),
+        Json::number_i64 _ => (0i64, 0i64, false),
+        Json::string _ => (0i64, 0i64, false),
+        Json::object _ => (0i64, 0i64, false),
+    }
+}
+
+#fn json_dtype_width : (value : LeakBox Json) -> (allow_bf16 : bool) -> i32 {
+    #let fields = leak_box_read Json value;
+    #match fields {
+        Json::string name =>
+            #if json_string_is name "F32" { 4i32 } #else {
+                #if bool_and allow_bf16 (json_string_is name "BF16") { 2i32 } #else { -2i32 }
+            },
+        Json::null => -1i32,
+        Json::json_true => -1i32,
+        Json::json_false => -1i32,
+        Json::number_i32 _ => -1i32,
+        Json::number_i64 _ => -1i32,
+        Json::array _ => -1i32,
+        Json::object _ => -1i32,
+    }
+}
+
+#fn index_add_tensor : (index : SafetensorsTensorIndex) ->
+    (name : LeakBox JsonString) ->
+    (descriptor : LeakBox Json) ->
+    (payload_len : i64) ->
+    (allow_bf16 : bool) ->
+    (SafetensorsTensorIndex, i32, i32) {
+    #let fields = leak_box_read Json descriptor;
+    #match fields {
+        Json::object fields =>
+            {
+                #let null_value = leak_box_new Json (Json::null);
+                #let (shape_value, offsets_value, width, shape_seen, offsets_seen, status) = #loop
+                    (fields : LeakBox JsonObject = fields)
+                    (shape_value : LeakBox Json = null_value)
+                    (offsets_value : LeakBox Json = null_value)
+                    (width : i32 = 0i32)
+                    (shape_seen : bool = false)
+                    (offsets_seen : bool = false)
+                {
+                    #let field = leak_box_read JsonObject fields;
+                    #let empty_key = leak_box_new JsonString (JsonString::string_empty);
+                    #let (done, key, value, tail) = #match field {
+                        JsonObject::object_empty => (true, empty_key, null_value, fields),
+                        JsonObject::object_cons key value tail => (false, key, value, tail),
+                    };
+                    #if done {
+                        #break (shape_value, offsets_value, width, shape_seen, offsets_seen, 0i32);
+                    };
+                    #if json_object_contains_key tail key {
+                        #break (shape_value, offsets_value, width, shape_seen, offsets_seen, 1i32);
+                    };
+                    #if json_string_is key "dtype" {
+                        #let dtype_width = json_dtype_width value allow_bf16;
+                        #let dtype_status = #if i32_eq dtype_width -2i32 { 2i32 } #else { 1i32 };
+                        #if i32_lt dtype_width 0i32 {
+                            #break
+                                (
+                                    shape_value,
+                                    offsets_value,
+                                    width,
+                                    shape_seen,
+                                    offsets_seen,
+                                    dtype_status
+                                );
+                        };
+                        #continue
+                            tail
+                            shape_value
+                            offsets_value
+                            dtype_width
+                            shape_seen
+                            offsets_seen;
+                    };
+                    #if json_string_is key "shape" {
+                        #continue tail value offsets_value width true offsets_seen;
+                    };
+                    #if json_string_is key "data_offsets" {
+                        #continue tail shape_value value width shape_seen true;
+                    };
+                    #break (shape_value, offsets_value, width, shape_seen, offsets_seen, 1i32);
+                };
+                #if bool_not (i32_eq status 0i32) { (index, status, 0i32) } #else {
+                    #if bool_not (bool_and (i32_gt width 0i32) (bool_and shape_seen offsets_seen)) {
+                        (index, 1i32, 0i32)
+                    } #else {
+                        #let shape_fields = leak_box_read Json shape_value;
+                        #match shape_fields {
+                            Json::array shape_items =>
+                                {
+                                    #let (index, count, shape_status) = index_add_shape
+                                        index
+                                        shape_items
+                                        width;
+                                    #if bool_not (i32_eq shape_status 0i32) { (index, 1i32, 0i32) }
+                                        #else {
+                                        #let (start, end, valid) = json_offsets offsets_value;
+                                        #let bytes = i64_mul count (i64_from_i32 width);
+                                        #let aligned = i64_eq
+                                            start
+                                            (
+                                                i64_mul
+                                                    (i64_div start (i64_from_i32 width))
+                                                    (i64_from_i32 width)
+                                            );
+                                        #let valid = bool_and
+                                            valid
+                                            (
+                                                bool_and
+                                                    (i64_lte start end)
+                                                    (
+                                                        bool_or
+                                                            (i64_lt payload_len 0i64)
+                                                            (i64_lte end payload_len)
+                                                    )
+                                            );
+                                        #let valid = bool_and
+                                            valid
+                                            (bool_and aligned (i64_eq (i64_sub end start) bytes));
+                                        #if bool_not valid { (index, 1i32, 0i32) } #else {
+                                            #let index = #match index {
+                                                SafetensorsTensorIndex::index names name_ends shape
+                                                    shape_ends ranges metadata metadata_ends =>
+                                                    {
+                                                        #let names = json_string_append names name;
+                                                        #let (names, name_end) = vec_len u8 names;
+                                                        #let (shape, shape_end) = vec_len i64 shape;
+                                                        SafetensorsTensorIndex::index
+                                                            names
+                                                            (vec_push i32 name_ends name_end)
+                                                            shape
+                                                            (vec_push i32 shape_ends shape_end)
+                                                            (
+                                                                vec_push
+                                                                    i64
+                                                                    (vec_push i64 ranges start)
+                                                                    end
+                                                            )
+                                                            metadata
+                                                            metadata_ends
+                                                    },
+                                            };
+                                            (index, 0i32, width)
+                                        }
+                                    }
+                                },
+                            Json::null => (index, 1i32, 0i32),
+                            Json::json_true => (index, 1i32, 0i32),
+                            Json::json_false => (index, 1i32, 0i32),
+                            Json::number_i32 _ => (index, 1i32, 0i32),
+                            Json::number_i64 _ => (index, 1i32, 0i32),
+                            Json::string _ => (index, 1i32, 0i32),
+                            Json::object _ => (index, 1i32, 0i32),
+                        }
+                    }
+                }
+            },
+        Json::null => (index, 1i32, 0i32),
+        Json::json_true => (index, 1i32, 0i32),
+        Json::json_false => (index, 1i32, 0i32),
+        Json::number_i32 _ => (index, 1i32, 0i32),
+        Json::number_i64 _ => (index, 1i32, 0i32),
+        Json::string _ => (index, 1i32, 0i32),
+        Json::array _ => (index, 1i32, 0i32),
+    }
+}
+
+#fn index_validate_ranges : (index : SafetensorsTensorIndex) ->
+    (payload_len : i64) ->
+    (SafetensorsTensorIndex, bool) {
+    #match index {
+        SafetensorsTensorIndex::index names name_ends shape shape_ends ranges metadata
+            metadata_ends =>
+            {
+                #let (ranges, count) = vec_len i64 ranges;
+                // Private index construction supplies complete start/end pairs.
+                // Preserve their logical count while reading the immutable array.
+                #let ranges = vec_arrayvl i64 ranges;
+                #let (ranges, inferred_len) = #loop
+                    (ranges : ArrayVL i64 = ranges)
+                    (i : i32 = 1i32)
+                    (maximum : i64 = 0i64)
+                {
+                    #if i32_gte i count {
+                        #break (ranges, maximum);
+                    };
+                    #let (ranges, end) = array_get ranges i;
+                    #continue
+                        ranges
+                        (i32_add i 2i32)
+                        (#if i64_gt end maximum { end } #else { maximum });
+                };
+                #let payload_len = #if i64_lt payload_len 0i64 { inferred_len } #else {
+                    payload_len
+                };
+                #let (ranges, total, valid) = #loop
+                    (ranges : ArrayVL i64 = ranges)
+                    (i : i32 = 0i32)
+                    (total : i64 = 0i64)
+                {
+                    #if i32_gte i count {
+                        #break (ranges, total, true);
+                    };
+                    #let (ranges, start) = array_get ranges i;
+                    #let (ranges, end) = array_get ranges (i32_add i 1i32);
+                    #let length = i64_sub end start;
+                    #if i64_gt length (i64_sub payload_len total) {
+                        #break (ranges, total, false);
+                    };
+                    #let (ranges, valid) = #loop
+                        (ranges : ArrayVL i64 = ranges)
+                        (j : i32 = 0i32)
+                        (boundary : bool = bool_or (i64_eq start 0i64) (i64_eq start payload_len))
+                    {
+                        #if i32_gte j count {
+                            #let valid = #if i64_eq length 0i64 { boundary } #else { true };
+                            #break (ranges, valid);
+                        };
+                        #let (ranges, other_start) = array_get ranges j;
+                        #let (ranges, other_end) = array_get ranges (i32_add j 1i32);
+                        #let other_nonempty = bool_not (i64_eq other_start other_end);
+                        #let other_boundary = bool_and
+                            other_nonempty
+                            (bool_or (i64_eq start other_start) (i64_eq start other_end));
+                        #let boundary = bool_or
+                            boundary
+                            (bool_and (bool_not (i32_eq j i)) other_boundary);
+                        #let overlap = bool_and
+                            (i32_lt j i)
+                            (bool_and (i64_lt start other_end) (i64_lt other_start end));
+                        #if overlap {
+                            #break (ranges, false);
+                        };
+                        #continue ranges (i32_add j 2i32) boundary;
+                    };
+                    #if bool_not valid {
+                        #break (ranges, total, false);
+                    };
+                    #continue ranges (i32_add i 2i32) (i64_add total length);
+                };
+                #let ranges = vec_from_arrayvl i64 ranges count;
+                (
+                    SafetensorsTensorIndex::index
+                        names
+                        name_ends
+                        shape
+                        shape_ends
+                        ranges
+                        metadata
+                        metadata_ends,
+                    bool_and valid (i64_eq total payload_len)
+                )
+            },
+    }
+}
+
+#fn index_from_object : (index : SafetensorsTensorIndex) ->
+    (items : LeakBox JsonObject) ->
+    (payload_len : i64) ->
+    (allow_bf16 : bool) ->
+    (SafetensorsTensorIndex, Vec i32, i32) {
+    #loop
+        (index : SafetensorsTensorIndex = index)
+        (items : LeakBox JsonObject = items)
+        (widths : Vec i32 = vec_new i32 0i32)
+    {
+        #let fields = leak_box_read JsonObject items;
+        #let empty_key = leak_box_new JsonString (JsonString::string_empty);
+        #let empty_value = leak_box_new Json (Json::null);
+        #let (done, key, value, tail) = #match fields {
+            JsonObject::object_empty => (true, empty_key, empty_value, items),
+            JsonObject::object_cons key value tail => (false, key, value, tail),
+        };
+        #if done {
+            #break (index, widths, 0i32);
+        };
+        #if json_object_contains_key tail key {
+            #break (index, widths, 1i32);
+        };
+        #if json_string_is key "" {
+            #break (index, widths, 1i32);
+        };
+        #if json_string_is key "__metadata__" {
+            #let value_fields = leak_box_read Json value;
+            #let (is_object, metadata) = #match value_fields {
+                Json::object metadata => (true, metadata),
+                Json::null => (false, leak_box_new JsonObject (JsonObject::object_empty)),
+                Json::json_true => (false, leak_box_new JsonObject (JsonObject::object_empty)),
+                Json::json_false => (false, leak_box_new JsonObject (JsonObject::object_empty)),
+                Json::number_i32 _ => (false, leak_box_new JsonObject (JsonObject::object_empty)),
+                Json::number_i64 _ => (false, leak_box_new JsonObject (JsonObject::object_empty)),
+                Json::string _ => (false, leak_box_new JsonObject (JsonObject::object_empty)),
+                Json::array _ => (false, leak_box_new JsonObject (JsonObject::object_empty)),
+            };
+            #if bool_not is_object {
+                #break (index, widths, 1i32);
+            };
+            #let (index, status) = validate_metadata index metadata;
+            #if bool_not (i32_eq status 0i32) {
+                #break (index, widths, status);
+            };
+            #continue index tail widths;
+        };
+        #let (index, status, width) = index_add_tensor index key value payload_len allow_bf16;
+        #if bool_not (i32_eq status 0i32) {
+            #break (index, widths, status);
+        };
+        #continue index tail (vec_push i32 widths width);
+    }
+}
+
+#fn safetensors_header_frame : (header : ArrayVL u8) -> (len : i32) -> (ArrayVL u8, bool) {
+    #if i32_eq len 0i32 { (header, false) } #else {
+        #let (header, first) = array_get header 0i32;
+        #if bool_not (u8_eq first '{') { (header, false) } #else {
+            #loop (header : ArrayVL u8 = header) (index : i32 = i32_sub len 1i32) {
+                #let (header, byte) = array_get header index;
+                #if u8_eq byte '}' {
+                    #break (header, true);
+                };
+                #if bool_not (u8_eq byte ' ') {
+                    #break (header, false);
+                };
+                #if i32_eq index 0i32 {
+                    #break (header, false);
+                };
+                #continue header (i32_sub index 1i32);
+            }
+        }
+    }
+}
+
+// The returned ArrayVL is the original header owner. The index has independent
+// storage; JSON parse nodes themselves remain allocated until process exit.
+#fn safetensors_typed_index_internal : (header : ArrayVL u8) ->
+    (header_len : i32) ->
+    (payload_len : i64) ->
+    (allow_bf16 : bool) ->
+    (max_string_bytes : i32) ->
+    (ArrayVL u8, Result SafetensorsTypedIndex SafetensorsIndexError) {
+    #let (header, capacity) = array_len header;
+    #if bool_or
+        (i32_lt header_len 0i32)
+        (bool_or (i32_gt header_len capacity) (i64_lt payload_len -1i64)) {
+        (
+            header,
+            Result::err
+                SafetensorsTypedIndex
+                SafetensorsIndexError
+                SafetensorsIndexError::invalid_schema
+        )
+    } #else {
+        #let payload_start = i64_add 8i64 (i64_from_i32 header_len);
+        #let fits_address = bool_or
+            (i64_eq payload_len -1i64)
+            (i64_lte payload_len (i64_sub 9223372036854775807i64 payload_start));
+        #let (header, frame_valid) = safetensors_header_frame header header_len;
+        #if bool_not (bool_and fits_address frame_valid) {
+            (
+                header,
+                Result::err
+                    SafetensorsTypedIndex
+                    SafetensorsIndexError
+                    SafetensorsIndexError::invalid_schema
+            )
+        } #else {
+            #let source = string_from_arrayvl header header_len;
+            #let (source, parsed) = json_parse_header_with_string_limit source max_string_bytes;
+            #let header = string_as_arrayvl source;
+            #match parsed {
+                Result::err _ _ error =>
+                    #match error {
+                        JsonParseError::resource_limit_exceeded =>
+                            (
+                                header,
+                                Result::err
+                                    SafetensorsTypedIndex
+                                    SafetensorsIndexError
+                                    SafetensorsIndexError::resource_limit_exceeded
+                            ),
+                        JsonParseError::invalid_json =>
+                            (
+                                header,
+                                Result::err
+                                    SafetensorsTypedIndex
+                                    SafetensorsIndexError
+                                    SafetensorsIndexError::invalid_json
+                            ),
+                        JsonParseError::unknown_error =>
+                            (
+                                header,
+                                Result::err
+                                    SafetensorsTypedIndex
+                                    SafetensorsIndexError
+                                    SafetensorsIndexError::invalid_json
+                            ),
+                    },
+                Result::ok _ _ value =>
+                    {
+                        #let fields = leak_box_read Json value;
+                        #match fields {
+                            Json::object items =>
+                                {
+                                    #let (index, widths, status) = index_from_object
+                                        (tensor_index_empty ())
+                                        items
+                                        payload_len
+                                        allow_bf16;
+                                    #let (index, valid_ranges) = #if i32_eq status 0i32 {
+                                        index_validate_ranges index payload_len
+                                    } #else { (index, false) };
+                                    #if bool_and (i32_eq status 0i32) valid_ranges {
+                                        (
+                                            header,
+                                            Result::ok
+                                                SafetensorsTypedIndex
+                                                SafetensorsIndexError
+                                                (SafetensorsTypedIndex::typed_index index widths)
+                                        )
+                                    } #else {
+                                        safetensors_tensor_index_free index;
+                                        vec_free i32 widths;
+                                        #let error = #if i32_eq status 2i32 {
+                                            SafetensorsIndexError::unsupported_dtype
+                                        } #else { SafetensorsIndexError::invalid_schema };
+                                        (
+                                            header,
+                                            Result::err
+                                                SafetensorsTypedIndex
+                                                SafetensorsIndexError
+                                                error
+                                        )
+                                    }
+                                },
+                            Json::null =>
+                                (
+                                    header,
+                                    Result::err
+                                        SafetensorsTypedIndex
+                                        SafetensorsIndexError
+                                        SafetensorsIndexError::invalid_schema
+                                ),
+                            Json::json_true =>
+                                (
+                                    header,
+                                    Result::err
+                                        SafetensorsTypedIndex
+                                        SafetensorsIndexError
+                                        SafetensorsIndexError::invalid_schema
+                                ),
+                            Json::json_false =>
+                                (
+                                    header,
+                                    Result::err
+                                        SafetensorsTypedIndex
+                                        SafetensorsIndexError
+                                        SafetensorsIndexError::invalid_schema
+                                ),
+                            Json::number_i32 _ =>
+                                (
+                                    header,
+                                    Result::err
+                                        SafetensorsTypedIndex
+                                        SafetensorsIndexError
+                                        SafetensorsIndexError::invalid_schema
+                                ),
+                            Json::number_i64 _ =>
+                                (
+                                    header,
+                                    Result::err
+                                        SafetensorsTypedIndex
+                                        SafetensorsIndexError
+                                        SafetensorsIndexError::invalid_schema
+                                ),
+                            Json::string _ =>
+                                (
+                                    header,
+                                    Result::err
+                                        SafetensorsTypedIndex
+                                        SafetensorsIndexError
+                                        SafetensorsIndexError::invalid_schema
+                                ),
+                            Json::array _ =>
+                                (
+                                    header,
+                                    Result::err
+                                        SafetensorsTypedIndex
+                                        SafetensorsIndexError
+                                        SafetensorsIndexError::invalid_schema
+                                ),
+                        }
+                    },
+            }
+        }
+    }
+}
+
+// Legacy entry deliberately disables BF16 and discards only the dtype vector.
+#fn safetensors_tensor_index_internal : (header : ArrayVL u8) ->
+    (header_len : i32) ->
+    (payload_len : i64) ->
+    (ArrayVL u8, Result SafetensorsTensorIndex SafetensorsIndexError) {
+    #let (header, result) = safetensors_typed_index_internal
+        header
+        header_len
+        payload_len
+        false
+        32768i32;
+    #match result {
+        Result::err _ _ error =>
+            (header, Result::err SafetensorsTensorIndex SafetensorsIndexError error),
+        Result::ok _ _ typed =>
+            #match typed {
+                SafetensorsTypedIndex::typed_index index widths =>
+                    {
+                        vec_free i32 widths;
+                        (header, Result::ok SafetensorsTensorIndex SafetensorsIndexError index)
+                    },
+            },
+    }
+}
+#pub #fn safetensors_typed_index : (header : ArrayVL u8) ->
+    (header_len : i32) ->
+    (payload_len : i64) ->
+    (ArrayVL u8, Result SafetensorsTypedIndex SafetensorsIndexError) {
+    #if i64_lt payload_len 0i64 {
+        (
+            header,
+            Result::err
+                SafetensorsTypedIndex
+                SafetensorsIndexError
+                SafetensorsIndexError::invalid_schema
+        )
+    } #else { safetensors_typed_index_internal header header_len payload_len true 32768i32 }
+}
+
+#pub #fn safetensors_tensor_index : (header : ArrayVL u8) ->
+    (header_len : i32) ->
+    (payload_len : i64) ->
+    (ArrayVL u8, Result SafetensorsTensorIndex SafetensorsIndexError) {
+    #if i64_lt payload_len 0i64 {
+        (
+            header,
+            Result::err
+                SafetensorsTensorIndex
+                SafetensorsIndexError
+                SafetensorsIndexError::invalid_schema
+        )
+    } #else { safetensors_tensor_index_internal header header_len payload_len }
+}
+
+// Infer the covered payload length from the largest tensor end offset.
+#fn safetensors_tensor_index_inferred : (header : ArrayVL u8) ->
+    (header_len : i32) ->
+    (ArrayVL u8, Result SafetensorsTensorIndex SafetensorsIndexError) {
+    safetensors_tensor_index_internal header header_len -1i64
+}
+
+#use std_core::primitive::f32::f32;
+#use std_core::primitive::f32_bytes::f32_from_le_bytes;
+#use std_core::primitive::f32_bytes::F32DecodeError;
+#use std_core::primitive::array::array_len;
+
+#pub #type SafetensorsPayloadError : Type[0] {
+    #pub open_failed : i32 -> SafetensorsPayloadError,
+    #pub read_failed : i32 -> SafetensorsPayloadError,
+    #pub unexpected_eof : SafetensorsPayloadError,
+    #pub trailing_bytes : SafetensorsPayloadError,
+    #pub invalid_header : SafetensorsPayloadError,
+    #pub invalid_index : SafetensorsPayloadError,
+    #pub unsupported_dtype : SafetensorsPayloadError,
+    #pub missing_tensor : SafetensorsPayloadError,
+    #pub duplicate_tensor : SafetensorsPayloadError,
+    #pub invalid_selection : SafetensorsPayloadError,
+    #pub capacity_exceeded : SafetensorsPayloadError,
+}
+
+#fn payload_header_error : (error : SafetensorsReadError) -> SafetensorsPayloadError {
+    #match error {
+        SafetensorsReadError::open_failed code => SafetensorsPayloadError::open_failed code,
+        SafetensorsReadError::read_failed code => SafetensorsPayloadError::read_failed code,
+        SafetensorsReadError::unexpected_eof => SafetensorsPayloadError::unexpected_eof,
+        SafetensorsReadError::header_length_out_of_range => SafetensorsPayloadError::invalid_header,
+        SafetensorsReadError::unknown_error => SafetensorsPayloadError::invalid_header,
+    }
+}
+
+#fn payload_find_range : (index : SafetensorsTensorIndex) ->
+    (name : StaticBytes) ->
+    (SafetensorsTensorIndex, i64, i64, bool) {
+    #match index {
+        SafetensorsTensorIndex::index names name_ends shape shape_ends ranges metadata
+            metadata_ends =>
+            {
+                #let (name_ends, count) = vec_len i32 name_ends;
+                #let wanted_len = static_bytes_len name;
+                #let (names, name_ends, ranges, start, end, found) = #loop
+                    (names : Vec u8 = names)
+                    (name_ends : Vec i32 = name_ends)
+                    (ranges : Vec i64 = ranges)
+                    (i : i32 = 0i32)
+                    (previous : i32 = 0i32)
+                {
+                    #if i32_gte i count {
+                        #break (names, name_ends, ranges, 0i64, 0i64, false);
+                    };
+                    #let (name_ends, next) = vec_get i32 name_ends i;
+                    #let (names, equal) = #loop (names : Vec u8 = names) (j : i32 = 0i32) {
+                        #if i32_gte j wanted_len {
+                            #break (names, i32_eq (i32_sub next previous) wanted_len);
+                        };
+                        #if i32_gte j (i32_sub next previous) {
+                            #break (names, false);
+                        };
+                        #let (names, actual) = vec_get u8 names (i32_add previous j);
+                        #let expected = static_bytes_get name j;
+                        #if bool_not (u8_eq actual expected) {
+                            #break (names, false);
+                        };
+                        #continue names (i32_add j 1i32);
+                    };
+                    #if equal {
+                        #let (ranges, start) = vec_get i64 ranges (i32_add i i);
+                        #let (ranges, end) = vec_get i64 ranges (i32_add (i32_add i i) 1i32);
+                        #break (names, name_ends, ranges, start, end, true);
+                    };
+                    #continue names name_ends ranges (i32_add i 1i32) next;
+                };
+                (
+                    SafetensorsTensorIndex::index
+                        names
+                        name_ends
+                        shape
+                        shape_ends
+                        ranges
+                        metadata
+                        metadata_ends,
+                    start,
+                    end,
+                    found
+                )
+            },
+    }
+}
+
+// The reader owns its result until it has consumed the declared payload and EOF.
+#fn payload_read : (fd : FileDescriptor) ->
+    (start : i64) ->
+    (end : i64) ->
+    (payload_len : i64) ->
+    (values : ArrayVL f32) ->
+    (FileDescriptor, ArrayVL f32, Result i32 SafetensorsPayloadError)
+    #with IO
+{
+    #let scratch = arrayvl_new u8 4096i32;
+    #let word = arrayvl_new u8 4i32;
+    #let (fd, values, scratch, word, read_result) <- #loop
+        (fd : FileDescriptor = fd)
+        (values : ArrayVL f32 = values)
+        (scratch : ArrayVL u8 = scratch)
+        (word : ArrayVL u8 = word)
+        (position : i64 = 0i64)
+        (written : i32 = 0i32)
+        (word_len : i32 = 0i32)
+    {
+        #if i64_gte position payload_len {
+            #let (fd, scratch, count) <- IO::sys_read fd scratch 1i32;
+            #let result = #if i32_lt count 0i32 {
+                Result::err i32 SafetensorsPayloadError (SafetensorsPayloadError::read_failed count)
+            } #else #if i32_gt count 0i32 {
+                Result::err i32 SafetensorsPayloadError SafetensorsPayloadError::trailing_bytes
+            } #else { Result::ok i32 SafetensorsPayloadError written };
+            #break (fd, values, scratch, word, result);
+        };
+        #let remaining = i64_sub payload_len position;
+        #let request = #if i64_gt remaining 4096i64 { 4096i32 } #else { i32_from_i64 remaining };
+        #let (fd, scratch, count) <- IO::sys_read fd scratch request;
+        #if i32_lt count 0i32 {
+            #break
+                (
+                    fd,
+                    values,
+                    scratch,
+                    word,
+                    Result::err
+                        i32
+                        SafetensorsPayloadError
+                        (SafetensorsPayloadError::read_failed count)
+                );
+        };
+        #if i32_eq count 0i32 {
+            #break
+                (
+                    fd,
+                    values,
+                    scratch,
+                    word,
+                    Result::err i32 SafetensorsPayloadError SafetensorsPayloadError::unexpected_eof
+                );
+        };
+        #let (values, scratch, word, written, word_len) = #loop
+            (values : ArrayVL f32 = values)
+            (scratch : ArrayVL u8 = scratch)
+            (word : ArrayVL u8 = word)
+            (i : i32 = 0i32)
+            (written : i32 = written)
+            (word_len : i32 = word_len)
+        {
+            #if i32_gte i count {
+                #break (values, scratch, word, written, word_len);
+            };
+            #let absolute = i64_add position (i64_from_i32 i);
+            #if bool_and (i64_gte absolute start) (i64_lt absolute end) {
+                #let (scratch, byte) = array_get scratch i;
+                #let word = array_set word word_len byte;
+                #let next_len = i32_add word_len 1i32;
+                #if i32_eq next_len 4i32 {
+                    #let (word, decoded) = f32_from_le_bytes word 0i32;
+                    #let value = #match decoded {
+                        Result::ok _ _ value => value,
+                        Result::err _ _ F32DecodeError::invalid_offset => 0.0f32,
+                    };
+                    #continue
+                        (array_set values written value)
+                        scratch
+                        word
+                        (i32_add i 1i32)
+                        (i32_add written 1i32)
+                        0i32;
+                } #else {
+                    #continue values scratch word (i32_add i 1i32) written next_len;
+                };
+            } #else {
+                #continue values scratch word (i32_add i 1i32) written word_len;
+            };
+        };
+        #continue fd values scratch word (i64_add position (i64_from_i32 count)) written word_len;
+    };
+    array_free scratch;
+    array_free word;
+    (fd, values, read_result)
+}
+
+#fn payload_after_prefix : (fd : FileDescriptor) ->
+    (prefix : ArrayVL u8) ->
+    (prefix_result : Result i32 SafetensorsReadError) ->
+    (name : StaticBytes) ->
+    (max_elements : i32) ->
+    (FileDescriptor, Result (ArrayVL f32) SafetensorsPayloadError)
+    #with IO
+{
+    #match prefix_result {
+        Result::err _ _ error =>
+            {
+                array_free prefix;
+                (fd, Result::err (ArrayVL f32) SafetensorsPayloadError (payload_header_error error))
+            },
+        Result::ok _ _ _ =>
+            {
+                #let (prefix, b0) = array_get prefix 0i32;
+                #let (prefix, b1) = array_get prefix 1i32;
+                #let (prefix, b2) = array_get prefix 2i32;
+                #let (prefix, b3) = array_get prefix 3i32;
+                #let (prefix, b4) = array_get prefix 4i32;
+                #let (prefix, b5) = array_get prefix 5i32;
+                #let (prefix, b6) = array_get prefix 6i32;
+                #let (prefix, b7) = array_get prefix 7i32;
+                #let length_result = safetensors_header_len_from_bytes b0 b1 b2 b3 b4 b5 b6 b7;
+                array_free prefix;
+                #match length_result {
+                    Result::err _ _ error =>
+                        (
+                            fd,
+                            Result::err
+                                (ArrayVL f32)
+                                SafetensorsPayloadError
+                                (payload_header_error error)
+                        ),
+                    Result::ok _ _ length =>
+                        {
+                            #let header_limit = i64_from_i32 (safetensors_header_max_len ());
+                            #if i64_gt length header_limit {
+                                (
+                                    fd,
+                                    Result::err
+                                        (ArrayVL f32)
+                                        SafetensorsPayloadError
+                                        SafetensorsPayloadError::invalid_header
+                                )
+                            } #else {
+                                #let header_len = i32_from_i64 length;
+                                #let header = arrayvl_new u8 header_len;
+                                #let (fd, header, header_result) <- safetensors_read_exact_into
+                                    fd
+                                    header
+                                    0i32
+                                    header_len;
+                                #match header_result {
+                                    Result::err _ _ error =>
+                                        {
+                                            array_free header;
+                                            (
+                                                fd,
+                                                Result::err
+                                                    (ArrayVL f32)
+                                                    SafetensorsPayloadError
+                                                    (payload_header_error error)
+                                            )
+                                        },
+                                    Result::ok _ _ _ =>
+                                        {
+                                            #let (header, indexed) =
+                                                safetensors_tensor_index_inferred header header_len;
+                                            array_free header;
+                                            #match indexed {
+                                                Result::err _ _ error =>
+                                                    #match error {
+                                                        SafetensorsIndexError::unsupported_dtype =>
+                                                            (
+                                                                fd,
+                                                                Result::err
+                                                                    (ArrayVL f32)
+                                                                    SafetensorsPayloadError
+                                                                    SafetensorsPayloadError::unsupported_dtype
+                                                            ),
+                                                        SafetensorsIndexError::invalid_json =>
+                                                            (
+                                                                fd,
+                                                                Result::err
+                                                                    (ArrayVL f32)
+                                                                    SafetensorsPayloadError
+                                                                    SafetensorsPayloadError::invalid_header
+                                                            ),
+                                                        SafetensorsIndexError::resource_limit_exceeded =>
+                                                            (
+                                                                fd,
+                                                                Result::err
+                                                                    (ArrayVL f32)
+                                                                    SafetensorsPayloadError
+                                                                    SafetensorsPayloadError::capacity_exceeded
+                                                            ),
+                                                        SafetensorsIndexError::invalid_schema =>
+                                                            (
+                                                                fd,
+                                                                Result::err
+                                                                    (ArrayVL f32)
+                                                                    SafetensorsPayloadError
+                                                                    SafetensorsPayloadError::invalid_index
+                                                            ),
+                                                    },
+                                                Result::ok _ _ index =>
+                                                    {
+                                                        #let (index, start, end, found) =
+                                                            payload_find_range index name;
+                                                        #let payload_len = #match index {
+                                                            SafetensorsTensorIndex::index names
+                                                                name_ends shape shape_ends ranges
+                                                                metadata metadata_ends =>
+                                                                {
+                                                                    #let (ranges, count) = vec_len
+                                                                        i64
+                                                                        ranges;
+                                                                    #let (ranges, maximum) = #loop
+                                                                        (ranges : Vec i64 = ranges)
+                                                                        (i : i32 = 1i32)
+                                                                        (maximum : i64 = 0i64)
+                                                                    {
+                                                                        #if i32_gte i count {
+                                                                            #break (ranges, maximum);
+                                                                        };
+                                                                        #let (ranges, value) =
+                                                                            vec_get i64 ranges i;
+                                                                        #continue
+                                                                            ranges
+                                                                            (i32_add i 2i32)
+                                                                            (
+                                                                                #if i64_gt
+                                                                                    value
+                                                                                    maximum {
+                                                                                    value
+                                                                                } #else { maximum }
+                                                                            );
+                                                                    };
+                                                                    safetensors_tensor_index_free
+                                                                        (
+                                                                            SafetensorsTensorIndex::index
+                                                                                names
+                                                                                name_ends
+                                                                                shape
+                                                                                shape_ends
+                                                                                ranges
+                                                                                metadata
+                                                                                metadata_ends
+                                                                        );
+                                                                    maximum
+                                                                },
+                                                        };
+                                                        #let max_payload_len = i64_sub
+                                                            9223372036854775807i64
+                                                            (i64_add 8i64 length);
+                                                        #if i64_gt payload_len max_payload_len {
+                                                            (
+                                                                fd,
+                                                                Result::err
+                                                                    (ArrayVL f32)
+                                                                    SafetensorsPayloadError
+                                                                    SafetensorsPayloadError::invalid_index
+                                                            )
+                                                        } #else #if bool_not found {
+                                                            (
+                                                                fd,
+                                                                Result::err
+                                                                    (ArrayVL f32)
+                                                                    SafetensorsPayloadError
+                                                                    SafetensorsPayloadError::missing_tensor
+                                                            )
+                                                        } #else {
+                                                            #let elements = i64_div
+                                                                (i64_sub end start)
+                                                                4i64;
+                                                            #if bool_or
+                                                                (i32_lt max_elements 0i32)
+                                                                (
+                                                                    bool_or
+                                                                        (
+                                                                            i64_gt
+                                                                                elements
+                                                                                (
+                                                                                    i64_from_i32
+                                                                                        max_elements
+                                                                                )
+                                                                        )
+                                                                        (
+                                                                            i64_gt
+                                                                                elements
+                                                                                536870909i64
+                                                                        )
+                                                                ) {
+                                                                (
+                                                                    fd,
+                                                                    Result::err
+                                                                        (ArrayVL f32)
+                                                                        SafetensorsPayloadError
+                                                                        SafetensorsPayloadError::capacity_exceeded
+                                                                )
+                                                            } #else {
+                                                                #let values = arrayvl_new
+                                                                    f32
+                                                                    (i32_from_i64 elements);
+                                                                #let (fd, values, read_result) <-
+                                                                    payload_read
+                                                                        fd
+                                                                        start
+                                                                        end
+                                                                        payload_len
+                                                                        values;
+                                                                #match read_result {
+                                                                    Result::ok _ _ _ =>
+                                                                        (
+                                                                            fd,
+                                                                            Result::ok
+                                                                                (ArrayVL f32)
+                                                                                SafetensorsPayloadError
+                                                                                values
+                                                                        ),
+                                                                    Result::err _ _ error =>
+                                                                        {
+                                                                            array_free values;
+                                                                            (
+                                                                                fd,
+                                                                                Result::err
+                                                                                    (ArrayVL f32)
+                                                                                    SafetensorsPayloadError
+                                                                                    error
+                                                                            )
+                                                                        },
+                                                                }
+                                                            }
+                                                        }
+                                                    },
+                                            }
+                                        },
+                                }
+                            }
+                        },
+                }
+            },
+    }
+}
+
+// Select a single named tensor. max_elements is an explicit caller budget.
+#pub #fn safetensors_read_f32_tensor : (path : PathBuf) ->
+    (name : StaticBytes) ->
+    (max_elements : i32) ->
+    Result (ArrayVL f32) SafetensorsPayloadError
+    #with IO
+{
+    #let (path, opened) <- IO::sys_open path 0i32 0i32;
+    pathbuf_free path;
+    #match opened {
+        Result::err _ _ code =>
+            {
+                Result::err
+                    (ArrayVL f32)
+                    SafetensorsPayloadError
+                    (SafetensorsPayloadError::open_failed code)
+            },
+        Result::ok _ _ fd =>
+            {
+                #let prefix = arrayvl_new u8 8i32;
+                #let (fd, prefix, prefix_result) <- safetensors_read_exact_into fd prefix 0i32 8i32;
+                #let (fd, result) <- payload_after_prefix fd prefix prefix_result name max_elements;
+                #let _ <- IO::sys_close fd;
+                result
+            },
+    }
+}
+
+#fn payload_find_entry : (index : SafetensorsTensorIndex) ->
+    (wanted : Vec u8) ->
+    (wanted_start : i32) ->
+    (wanted_end : i32) ->
+    (Vec u8, SafetensorsTensorIndex, i64, i64, i32, bool) {
+    #match index {
+        SafetensorsTensorIndex::index names name_ends shape shape_ends ranges metadata
+            metadata_ends =>
+            {
+                #let (name_ends, count) = vec_len i32 name_ends;
+                // These buffers are read-only throughout this search. Retain the
+                // logical Vec bounds while avoiding a heap shell per byte access.
+                #let (names, names_len) = vec_len u8 names;
+                #let names = vec_arrayvl u8 names;
+                #let (names, names_capacity) = array_len names;
+                #let (wanted, wanted_length) = vec_len u8 wanted;
+                #let wanted = vec_arrayvl u8 wanted;
+                #let (wanted, wanted_capacity) = array_len wanted;
+                #let wanted_len = i32_sub wanted_end wanted_start;
+                #let (wanted, names, name_ends, ranges, start, end, entry, found) = #loop
+                    (wanted : ArrayVL u8 = wanted)
+                    (names : ArrayVL u8 = names)
+                    (name_ends : Vec i32 = name_ends)
+                    (ranges : Vec i64 = ranges)
+                    (i : i32 = 0i32)
+                    (previous : i32 = 0i32)
+                {
+                    #if i32_gte i count {
+                        #break (wanted, names, name_ends, ranges, 0i64, 0i64, -1i32, false);
+                    };
+                    #let (name_ends, next) = vec_get i32 name_ends i;
+                    #let (wanted, names, equal) = #loop
+                        (wanted : ArrayVL u8 = wanted)
+                        (names : ArrayVL u8 = names)
+                        (j : i32 = 0i32)
+                    {
+                        #if i32_gte j wanted_len {
+                            #break (wanted, names, i32_eq (i32_sub next previous) wanted_len);
+                        };
+                        #if i32_gte j (i32_sub next previous) {
+                            #break (wanted, names, false);
+                        };
+                        #let index = i32_add previous j;
+                        #let checked = #if i32_gte index names_len { names_capacity } #else {
+                            index
+                        };
+                        #let (names, actual) = array_get names checked;
+                        #let index = i32_add wanted_start j;
+                        #let checked = #if i32_gte index wanted_length { wanted_capacity } #else {
+                            index
+                        };
+                        #let (wanted, expected) = array_get wanted checked;
+                        #if bool_not (u8_eq actual expected) {
+                            #break (wanted, names, false);
+                        };
+                        #continue wanted names (i32_add j 1i32);
+                    };
+                    #if equal {
+                        #let (ranges, start) = vec_get i64 ranges (i32_add i i);
+                        #let (ranges, end) = vec_get i64 ranges (i32_add (i32_add i i) 1i32);
+                        #break (wanted, names, name_ends, ranges, start, end, i, true);
+                    };
+                    #continue wanted names name_ends ranges (i32_add i 1i32) next;
+                };
+                #let names = vec_from_arrayvl u8 names names_len;
+                #let wanted = vec_from_arrayvl u8 wanted wanted_length;
+                (
+                    wanted,
+                    SafetensorsTensorIndex::index
+                        names
+                        name_ends
+                        shape
+                        shape_ends
+                        ranges
+                        metadata
+                        metadata_ends,
+                    start,
+                    end,
+                    entry,
+                    found
+                )
+            },
+    }
+}
+
+#pub #type SafetensorsSelection : Type[0] {
+    #pub selection : Vec u8 -> Vec i32 -> SafetensorsSelection,
+}
+#pub #fn safetensors_selection_new : (unit : ()) -> SafetensorsSelection {
+    SafetensorsSelection::selection (vec_new u8 0i32) (vec_new i32 0i32)
+}
+#pub #fn safetensors_selection_push : (selection : SafetensorsSelection) ->
+    (name : StaticBytes) ->
+    SafetensorsSelection {
+    #match selection {
+        SafetensorsSelection::selection bytes ends =>
+            {
+                #let n = static_bytes_len name;
+                #let bytes = #loop (bytes : Vec u8 = bytes) (i : i32 = 0i32) {
+                    #if i32_gte i n {
+                        #break bytes;
+                    };
+                    #continue (vec_push u8 bytes (static_bytes_get name i)) (i32_add i 1i32);
+                };
+                #let (bytes, end) = vec_len u8 bytes;
+                SafetensorsSelection::selection bytes (vec_push i32 ends end)
+            },
+    }
+}
+#pub #fn safetensors_selection_free : (selection : SafetensorsSelection) -> () {
+    #match selection {
+        SafetensorsSelection::selection bytes ends =>
+            {
+                vec_free u8 bytes;
+                vec_free i32 ends;
+                ()
+            },
+    }
+}
+
+// Flat values are private to the batch until EOF; extraction copies all three
+// tensor fields so the extracted owner is independent of the batch.
+#pub #type SafetensorsF32Batch : Type[0] {
+    #pub batch : SafetensorsTensorIndex -> Vec i32 -> Vec i32 -> ArrayVL f32 -> SafetensorsF32Batch,
+}
+#pub #type SafetensorsF32Tensor : Type[0] {
+    #pub tensor : ArrayVL u8 -> ArrayVL i64 -> ArrayVL f32 -> SafetensorsF32Tensor,
+}
+#pub #fn safetensors_f32_tensor_free : (tensor : SafetensorsF32Tensor) -> () {
+    #match tensor {
+        SafetensorsF32Tensor::tensor name shape values =>
+            {
+                array_free name;
+                array_free shape;
+                array_free values;
+                ()
+            },
+    }
+}
+#pub #fn safetensors_f32_batch_free : (batch : SafetensorsF32Batch) -> () {
+    #match batch {
+        SafetensorsF32Batch::batch index entries ends values =>
+            {
+                safetensors_tensor_index_free index;
+                vec_free i32 entries;
+                vec_free i32 ends;
+                array_free values;
+                ()
+            },
+    }
+}
+#pub #fn safetensors_f32_batch_len : (batch : SafetensorsF32Batch) -> (SafetensorsF32Batch, i32) {
+    #match batch {
+        SafetensorsF32Batch::batch index entries ends values =>
+            {
+                #let (entries, count) = vec_len i32 entries;
+                (SafetensorsF32Batch::batch index entries ends values, count)
+            },
+    }
+}
+#pub #fn safetensors_f32_batch_get : (batch : SafetensorsF32Batch) ->
+    (selection : i32) ->
+    (SafetensorsF32Batch, Result SafetensorsF32Tensor SafetensorsPayloadError) {
+    #match batch {
+        SafetensorsF32Batch::batch index entries ends values =>
+            {
+                #let (entries, count) = vec_len i32 entries;
+                #if bool_or (i32_lt selection 0i32) (i32_gte selection count) {
+                    (
+                        SafetensorsF32Batch::batch index entries ends values,
+                        Result::err
+                            SafetensorsF32Tensor
+                            SafetensorsPayloadError
+                            SafetensorsPayloadError::invalid_selection
+                    )
+                } #else {
+                    #let (entries, entry) = vec_get i32 entries selection;
+                    #let (ends, value_end) = vec_get i32 ends selection;
+                    #let (ends, value_start) = #if i32_eq selection 0i32 { (ends, 0i32) } #else {
+                        vec_get i32 ends (i32_sub selection 1i32)
+                    };
+                    #let output = arrayvl_new f32 (i32_sub value_end value_start);
+                    #let (values, output) = #loop
+                        (values : ArrayVL f32 = values)
+                        (output : ArrayVL f32 = output)
+                        (i : i32 = value_start)
+                    {
+                        #if i32_gte i value_end {
+                            #break (values, output);
+                        };
+                        #let (values, value) = array_get values i;
+                        #continue
+                            values
+                            (array_set output (i32_sub i value_start) value)
+                            (i32_add i 1i32);
+                    };
+                    #match index {
+                        SafetensorsTensorIndex::index names name_ends shape shape_ends ranges
+                            metadata metadata_ends =>
+                            {
+                                #let (name_ends, name_end) = vec_get i32 name_ends entry;
+                                #let (name_ends, name_start) = #if i32_eq entry 0i32 {
+                                    (name_ends, 0i32)
+                                } #else { vec_get i32 name_ends (i32_sub entry 1i32) };
+                                #let name = arrayvl_new u8 (i32_sub name_end name_start);
+                                #let (names, name) = #loop
+                                    (names : Vec u8 = names)
+                                    (name : ArrayVL u8 = name)
+                                    (i : i32 = name_start)
+                                {
+                                    #if i32_gte i name_end {
+                                        #break (names, name);
+                                    };
+                                    #let (names, byte) = vec_get u8 names i;
+                                    #continue
+                                        names
+                                        (array_set name (i32_sub i name_start) byte)
+                                        (i32_add i 1i32);
+                                };
+                                #let (shape_ends, shape_end) = vec_get i32 shape_ends entry;
+                                #let (shape_ends, shape_start) = #if i32_eq entry 0i32 {
+                                    (shape_ends, 0i32)
+                                } #else { vec_get i32 shape_ends (i32_sub entry 1i32) };
+                                #let dimensions = arrayvl_new i64 (i32_sub shape_end shape_start);
+                                #let (shape, dimensions) = #loop
+                                    (shape : Vec i64 = shape)
+                                    (dimensions : ArrayVL i64 = dimensions)
+                                    (i : i32 = shape_start)
+                                {
+                                    #if i32_gte i shape_end {
+                                        #break (shape, dimensions);
+                                    };
+                                    #let (shape, value) = vec_get i64 shape i;
+                                    #continue
+                                        shape
+                                        (array_set dimensions (i32_sub i shape_start) value)
+                                        (i32_add i 1i32);
+                                };
+                                #let index = SafetensorsTensorIndex::index
+                                    names
+                                    name_ends
+                                    shape
+                                    shape_ends
+                                    ranges
+                                    metadata
+                                    metadata_ends;
+                                (
+                                    SafetensorsF32Batch::batch index entries ends values,
+                                    Result::ok
+                                        SafetensorsF32Tensor
+                                        SafetensorsPayloadError
+                                        (SafetensorsF32Tensor::tensor name dimensions output)
+                                )
+                            },
+                    }
+                }
+            },
+    }
+}
+
+// Resolve and budget the complete selection before allocating any F32 storage.
+#fn batch_prepare : (index : SafetensorsTensorIndex) ->
+    (widths : Vec i32) ->
+    (selection : SafetensorsSelection) ->
+    (max_elements : i32) ->
+    (
+        SafetensorsTensorIndex,
+        Vec i32,
+        Vec i32,
+        Vec i64,
+        i32,
+        i64,
+        Result i32 SafetensorsPayloadError
+    ) {
+    #let (wanted, wanted_ends) = #match selection {
+        SafetensorsSelection::selection bytes ends => (bytes, ends),
+    };
+    #let (wanted_ends, count) = vec_len i32 wanted_ends;
+    #let entries = vec_new i32 0i32;
+    #let ends = vec_new i32 0i32;
+    #let selected_ranges = vec_new i64 0i32;
+    #let (index, payload_len) = #match index {
+        SafetensorsTensorIndex::index ns ne sh se ranges md me =>
+            {
+                #let (ranges, n) = vec_len i64 ranges;
+                #let (ranges, maximum) = #loop
+                    (ranges : Vec i64 = ranges)
+                    (i : i32 = 1i32)
+                    (maximum : i64 = 0i64)
+                {
+                    #if i32_gte i n {
+                        #break (ranges, maximum);
+                    };
+                    #let (ranges, end) = vec_get i64 ranges i;
+                    #continue
+                        ranges
+                        (i32_add i 2i32)
+                        (#if i64_gt end maximum { end } #else { maximum });
+                };
+                (SafetensorsTensorIndex::index ns ne sh se ranges md me, maximum)
+            },
+    };
+    #let (index, widths, wanted, wanted_ends, entries, ends, selected_ranges, total, status) = #loop
+        (index : SafetensorsTensorIndex = index)
+        (widths : Vec i32 = widths)
+        (wanted : Vec u8 = wanted)
+        (wanted_ends : Vec i32 = wanted_ends)
+        (entries : Vec i32 = entries)
+        (ends : Vec i32 = ends)
+        (selected_ranges : Vec i64 = selected_ranges)
+        (i : i32 = 0i32)
+        (total : i32 = 0i32)
+    {
+        #if i32_lt max_elements 0i32 {
+            #break
+                (
+                    index,
+                    widths,
+                    wanted,
+                    wanted_ends,
+                    entries,
+                    ends,
+                    selected_ranges,
+                    total,
+                    Result::err
+                        i32
+                        SafetensorsPayloadError
+                        SafetensorsPayloadError::capacity_exceeded
+                );
+        };
+        #if i32_gte i count {
+            #break
+                (
+                    index,
+                    widths,
+                    wanted,
+                    wanted_ends,
+                    entries,
+                    ends,
+                    selected_ranges,
+                    total,
+                    Result::ok i32 SafetensorsPayloadError total
+                );
+        };
+        #let (wanted_ends, wanted_end) = vec_get i32 wanted_ends i;
+        #let (wanted_ends, wanted_start) = #if i32_eq i 0i32 { (wanted_ends, 0i32) } #else {
+            vec_get i32 wanted_ends (i32_sub i 1i32)
+        };
+        #let (wanted, index, start, end, entry, found) = payload_find_entry
+            index
+            wanted
+            wanted_start
+            wanted_end;
+        #if bool_not found {
+            #break
+                (
+                    index,
+                    widths,
+                    wanted,
+                    wanted_ends,
+                    entries,
+                    ends,
+                    selected_ranges,
+                    total,
+                    Result::err i32 SafetensorsPayloadError SafetensorsPayloadError::missing_tensor
+                );
+        };
+        #let (entries, duplicate) = #loop (entries : Vec i32 = entries) (j : i32 = 0i32) {
+            #if i32_gte j i {
+                #break (entries, false);
+            };
+            #let (entries, previous) = vec_get i32 entries j;
+            #if i32_eq previous entry {
+                #break (entries, true);
+            };
+            #continue entries (i32_add j 1i32);
+        };
+        #if duplicate {
+            #break
+                (
+                    index,
+                    widths,
+                    wanted,
+                    wanted_ends,
+                    entries,
+                    ends,
+                    selected_ranges,
+                    total,
+                    Result::err
+                        i32
+                        SafetensorsPayloadError
+                        SafetensorsPayloadError::duplicate_tensor
+                );
+        };
+        #let (widths, width) = vec_get i32 widths entry;
+        #let elements = i64_div (i64_sub end start) (i64_from_i32 width);
+        #let next = i64_add (i64_from_i32 total) elements;
+        #if bool_or (i64_gt next (i64_from_i32 max_elements)) (i64_gt next 536870909i64) {
+            #break
+                (
+                    index,
+                    widths,
+                    wanted,
+                    wanted_ends,
+                    entries,
+                    ends,
+                    selected_ranges,
+                    total,
+                    Result::err
+                        i32
+                        SafetensorsPayloadError
+                        SafetensorsPayloadError::capacity_exceeded
+                );
+        };
+        #let total = i32_from_i64 next;
+        #continue
+            index
+            widths
+            wanted
+            wanted_ends
+            (vec_push i32 entries entry)
+            (vec_push i32 ends total)
+            (
+                vec_push
+                    i64
+                    (vec_push i64 (vec_push i64 selected_ranges start) end)
+                    (i64_from_i32 width)
+            )
+            (i32_add i 1i32)
+            total;
+    };
+    vec_free i32 widths;
+    vec_free u8 wanted;
+    vec_free i32 wanted_ends;
+    (index, entries, ends, selected_ranges, total, payload_len, status)
+}
+
+// Value validation applies only to selected tensors, in physical file order.
+#pub #type SafetensorsValuePolicy : Type[0] {
+    #pub preserve_bits : SafetensorsValuePolicy,
+    #pub finite_only : SafetensorsValuePolicy,
+}
+#pub #type SafetensorsCheckedError : Type[0] {
+    #pub payload : SafetensorsPayloadError -> SafetensorsCheckedError,
+    #pub nonfinite : SafetensorsCheckedError,
+}
+#fn safetensors_value_allowed : (policy : SafetensorsValuePolicy) -> (value : f32) -> bool {
+    #match policy {
+        SafetensorsValuePolicy::preserve_bits => true,
+        SafetensorsValuePolicy::finite_only =>
+            {
+                #let bits = std_core::primitive::i32::i32_bits_from_f32 value;
+                #let magnitude = #if i32_lt bits 0i32 {
+                    std_core::primitive::i32::i32_xor bits -2147483648i32
+                } #else { bits };
+                i32_lt magnitude 2139095040i32
+            },
+    }
+}
+
+#fn batch_payload_read : (fd : FileDescriptor) ->
+    (ranges : Vec i64) ->
+    (ends : Vec i32) ->
+    (payload_len : i64) ->
+    (values : ArrayVL f32) ->
+    (initial_position : i64) ->
+    (check_eof : bool) ->
+    (policy : SafetensorsValuePolicy) ->
+    (FileDescriptor, Vec i64, Vec i32, ArrayVL f32, Result i32 SafetensorsCheckedError)
+    #with IO
+{
+    // These private selection tables are immutable throughout the read,
+    // including short reads and errors. Restore both original logical lengths.
+    #let (ranges, ranges_len) = vec_len i64 ranges;
+    #let ranges = vec_arrayvl i64 ranges;
+    #let (ends, ends_len) = vec_len i32 ends;
+    #let ends = vec_arrayvl i32 ends;
+    #let scratch = arrayvl_new u8 4096i32;
+    #let word = array_set (array_set (arrayvl_new u8 4i32) 0i32 0u8) 1i32 0u8;
+    #let (fd, ranges, ends, values, scratch, word, read_result) <- #loop
+        (fd : FileDescriptor = fd)
+        (ranges : ArrayVL i64 = ranges)
+        (ends : ArrayVL i32 = ends)
+        (values : ArrayVL f32 = values)
+        (scratch : ArrayVL u8 = scratch)
+        (word : ArrayVL u8 = word)
+        (position : i64 = initial_position)
+        (written : i32 = 0i32)
+        (word_len : i32 = 0i32)
+        (cached_start : i64 = 0i64)
+        (cached_end : i64 = 0i64)
+        (cached_base : i32 = -1i32)
+        (cached_width : i32 = 4i32)
+    {
+        #if i64_gte position payload_len {
+            #if bool_not check_eof {
+                #break
+                    (
+                        fd,
+                        ranges,
+                        ends,
+                        values,
+                        scratch,
+                        word,
+                        Result::ok i32 SafetensorsCheckedError written
+                    );
+            };
+            #let (fd, scratch, count) <- IO::sys_read fd scratch 1i32;
+            #let result = #if i32_lt count 0i32 {
+                Result::err
+                    i32
+                    SafetensorsCheckedError
+                    (SafetensorsCheckedError::payload (SafetensorsPayloadError::read_failed count))
+            } #else #if i32_gt count 0i32 {
+                Result::err
+                    i32
+                    SafetensorsCheckedError
+                    (SafetensorsCheckedError::payload SafetensorsPayloadError::trailing_bytes)
+            } #else { Result::ok i32 SafetensorsCheckedError written };
+            #break (fd, ranges, ends, values, scratch, word, result);
+        };
+        #let remaining = i64_sub payload_len position;
+        #let request = #if i64_gt remaining 4096i64 { 4096i32 } #else { i32_from_i64 remaining };
+        #let (fd, scratch, count) <- IO::sys_read fd scratch request;
+        #if i32_lt count 0i32 {
+            #break
+                (
+                    fd,
+                    ranges,
+                    ends,
+                    values,
+                    scratch,
+                    word,
+                    Result::err
+                        i32
+                        SafetensorsCheckedError
+                        (
+                            SafetensorsCheckedError::payload
+                                (SafetensorsPayloadError::read_failed count)
+                        )
+                );
+        };
+        #if i32_eq count 0i32 {
+            #break
+                (
+                    fd,
+                    ranges,
+                    ends,
+                    values,
+                    scratch,
+                    word,
+                    Result::err
+                        i32
+                        SafetensorsCheckedError
+                        (SafetensorsCheckedError::payload SafetensorsPayloadError::unexpected_eof)
+                );
+        };
+        #let
+            (
+                ranges,
+                ends,
+                values,
+                scratch,
+                word,
+                written,
+                word_len,
+                cached_start,
+                cached_end,
+                cached_base,
+                cached_width,
+                valid
+            ) = #loop
+                (ranges : ArrayVL i64 = ranges)
+                (ends : ArrayVL i32 = ends)
+                (values : ArrayVL f32 = values)
+                (scratch : ArrayVL u8 = scratch)
+                (word : ArrayVL u8 = word)
+                (i : i32 = 0i32)
+                (written : i32 = written)
+                (word_len : i32 = word_len)
+                (cached_start : i64 = cached_start)
+                (cached_end : i64 = cached_end)
+                (cached_base : i32 = cached_base)
+                (cached_width : i32 = cached_width)
+        {
+            #if i32_gte i count {
+                #break
+                    (
+                        ranges,
+                        ends,
+                        values,
+                        scratch,
+                        word,
+                        written,
+                        word_len,
+                        cached_start,
+                        cached_end,
+                        cached_base,
+                        cached_width,
+                        true
+                    );
+            };
+            #let absolute = i64_add position (i64_from_i32 i);
+            #let n = ends_len;
+            // Keep the physical run across reads, including split words. Search
+            // selections only when crossing a run boundary, not per byte/buffer.
+            #let (ranges, ends, cached_base, cached_start, width, boundary) = #if bool_and
+                (i64_gte absolute cached_start)
+                (i64_lt absolute cached_end) {
+                (ranges, ends, cached_base, cached_start, cached_width, cached_end)
+            } #else {
+                #loop
+                    (ranges : ArrayVL i64 = ranges)
+                    (ends : ArrayVL i32 = ends)
+                    (j : i32 = 0i32)
+                    (base : i32 = 0i32)
+                    (next : i64 = payload_len)
+                {
+                    #if i32_gte j n {
+                        #break (ranges, ends, -1i32, absolute, 4i32, next);
+                    };
+                    #let (ranges, start) = array_get ranges (i32_add (i32_add j j) j);
+                    #let (ranges, end) = array_get ranges (i32_add (i32_add (i32_add j j) j) 1i32);
+                    #let (ranges, width) = array_get
+                        ranges
+                        (i32_add (i32_add (i32_add j j) j) 2i32);
+                    #if bool_and (i64_gte absolute start) (i64_lt absolute end) {
+                        #break (ranges, ends, base, start, i32_from_i64 width, end);
+                    };
+                    #let next = #if bool_and (i64_gt start absolute) (i64_lt start next) { start }
+                        #else { next };
+                    #let (ends, base) = array_get ends j;
+                    #continue ranges ends (i32_add j 1i32) base next;
+                }
+            };
+            #let target = #if i32_lt cached_base 0i32 { -1i32 } #else {
+                i32_add
+                    cached_base
+                    (i32_from_i64 (i64_div (i64_sub absolute cached_start) (i64_from_i32 width)))
+            };
+            #let available = i64_sub boundary absolute;
+            #let run_end = #if i64_gt available (i64_from_i32 (i32_sub count i)) { count } #else {
+                i32_add i (i32_from_i64 available)
+            };
+            #if i32_lt target 0i32 {
+                #continue
+                    ranges
+                    ends
+                    values
+                    scratch
+                    word
+                    run_end
+                    written
+                    word_len
+                    cached_start
+                    boundary
+                    cached_base
+                    width;
+            };
+            #let (values, scratch, word, written, word_len, valid) = #loop
+                (values : ArrayVL f32 = values)
+                (scratch : ArrayVL u8 = scratch)
+                (word : ArrayVL u8 = word)
+                (cursor : i32 = i)
+                (target : i32 = target)
+                (written : i32 = written)
+                (word_len : i32 = word_len)
+            {
+                #if i32_gte cursor run_end {
+                    #break (values, scratch, word, written, word_len, true);
+                };
+                #if bool_and (i32_eq word_len 0i32) (i32_gte (i32_sub run_end cursor) width) {
+                    #let (scratch, value) = #if i32_eq width 2i32 {
+                        #let (scratch, b0) = array_get scratch cursor;
+                        #let (scratch, b1) = array_get scratch (i32_add cursor 1i32);
+                        #let bits = std_core::primitive::i32::i32_xor
+                            (std_core::primitive::i32::i32_shl (i32_from_u8 b0) 16i32)
+                            (std_core::primitive::i32::i32_shl (i32_from_u8 b1) 24i32);
+                        (scratch, std_core::primitive::f32::f32_from_bits_i32 bits)
+                    } #else {
+                        #let (scratch, decoded) = f32_from_le_bytes scratch cursor;
+                        #let value = #match decoded {
+                            Result::ok _ _ value => value,
+                            Result::err _ _ F32DecodeError::invalid_offset => 0.0f32,
+                        };
+                        (scratch, value)
+                    };
+                    #if bool_not (safetensors_value_allowed policy value) {
+                        #break (values, scratch, word, written, word_len, false);
+                    };
+                    #continue
+                        (array_set values target value)
+                        scratch
+                        word
+                        (i32_add cursor width)
+                        (i32_add target 1i32)
+                        (i32_add written 1i32)
+                        0i32;
+                };
+                #let (scratch, byte) = array_get scratch cursor;
+                #let word = array_set
+                    word
+                    (#if i32_eq width 2i32 { i32_add word_len 2i32 } #else { word_len })
+                    byte;
+                #let next_len = i32_add word_len 1i32;
+                #if i32_eq next_len width {
+                    #let word = #if i32_eq width 2i32 {
+                        array_set (array_set word 0i32 0u8) 1i32 0u8
+                    } #else { word };
+                    #let (word, decoded) = f32_from_le_bytes word 0i32;
+                    #let value = #match decoded {
+                        Result::ok _ _ value => value,
+                        Result::err _ _ F32DecodeError::invalid_offset => 0.0f32,
+                    };
+                    #if bool_not (safetensors_value_allowed policy value) {
+                        #break (values, scratch, word, written, word_len, false);
+                    };
+                    #continue
+                        (array_set values target value)
+                        scratch
+                        word
+                        (i32_add cursor 1i32)
+                        (i32_add target 1i32)
+                        (i32_add written 1i32)
+                        0i32;
+                } #else {
+                    #continue values scratch word (i32_add cursor 1i32) target written next_len;
+                };
+            };
+            #if bool_not valid {
+                #break
+                    (
+                        ranges,
+                        ends,
+                        values,
+                        scratch,
+                        word,
+                        written,
+                        word_len,
+                        cached_start,
+                        boundary,
+                        cached_base,
+                        width,
+                        false
+                    );
+            };
+            #continue
+                ranges
+                ends
+                values
+                scratch
+                word
+                run_end
+                written
+                word_len
+                cached_start
+                boundary
+                cached_base
+                width;
+        };
+        #if bool_not valid {
+            #break
+                (
+                    fd,
+                    ranges,
+                    ends,
+                    values,
+                    scratch,
+                    word,
+                    Result::err i32 SafetensorsCheckedError SafetensorsCheckedError::nonfinite
+                );
+        };
+        #continue
+            fd
+            ranges
+            ends
+            values
+            scratch
+            word
+            (i64_add position (i64_from_i32 count))
+            written
+            word_len
+            cached_start
+            cached_end
+            cached_base
+            cached_width;
+    };
+    array_free scratch;
+    array_free word;
+    (
+        fd,
+        vec_from_arrayvl i64 ranges ranges_len,
+        vec_from_arrayvl i32 ends ends_len,
+        values,
+        read_result
+    )
+}
+
+#fn batch_after_prefix : (fd : FileDescriptor) ->
+    (prefix : ArrayVL u8) ->
+    (prefix_result : Result i32 SafetensorsReadError) ->
+    (selection : SafetensorsSelection) ->
+    (max_elements : i32) ->
+    (allow_bf16 : bool) ->
+    (max_string_bytes : i32) ->
+    (policy : SafetensorsValuePolicy) ->
+    (FileDescriptor, Result SafetensorsF32Batch SafetensorsCheckedError)
+    #with IO
+{
+    #match prefix_result {
+        Result::err _ _ error =>
+            {
+                safetensors_selection_free selection;
+                array_free prefix;
+                (
+                    fd,
+                    Result::err
+                        SafetensorsF32Batch
+                        SafetensorsCheckedError
+                        (SafetensorsCheckedError::payload (payload_header_error error))
+                )
+            },
+        Result::ok _ _ _ =>
+            {
+                #let (prefix, b0) = array_get prefix 0i32;
+                #let (prefix, b1) = array_get prefix 1i32;
+                #let (prefix, b2) = array_get prefix 2i32;
+                #let (prefix, b3) = array_get prefix 3i32;
+                #let (prefix, b4) = array_get prefix 4i32;
+                #let (prefix, b5) = array_get prefix 5i32;
+                #let (prefix, b6) = array_get prefix 6i32;
+                #let (prefix, b7) = array_get prefix 7i32;
+                #let length_result = safetensors_header_len_from_bytes b0 b1 b2 b3 b4 b5 b6 b7;
+                array_free prefix;
+                #match length_result {
+                    Result::err _ _ error =>
+                        {
+                            safetensors_selection_free selection;
+                            (
+                                fd,
+                                Result::err
+                                    SafetensorsF32Batch
+                                    SafetensorsCheckedError
+                                    (SafetensorsCheckedError::payload (payload_header_error error))
+                            )
+                        },
+                    Result::ok _ _ length =>
+                        {
+                            #let header_limit = i64_from_i32 (safetensors_header_max_len ());
+                            #if i64_gt length header_limit {
+                                safetensors_selection_free selection;
+                                (
+                                    fd,
+                                    Result::err
+                                        SafetensorsF32Batch
+                                        SafetensorsCheckedError
+                                        (
+                                            SafetensorsCheckedError::payload
+                                                SafetensorsPayloadError::invalid_header
+                                        )
+                                )
+                            } #else {
+                                #let header_len = i32_from_i64 length;
+                                #let header = arrayvl_new u8 header_len;
+                                #let (fd, header, header_result) <- safetensors_read_exact_into
+                                    fd
+                                    header
+                                    0i32
+                                    header_len;
+                                #match header_result {
+                                    Result::err _ _ error =>
+                                        {
+                                            safetensors_selection_free selection;
+                                            array_free header;
+                                            (
+                                                fd,
+                                                Result::err
+                                                    SafetensorsF32Batch
+                                                    SafetensorsCheckedError
+                                                    (
+                                                        SafetensorsCheckedError::payload
+                                                            (payload_header_error error)
+                                                    )
+                                            )
+                                        },
+                                    Result::ok _ _ _ =>
+                                        {
+                                            #let (header, indexed) =
+                                                safetensors_typed_index_internal
+                                                    header
+                                                    header_len
+                                                    -1i64
+                                                    allow_bf16
+                                                    max_string_bytes;
+                                            array_free header;
+                                            #match indexed {
+                                                Result::err _ _ error =>
+                                                    {
+                                                        safetensors_selection_free selection;
+                                                        #match error {
+                                                            SafetensorsIndexError::unsupported_dtype =>
+                                                                (
+                                                                    fd,
+                                                                    Result::err
+                                                                        SafetensorsF32Batch
+                                                                        SafetensorsCheckedError
+                                                                        (
+                                                                            SafetensorsCheckedError::payload
+                                                                                SafetensorsPayloadError::unsupported_dtype
+                                                                        )
+                                                                ),
+                                                            SafetensorsIndexError::invalid_json =>
+                                                                (
+                                                                    fd,
+                                                                    Result::err
+                                                                        SafetensorsF32Batch
+                                                                        SafetensorsCheckedError
+                                                                        (
+                                                                            SafetensorsCheckedError::payload
+                                                                                SafetensorsPayloadError::invalid_header
+                                                                        )
+                                                                ),
+                                                            SafetensorsIndexError::resource_limit_exceeded =>
+                                                                (
+                                                                    fd,
+                                                                    Result::err
+                                                                        SafetensorsF32Batch
+                                                                        SafetensorsCheckedError
+                                                                        (
+                                                                            SafetensorsCheckedError::payload
+                                                                                SafetensorsPayloadError::capacity_exceeded
+                                                                        )
+                                                                ),
+                                                            SafetensorsIndexError::invalid_schema =>
+                                                                (
+                                                                    fd,
+                                                                    Result::err
+                                                                        SafetensorsF32Batch
+                                                                        SafetensorsCheckedError
+                                                                        (
+                                                                            SafetensorsCheckedError::payload
+                                                                                SafetensorsPayloadError::invalid_index
+                                                                        )
+                                                                ),
+                                                        }
+                                                    },
+                                                Result::ok _ _ typed =>
+                                                    {
+                                                        #let (index, widths) = #match typed {
+                                                            SafetensorsTypedIndex::typed_index index
+                                                                widths =>
+                                                                (index, widths),
+                                                        };
+                                                        #let
+                                                            (
+                                                                index,
+                                                                entries,
+                                                                ends,
+                                                                ranges,
+                                                                total,
+                                                                payload_len,
+                                                                prepared
+                                                            ) = batch_prepare
+                                                                index
+                                                                widths
+                                                                selection
+                                                                max_elements;
+                                                        #let max_payload_len = i64_sub
+                                                            9223372036854775807i64
+                                                            (i64_add 8i64 length);
+                                                        #let prepared = #if i64_gt
+                                                            payload_len
+                                                            max_payload_len {
+                                                            Result::err
+                                                                i32
+                                                                SafetensorsPayloadError
+                                                                SafetensorsPayloadError::invalid_index
+                                                        } #else { prepared };
+                                                        #match prepared {
+                                                            Result::err _ _ error =>
+                                                                {
+                                                                    safetensors_tensor_index_free
+                                                                        index;
+                                                                    vec_free i32 entries;
+                                                                    vec_free i32 ends;
+                                                                    vec_free i64 ranges;
+                                                                    (
+                                                                        fd,
+                                                                        Result::err
+                                                                            SafetensorsF32Batch
+                                                                            SafetensorsCheckedError
+                                                                            (
+                                                                                SafetensorsCheckedError::payload
+                                                                                    error
+                                                                            )
+                                                                    )
+                                                                },
+                                                            Result::ok _ _ _ =>
+                                                                {
+                                                                    #let values = arrayvl_new
+                                                                        f32
+                                                                        total;
+                                                                    #let
+                                                                        (
+                                                                            fd,
+                                                                            ranges,
+                                                                            ends,
+                                                                            values,
+                                                                            read_result
+                                                                        ) <- batch_payload_read
+                                                                            fd
+                                                                            ranges
+                                                                            ends
+                                                                            payload_len
+                                                                            values
+                                                                            0i64
+                                                                            true
+                                                                            policy;
+                                                                    vec_free i64 ranges;
+                                                                    #let batch =
+                                                                        SafetensorsF32Batch::batch
+                                                                            index
+                                                                            entries
+                                                                            ends
+                                                                            values;
+                                                                    #match read_result {
+                                                                        Result::ok _ _ _ =>
+                                                                            (
+                                                                                fd,
+                                                                                Result::ok
+                                                                                    SafetensorsF32Batch
+                                                                                    SafetensorsCheckedError
+                                                                                    batch
+                                                                            ),
+                                                                        Result::err _ _ error =>
+                                                                            {
+                                                                                safetensors_f32_batch_free
+                                                                                    batch;
+                                                                                (
+                                                                                    fd,
+                                                                                    Result::err
+                                                                                        SafetensorsF32Batch
+                                                                                        SafetensorsCheckedError
+                                                                                        error
+                                                                                )
+                                                                            },
+                                                                    }
+                                                                },
+                                                        }
+                                                    },
+                                            }
+                                        },
+                                }
+                            }
+                        },
+                }
+            },
+    }
+}
+
+#fn safetensors_read_batch_internal : (path : PathBuf) ->
+    (selection : SafetensorsSelection) ->
+    (max_elements : i32) ->
+    (allow_bf16 : bool) ->
+    (max_string_bytes : i32) ->
+    (policy : SafetensorsValuePolicy) ->
+    Result SafetensorsF32Batch SafetensorsCheckedError
+    #with IO
+{
+    #let (path, opened) <- IO::sys_open path 0i32 0i32;
+    pathbuf_free path;
+    #match opened {
+        Result::err _ _ code =>
+            {
+                safetensors_selection_free selection;
+                Result::err
+                    SafetensorsF32Batch
+                    SafetensorsCheckedError
+                    (SafetensorsCheckedError::payload (SafetensorsPayloadError::open_failed code))
+            },
+        Result::ok _ _ fd =>
+            {
+                #let prefix = arrayvl_new u8 8i32;
+                #let (fd, prefix, prefix_result) <- safetensors_read_exact_into fd prefix 0i32 8i32;
+                #let (fd, result) <- batch_after_prefix
+                    fd
+                    prefix
+                    prefix_result
+                    selection
+                    max_elements
+                    allow_bf16
+                    max_string_bytes
+                    policy;
+                #let _ <- IO::sys_close fd;
+                result
+            },
+    }
+}
+
+#pub #fn safetensors_read_f32_batch : (path : PathBuf) ->
+    (selection : SafetensorsSelection) ->
+    (max_elements : i32) ->
+    Result SafetensorsF32Batch SafetensorsPayloadError
+    #with IO
+{
+    #let loaded <- safetensors_read_batch_internal
+        path
+        selection
+        max_elements
+        false
+        32768i32
+        SafetensorsValuePolicy::preserve_bits;
+    #match loaded {
+        Result::ok _ _ batch => Result::ok SafetensorsF32Batch SafetensorsPayloadError batch,
+        Result::err _ _ error =>
+            #match error {
+                SafetensorsCheckedError::payload error =>
+                    Result::err SafetensorsF32Batch SafetensorsPayloadError error,
+                SafetensorsCheckedError::nonfinite =>
+                    Result::err
+                        SafetensorsF32Batch
+                        SafetensorsPayloadError
+                        SafetensorsPayloadError::invalid_index,
+            },
+    }
+}
+
+// Explicit opt-in: F32 and BF16 tensors may coexist, all outputs are owned F32.
+#pub #fn safetensors_read_bf16_f32_batch : (path : PathBuf) ->
+    (selection : SafetensorsSelection) ->
+    (max_elements : i32) ->
+    Result SafetensorsF32Batch SafetensorsPayloadError
+    #with IO
+{
+    #let loaded <- safetensors_read_batch_internal
+        path
+        selection
+        max_elements
+        true
+        32768i32
+        SafetensorsValuePolicy::preserve_bits;
+    #match loaded {
+        Result::ok _ _ batch => Result::ok SafetensorsF32Batch SafetensorsPayloadError batch,
+        Result::err _ _ error =>
+            #match error {
+                SafetensorsCheckedError::payload error =>
+                    Result::err SafetensorsF32Batch SafetensorsPayloadError error,
+                SafetensorsCheckedError::nonfinite =>
+                    Result::err
+                        SafetensorsF32Batch
+                        SafetensorsPayloadError
+                        SafetensorsPayloadError::invalid_index,
+            },
+    }
+}
+
+// Explicit header string budget; other parser/index limits remain unchanged.
+#pub #fn safetensors_typed_index_with_string_limit : (header : ArrayVL u8) ->
+    (header_len : i32) ->
+    (payload_len : i64) ->
+    (max_string_bytes : i32) ->
+    (ArrayVL u8, Result SafetensorsTypedIndex SafetensorsIndexError) {
+    #if i64_lt payload_len 0i64 {
+        (
+            header,
+            Result::err
+                SafetensorsTypedIndex
+                SafetensorsIndexError
+                SafetensorsIndexError::invalid_schema
+        )
+    } #else { safetensors_typed_index_internal header header_len payload_len true max_string_bytes }
+}
+#pub #fn safetensors_read_bf16_f32_batch_with_string_limit : (path : PathBuf) ->
+    (selection : SafetensorsSelection) ->
+    (max_elements : i32) ->
+    (max_string_bytes : i32) ->
+    Result SafetensorsF32Batch SafetensorsPayloadError
+    #with IO
+{
+    #let loaded <- safetensors_read_batch_internal
+        path
+        selection
+        max_elements
+        true
+        max_string_bytes
+        SafetensorsValuePolicy::preserve_bits;
+    #match loaded {
+        Result::ok _ _ batch => Result::ok SafetensorsF32Batch SafetensorsPayloadError batch,
+        Result::err _ _ error =>
+            #match error {
+                SafetensorsCheckedError::payload error =>
+                    Result::err SafetensorsF32Batch SafetensorsPayloadError error,
+                SafetensorsCheckedError::nonfinite =>
+                    Result::err
+                        SafetensorsF32Batch
+                        SafetensorsPayloadError
+                        SafetensorsPayloadError::invalid_index,
+            },
+    }
+}
+
+// Checked mixed-dtype batch; legacy entry points preserve arbitrary float bits.
+#pub #fn safetensors_read_bf16_f32_batch_checked : (path : PathBuf) ->
+    (selection : SafetensorsSelection) ->
+    (max_elements : i32) ->
+    (max_string_bytes : i32) ->
+    (policy : SafetensorsValuePolicy) ->
+    Result SafetensorsF32Batch SafetensorsCheckedError
+    #with IO
+{ safetensors_read_batch_internal path selection max_elements true max_string_bytes policy }
+
+// Low-level streaming for a caller-validated immutable file and tensor schema.
+// fd must already be positioned at the start of the range. No close or EOF read.
+// On failure the caller must abandon the stream and free the returned array.
+#pub #fn safetensors_read_tensor_into : (fd : FileDescriptor) ->
+    (values : ArrayVL f32) ->
+    (width : i32) ->
+    (policy : SafetensorsValuePolicy) ->
+    (FileDescriptor, ArrayVL f32, Result i32 SafetensorsCheckedError)
+    #with IO
+{
+    #let (values, count) = std_core::primitive::array::array_len values;
+    #if bool_not (bool_or (i32_eq width 2i32) (i32_eq width 4i32)) {
+        (
+            fd,
+            values,
+            Result::err
+                i32
+                SafetensorsCheckedError
+                (SafetensorsCheckedError::payload SafetensorsPayloadError::unsupported_dtype)
+        )
+    } #else {
+        #let length = i64_mul (i64_from_i32 count) (i64_from_i32 width);
+        #let ranges = vec_push
+            i64
+            (vec_push i64 (vec_push i64 (vec_new i64 0i32) 0i64) length)
+            (i64_from_i32 width);
+        #let ends = vec_push i32 (vec_new i32 0i32) count;
+        #let (fd, ranges, ends, values, result) <- batch_payload_read
+            fd
+            ranges
+            ends
+            length
+            values
+            0i64
+            false
+            policy;
+        vec_free i64 ranges;
+        vec_free i32 ends;
+        (fd, values, result)
+    }
+}
+// Consume bytes without decoding; errors leave the descriptor for caller close.
+#pub #fn safetensors_skip_bytes : (fd : FileDescriptor) ->
+    (amount : i64) ->
+    (FileDescriptor, Result () SafetensorsPayloadError)
+    #with IO
+{
+    #if i64_lt amount 0i64 {
+        (fd, Result::err () SafetensorsPayloadError SafetensorsPayloadError::invalid_selection)
+    } #else {
+        #let scratch = arrayvl_new u8 4096i32;
+        #let (fd, scratch, result) <- #loop
+            (fd : FileDescriptor = fd)
+            (scratch : ArrayVL u8 = scratch)
+            (left : i64 = amount)
+        {
+            #if i64_eq left 0i64 {
+                #break (fd, scratch, Result::ok () SafetensorsPayloadError ());
+            };
+            #let request = #if i64_gt left 4096i64 { 4096i32 } #else { i32_from_i64 left };
+            #let (fd, scratch, count) <- IO::sys_read fd scratch request;
+            #if i32_lt count 0i32 {
+                #break
+                    (
+                        fd,
+                        scratch,
+                        Result::err
+                            ()
+                            SafetensorsPayloadError
+                            (SafetensorsPayloadError::read_failed count)
+                    );
+            };
+            #if i32_eq count 0i32 {
+                #break
+                    (
+                        fd,
+                        scratch,
+                        Result::err
+                            ()
+                            SafetensorsPayloadError
+                            SafetensorsPayloadError::unexpected_eof
+                    );
+            };
+            #continue fd scratch (i64_sub left (i64_from_i32 count));
+        };
+        array_free scratch;
+        (fd, result)
+    }
+}
+#pub #fn safetensors_expect_eof : (fd : FileDescriptor) ->
+    (FileDescriptor, Result () SafetensorsPayloadError)
+    #with IO
+{
+    #let scratch = arrayvl_new u8 1i32;
+    #let (fd, scratch, count) <- IO::sys_read fd scratch 1i32;
+    array_free scratch;
+    #if i32_lt count 0i32 {
+        (fd, Result::err () SafetensorsPayloadError (SafetensorsPayloadError::read_failed count))
+    } #else #if i32_gt count 0i32 {
+        (fd, Result::err () SafetensorsPayloadError SafetensorsPayloadError::trailing_bytes)
+    } #else { (fd, Result::ok () SafetensorsPayloadError ()) }
 }

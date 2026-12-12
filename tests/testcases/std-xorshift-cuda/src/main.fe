@@ -1,0 +1,330 @@
+#use std_core::io::IO;
+#use std_core::primitive::i32::i32;
+#use std_core::primitive::u8::u8;
+#use std_core::primitive::array::ArrayVL;
+#use std_core::primitive::array::arrayvl_new;
+#use std_core::primitive::array::array_get;
+#use std_core::primitive::array::array_set;
+#use std_core::primitive::array::array_free;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_mul;
+#use std_core::primitive::i32::i32_div;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_lt;
+#use std_core::primitive::i32::i32_from_u8;
+#use std_core::random::xorshift32;
+#use std_core::random::xorshift64;
+#use std_core::random::xorshift96;
+#use std_core::random::xorshift128;
+#use std_core::random::Xorshift64State;
+#use std_core::random::Xorshift96State;
+#use std_core::random::Xorshift128State;
+#use std_core::ptx::PTX;
+#fn kernel : (values : DeviceView i32) -> DeviceView i32 #with PTX {
+    #loop (values : DeviceView i32 = values) (i : i32 = 0i32) {
+        #if i32_eq i 960i32 {
+            #break values;
+        };
+        #let (values, s0) <- device_get values (i32_add i 0i32);
+        #let (values, s1) <- device_get values (i32_add i 1i32);
+        #let (values, s2) <- device_get values (i32_add i 2i32);
+        #let (values, s3) <- device_get values (i32_add i 3i32);
+        #let (values, s4) <- device_get values (i32_add i 4i32);
+        #let (values, s5) <- device_get values (i32_add i 5i32);
+        #let (values, s6) <- device_get values (i32_add i 6i32);
+        #let (values, s7) <- device_get values (i32_add i 7i32);
+        #let (values, s8) <- device_get values (i32_add i 8i32);
+        #let (values, s9) <- device_get values (i32_add i 9i32);
+        #let a = std_core::random::ptx::xorshift32 s0;
+        #let values <- device_set values (i32_add i 10i32) a;
+        #let b = std_core::random::ptx::xorshift64
+            (
+                Xorshift64State {
+                    lo = s1,
+                    hi = s2
+                }
+            );
+        #let values <- device_set values (i32_add i 11i32) b.lo;
+        #let values <- device_set values (i32_add i 12i32) b.hi;
+        #let c = std_core::random::ptx::xorshift96
+            (
+                Xorshift96State {
+                    x = s3,
+                    y = s4,
+                    z = s5
+                }
+            );
+        #let values <- device_set values (i32_add i 13i32) c.x;
+        #let values <- device_set values (i32_add i 14i32) c.y;
+        #let values <- device_set values (i32_add i 15i32) c.z;
+        #let d = std_core::random::ptx::xorshift128
+            (
+                Xorshift128State {
+                    x = s6,
+                    y = s7,
+                    z = s8,
+                    w = s9
+                }
+            );
+        #let values <- device_set values (i32_add i 16i32) d.x;
+        #let values <- device_set values (i32_add i 17i32) d.y;
+        #let values <- device_set values (i32_add i 18i32) d.z;
+        #let values <- device_set values (i32_add i 19i32) d.w;
+        #continue values (i32_add i 20i32);
+    }
+}
+#compile_ptx kernel #to kernel_ptx;
+#fn decode : (bytes : ArrayVL u8) -> (offset : i32) -> (ArrayVL u8, i32) {
+    #loop (bytes : ArrayVL u8 = bytes) (j : i32 = 0i32) (value : i32 = 0i32) {
+        #if i32_eq j 4i32 {
+            #break (bytes, value);
+        };
+        #let (bytes, byte) = array_get bytes (i32_add offset j);
+        #continue bytes (i32_add j 1i32) (i32_add (i32_mul value 256i32) (i32_from_u8 byte));
+    }
+}
+#entrypoint main;
+#fn main : () #with IO {
+    #let bytes = arrayvl_new u8 4096i32;
+    #let stdin <- IO::stdin;
+    #let (bytes, len) <- IO::sys_read stdin bytes 4096i32;
+    #let n = i32_div len 4i32;
+    #if i32_eq n 0i32 {
+        #let _ <- IO::sys_exit 0i32;
+    };
+    #if i32_eq n 960i32 {} #else {
+        #let _ <- IO::sys_exit 7i32;
+    };
+    #let values = arrayvl_new i32 n;
+    #let (bytes, values) = #loop
+        (bytes : ArrayVL u8 = bytes)
+        (values : ArrayVL i32 = values)
+        (i : i32 = 0i32)
+    {
+        #if i32_eq i n {
+            #break (bytes, values);
+        };
+        #let (bytes, value) = decode bytes (i32_mul i 4i32);
+        #continue bytes (array_set values i value) (i32_add i 1i32);
+    };
+    array_free bytes;
+    #let _ <- IO::cu_init 0i32;
+    #let (_, device) <- IO::cu_device_get 0i32;
+    #let (_, ctx) <- IO::cu_ctx_create_v2 0i32 device;
+    #let (_, module) <- IO::cu_module_load_data kernel_ptx;
+    #let (_, function) <- IO::cu_module_get_function module "kernel";
+    #let (_, view) <- IO::arrayvlptx_new i32 n;
+    #let (values, view, _) <- IO::arrayvl_to_ptx values view n;
+    #let (view, status) <- IO::cu_launch_kernel function view 1i32 1i32 1i32 1i32 1i32 1i32;
+    #if i32_eq status 0i32 {} #else {
+        #let _ <- IO::sys_exit 4i32;
+    };
+    #let output = arrayvl_new i32 n;
+    #let (view, output, status) <- IO::arrayvl_from_ptx view output n;
+    #if i32_eq status 0i32 {} #else {
+        #let _ <- IO::sys_exit 5i32;
+    };
+    #let _ <- IO::device_free view;
+    #let (values, output) <- #loop
+        (values : ArrayVL i32 = values)
+        (output : ArrayVL i32 = output)
+        (i : i32 = 0i32)
+    {
+        #if i32_eq i n {
+            #break (values, output);
+        };
+        #let (values, expected) = array_get values i;
+        #let (output, actual) = array_get output i;
+        #if i32_eq expected actual {} #else {
+            #let _ <- IO::sys_exit 6i32;
+        };
+        #continue values output (i32_add i 1i32);
+    };
+    array_free output;
+    #let values <- #loop (values : ArrayVL i32 = values) (i : i32 = 0i32) {
+        #if i32_eq i n {
+            #break values;
+        };
+        #let (values, s0) = array_get values (i32_add i 0i32);
+        #let (values, s1) = array_get values (i32_add i 1i32);
+        #let (values, s2) = array_get values (i32_add i 2i32);
+        #let (values, s3) = array_get values (i32_add i 3i32);
+        #let (values, s4) = array_get values (i32_add i 4i32);
+        #let (values, s5) = array_get values (i32_add i 5i32);
+        #let (values, s6) = array_get values (i32_add i 6i32);
+        #let (values, s7) = array_get values (i32_add i 7i32);
+        #let (values, s8) = array_get values (i32_add i 8i32);
+        #let (values, s9) = array_get values (i32_add i 9i32);
+        #let a = xorshift32 s0;
+        #let (values, expected) = array_get values (i32_add i 10i32);
+        #if i32_eq a expected {} #else {
+            #let _ <- IO::sys_exit 10i32;
+        };
+        #let b = xorshift64
+            (
+                Xorshift64State {
+                    lo = s1,
+                    hi = s2
+                }
+            );
+        #let (values, expected) = array_get values (i32_add i 11i32);
+        #if i32_eq b.lo expected {} #else {
+            #let _ <- IO::sys_exit 11i32;
+        };
+        #let (values, expected) = array_get values (i32_add i 12i32);
+        #if i32_eq b.hi expected {} #else {
+            #let _ <- IO::sys_exit 12i32;
+        };
+        #let c = xorshift96
+            (
+                Xorshift96State {
+                    x = s3,
+                    y = s4,
+                    z = s5
+                }
+            );
+        #let (values, expected) = array_get values (i32_add i 13i32);
+        #if i32_eq c.x expected {} #else {
+            #let _ <- IO::sys_exit 13i32;
+        };
+        #let (values, expected) = array_get values (i32_add i 14i32);
+        #if i32_eq c.y expected {} #else {
+            #let _ <- IO::sys_exit 14i32;
+        };
+        #let (values, expected) = array_get values (i32_add i 15i32);
+        #if i32_eq c.z expected {} #else {
+            #let _ <- IO::sys_exit 15i32;
+        };
+        #let d = xorshift128
+            (
+                Xorshift128State {
+                    x = s6,
+                    y = s7,
+                    z = s8,
+                    w = s9
+                }
+            );
+        #let (values, expected) = array_get values (i32_add i 16i32);
+        #if i32_eq d.x expected {} #else {
+            #let _ <- IO::sys_exit 16i32;
+        };
+        #let (values, expected) = array_get values (i32_add i 17i32);
+        #if i32_eq d.y expected {} #else {
+            #let _ <- IO::sys_exit 17i32;
+        };
+        #let (values, expected) = array_get values (i32_add i 18i32);
+        #if i32_eq d.z expected {} #else {
+            #let _ <- IO::sys_exit 18i32;
+        };
+        #let (values, expected) = array_get values (i32_add i 19i32);
+        #if i32_eq d.w expected {} #else {
+            #let _ <- IO::sys_exit 19i32;
+        };
+        #let again = xorshift32 s0;
+        #if i32_eq a again {} #else {
+            #let _ <- IO::sys_exit 30i32;
+        };
+        #let again = xorshift64
+            (
+                Xorshift64State {
+                    lo = s1,
+                    hi = s2
+                }
+            );
+        #if i32_eq b.lo again.lo {} #else {
+            #let _ <- IO::sys_exit 30i32;
+        };
+        #if i32_eq b.hi again.hi {} #else {
+            #let _ <- IO::sys_exit 30i32;
+        };
+        #let restored = Xorshift64State {
+            lo = b.lo,
+            hi = b.hi
+        };
+        #let next = xorshift64 b;
+        #let resumed = xorshift64 restored;
+        #if i32_eq next.lo resumed.lo {} #else {
+            #let _ <- IO::sys_exit 31i32;
+        };
+        #if i32_eq next.hi resumed.hi {} #else {
+            #let _ <- IO::sys_exit 31i32;
+        };
+        #let again = xorshift96
+            (
+                Xorshift96State {
+                    x = s3,
+                    y = s4,
+                    z = s5
+                }
+            );
+        #if i32_eq c.x again.x {} #else {
+            #let _ <- IO::sys_exit 30i32;
+        };
+        #if i32_eq c.y again.y {} #else {
+            #let _ <- IO::sys_exit 30i32;
+        };
+        #if i32_eq c.z again.z {} #else {
+            #let _ <- IO::sys_exit 30i32;
+        };
+        #let restored = Xorshift96State {
+            x = c.x,
+            y = c.y,
+            z = c.z
+        };
+        #let next = xorshift96 c;
+        #let resumed = xorshift96 restored;
+        #if i32_eq next.x resumed.x {} #else {
+            #let _ <- IO::sys_exit 31i32;
+        };
+        #if i32_eq next.y resumed.y {} #else {
+            #let _ <- IO::sys_exit 31i32;
+        };
+        #if i32_eq next.z resumed.z {} #else {
+            #let _ <- IO::sys_exit 31i32;
+        };
+        #let again = xorshift128
+            (
+                Xorshift128State {
+                    x = s6,
+                    y = s7,
+                    z = s8,
+                    w = s9
+                }
+            );
+        #if i32_eq d.x again.x {} #else {
+            #let _ <- IO::sys_exit 30i32;
+        };
+        #if i32_eq d.y again.y {} #else {
+            #let _ <- IO::sys_exit 30i32;
+        };
+        #if i32_eq d.z again.z {} #else {
+            #let _ <- IO::sys_exit 30i32;
+        };
+        #if i32_eq d.w again.w {} #else {
+            #let _ <- IO::sys_exit 30i32;
+        };
+        #let restored = Xorshift128State {
+            x = d.x,
+            y = d.y,
+            z = d.z,
+            w = d.w
+        };
+        #let next = xorshift128 d;
+        #let resumed = xorshift128 restored;
+        #if i32_eq next.x resumed.x {} #else {
+            #let _ <- IO::sys_exit 31i32;
+        };
+        #if i32_eq next.y resumed.y {} #else {
+            #let _ <- IO::sys_exit 31i32;
+        };
+        #if i32_eq next.z resumed.z {} #else {
+            #let _ <- IO::sys_exit 31i32;
+        };
+        #if i32_eq next.w resumed.w {} #else {
+            #let _ <- IO::sys_exit 31i32;
+        };
+        #continue values (i32_add i 20i32);
+    };
+    array_free values;
+    ()
+}

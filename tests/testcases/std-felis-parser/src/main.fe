@@ -1,0 +1,1135 @@
+#use std_felis_parser::Lexed;
+#use std_felis_parser::TokenKind;
+#use std_felis_parser::Token;
+#use std_felis_parser::Span;
+#use std_felis_parser::LexError;
+#use std_felis_parser::ErrorKind;
+#use std_felis_parser::ParsedPath;
+#use std_felis_parser::ParseError;
+#use std_felis_parser::ParseErrorKind;
+#use std_core::option::Option;
+#use std_core::io::IO;
+#use std_core::string::String;
+#use std_core::clone::Clone;
+#use std_core::string::string_from_static;
+#use std_core::string::string_free;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::bool::bool_and;
+#use std_core::primitive::bool::bool_not;
+#fn tag : (kind : TokenKind) -> i32 {
+    #match kind {
+        TokenKind::eof => 0i32,
+        TokenKind::whitespace => 1i32,
+        TokenKind::line_comment => 2i32,
+        TokenKind::block_comment => 3i32,
+        TokenKind::keyword => 4i32,
+        TokenKind::identifier => 5i32,
+        TokenKind::string_literal => 6i32,
+        TokenKind::char_literal => 7i32,
+        TokenKind::number_literal => 8i32,
+        TokenKind::left_paren => 9i32,
+        TokenKind::right_paren => 10i32,
+        TokenKind::left_brace => 11i32,
+        TokenKind::right_brace => 12i32,
+        TokenKind::left_bracket => 13i32,
+        TokenKind::right_bracket => 14i32,
+        TokenKind::colon => 15i32,
+        TokenKind::semicolon => 16i32,
+        TokenKind::comma => 17i32,
+        TokenKind::equals => 18i32,
+        TokenKind::ampersand => 19i32,
+        TokenKind::underscore => 20i32,
+        TokenKind::dot => 21i32,
+        TokenKind::double_colon => 22i32,
+        TokenKind::arrow => 23i32,
+        TokenKind::fat_arrow => 24i32,
+        TokenKind::left_arrow => 25i32,
+        TokenKind::dot_arrow => 26i32,
+        TokenKind::ampersand_caret => 27i32,
+        TokenKind::partial_arrow => 28i32,
+    }
+}
+#fn error_tag : (kind : ErrorKind) -> i32 {
+    #match kind {
+        ErrorKind::invalid_utf8 => 1i32,
+        ErrorKind::unexpected_character => 2i32,
+        ErrorKind::unknown_keyword => 3i32,
+        ErrorKind::unterminated_string => 4i32,
+        ErrorKind::unterminated_char => 5i32,
+        ErrorKind::unterminated_comment => 6i32,
+        ErrorKind::resource_limit => 7i32,
+    }
+}
+#fn require : (yes : bool) -> () #with IO {
+    #if bool_not yes {
+        #let _ <- IO::sys_exit 1i32;
+    };
+    ()
+}
+#fn expect : (v : Lexed) -> (index : i32) -> (code : i32) -> (start : i32) -> (end : i32) -> Lexed
+    #with IO
+{
+    #let (v, token) = std_felis_parser::lexed_get v index;
+    #match token {
+        Option::none _ =>
+            {
+                require false;
+                v
+            },
+        Option::some _ token =>
+            {
+                #let Token {
+                    kind = kind,
+                    span = span
+                }
+                = token;
+                #let Span {
+                    source_id = id,
+                    start = a,
+                    end = b
+                }
+                = span;
+                #if bool_not
+                    (
+                        bool_and
+                            (i32_eq id 17i32)
+                            (
+                                bool_and
+                                    (i32_eq (tag kind) code)
+                                    (bool_and (i32_eq a start) (i32_eq b end))
+                            )
+                    ) {
+                    #let _ <- IO::sys_exit (i32_add index 50i32);
+                };
+                v
+            },
+    }
+}
+#fn check_error : (source : String) -> (code : i32) -> (start : i32) -> (end : i32) -> () #with IO {
+    #let (source, expected) = Clone::clone String source;
+    #let v = std_felis_parser::lex 17i32 source;
+    #let (v, copy) = std_felis_parser::lexed_source v;
+    #let (copy, expected, equal) = std_core::string::string_eq copy expected;
+    require equal;
+    string_free copy;
+    string_free expected;
+    #let (v, error) = std_felis_parser::lexed_error v;
+    #match error {
+        Option::none _ =>
+            {
+                require false;
+            },
+        Option::some _ error =>
+            {
+                #let LexError {
+                    kind = kind,
+                    span = span
+                }
+                = error;
+                #let Span {
+                    source_id = id,
+                    start = a,
+                    end = b
+                }
+                = span;
+                require
+                    (
+                        bool_and
+                            (i32_eq (error_tag kind) code)
+                            (bool_and (i32_eq a start) (i32_eq b end))
+                    );
+            },
+    };
+    std_felis_parser::lexed_free v;
+    ()
+}
+#fn same_text : (value : String) -> (expected : StaticBytes) -> () #with IO {
+    #let (value, n) = std_core::string::string_len value;
+    require (i32_eq n (static_bytes_len expected));
+    #let value <- #loop (value : String = value) (i : i32 = 0i32) {
+        #if i32_eq i n {
+            #break value;
+        };
+        #let (value, b) = std_core::string::string_get_u8 value i;
+        require (u8_eq b (static_bytes_get expected i));
+        #continue value (i32_add i 1i32);
+    };
+    string_free value;
+    ()
+}
+#fn check_path : (source : StaticBytes) -> (count : i32) -> (error_code : i32) -> () #with IO {
+    #let path = std_felis_parser::parse_path 17i32 (string_from_static source);
+    #let (path, error) = std_felis_parser::path_error path;
+    #let actual = #match error {
+        Option::none _ => 0i32,
+        Option::some _ error =>
+            {
+                #let ParseError {
+                    kind = kind,
+                    span = span,
+                    actual = actual
+                }
+                = error;
+                #match kind {
+                    ParseErrorKind::lexical_error => 1i32,
+                    ParseErrorKind::expected_identifier => 2i32,
+                    ParseErrorKind::expected_separator_or_eof => 3i32,
+                }
+            },
+    };
+    require (i32_eq actual error_code);
+    #let (path, n) = std_felis_parser::path_len path;
+    require (i32_eq n count);
+    std_felis_parser::path_free path;
+    ()
+}
+#use std_felis_parser::ParsedTerm;
+#use std_felis_parser::TermNode;
+#use std_felis_parser::TermKind;
+#use std_felis_parser::TermError;
+#use std_felis_parser::TermErrorKind;
+#fn term_tag : (kind : TermKind) -> i32 {
+    #match kind {
+        TermKind::name => 1i32,
+        TermKind::path => 2i32,
+        TermKind::number => 3i32,
+        TermKind::unit => 4i32,
+        TermKind::group => 5i32,
+        TermKind::application => 6i32,
+        TermKind::arrow => 7i32,
+        TermKind::binder => 8i32,
+        TermKind::tuple => 9i32,
+        TermKind::string_literal => 10i32,
+        TermKind::char_literal => 11i32,
+        TermKind::package_root => 12i32,
+        TermKind::field_access => 13i32,
+        TermKind::method_call => 14i32,
+        TermKind::forall => 15i32,
+    }
+}
+#fn term_error_tag : (kind : TermErrorKind) -> i32 {
+    #match kind {
+        TermErrorKind::lexical_error => 1i32,
+        TermErrorKind::expected_term => 2i32,
+        TermErrorKind::expected_identifier => 3i32,
+        TermErrorKind::expected_right_paren => 4i32,
+        TermErrorKind::expected_right_bracket => 5i32,
+        TermErrorKind::expected_eof => 6i32,
+        TermErrorKind::resource_limit => 7i32,
+        TermErrorKind::invalid_literal => 8i32,
+        TermErrorKind::expected_double_colon => 9i32,
+        TermErrorKind::invalid_path_prefix => 10i32,
+        TermErrorKind::expected_colon => 11i32,
+        TermErrorKind::expected_comma => 12i32,
+    }
+}
+#fn index_value : (index : Option i32) -> i32 {
+    #match index {
+        Option::none _ => -1i32,
+        Option::some _ index => index,
+    }
+}
+#fn term_ok : (term : ParsedTerm) -> (root : i32) -> (count : i32) -> ParsedTerm #with IO {
+    #let (term, error) = std_felis_parser::term_error term;
+    #match error {
+        Option::none _ => (),
+        Option::some _ _ =>
+            {
+                require false;
+            },
+    };
+    #let (term, actual_root) = std_felis_parser::term_root term;
+    require (i32_eq (index_value actual_root) root);
+    #let (term, actual_count) = std_felis_parser::term_len term;
+    require (i32_eq actual_count count);
+    term
+}
+#fn term_expect : (term : ParsedTerm) ->
+    (index : i32) ->
+    (code : i32) ->
+    (start : i32) ->
+    (end : i32) ->
+    (left : i32) ->
+    (right : i32) ->
+    ParsedTerm
+    #with IO
+{
+    #let (term, node) = std_felis_parser::term_node term index;
+    #match node {
+        Option::none _ =>
+            {
+                require false;
+                term
+            },
+        Option::some _ node =>
+            {
+                #let TermNode {
+                    kind = kind,
+                    span = span,
+                    left = a,
+                    right = b
+                }
+                = node;
+                #let Span {
+                    source_id = id,
+                    start = x,
+                    end = y
+                }
+                = span;
+                require
+                    (
+                        bool_and
+                            (i32_eq id 17i32)
+                            (
+                                bool_and
+                                    (i32_eq (term_tag kind) code)
+                                    (bool_and (i32_eq x start) (i32_eq y end))
+                            )
+                    );
+                require (bool_and (i32_eq (index_value a) left) (i32_eq (index_value b) right));
+                term
+            },
+    }
+}
+#fn term_bad : (term : ParsedTerm) -> (code : i32) -> (start : i32) -> (end : i32) -> ParsedTerm
+    #with IO
+{
+    #let (term, root) = std_felis_parser::term_root term;
+    require (i32_eq (index_value root) -1i32);
+    #let (term, error) = std_felis_parser::term_error term;
+    #match error {
+        Option::none _ =>
+            {
+                require false;
+            },
+        Option::some _ error =>
+            {
+                #let TermError {
+                    kind = kind,
+                    span = span,
+                    actual = actual
+                }
+                = error;
+                #let Span {
+                    source_id = id,
+                    start = x,
+                    end = y
+                }
+                = span;
+                require
+                    (
+                        bool_and
+                            (i32_eq id 17i32)
+                            (
+                                bool_and
+                                    (i32_eq (term_error_tag kind) code)
+                                    (bool_and (i32_eq x start) (i32_eq y end))
+                            )
+                    );
+            },
+    };
+    term
+}
+#fn check_term_bad : (source : StaticBytes) -> (code : i32) -> (start : i32) -> (end : i32) -> ()
+    #with IO
+{
+    #let term = std_felis_parser::parse_term 17i32 (string_from_static source);
+    #let term <- term_bad term code start end;
+    #let value = std_felis_parser::term_into_lexed term;
+    #let (value, copy) = std_felis_parser::lexed_source value;
+    same_text copy source;
+    std_felis_parser::lexed_free value;
+    ()
+}
+#fn check_terms : (unit : ()) -> () #with IO {
+    #let term = std_felis_parser::parse_term 17i32 (string_from_static "\"猫\\n\"");
+    #let term <- term_ok term 0i32 1i32;
+    #let term <- term_expect term 0i32 10i32 0i32 7i32 -1i32 -1i32;
+    std_felis_parser::term_free term;
+    #let term = std_felis_parser::parse_term 17i32 (string_from_static "'\\n'");
+    #let term <- term_ok term 0i32 1i32;
+    #let term <- term_expect term 0i32 11i32 0i32 4i32 -1i32 -1i32;
+    std_felis_parser::term_free term;
+    check_term_bad "\"a\\q\"" 8i32 0i32 5i32;
+    check_term_bad "''" 8i32 0i32 2i32;
+    check_term_bad "'ab'" 8i32 0i32 4i32;
+    check_term_bad "'猫'" 8i32 0i32 5i32;
+    #let term = std_felis_parser::parse_term 17i32 (string_from_static "f a b");
+    #let term <- term_ok term 4i32 5i32;
+    #let term <- term_expect term 0i32 1i32 0i32 1i32 -1i32 -1i32;
+    #let term <- term_expect term 1i32 1i32 2i32 3i32 -1i32 -1i32;
+    #let term <- term_expect term 2i32 6i32 0i32 3i32 0i32 1i32;
+    #let term <- term_expect term 3i32 1i32 4i32 5i32 -1i32 -1i32;
+    #let term <- term_expect term 4i32 6i32 0i32 5i32 2i32 3i32;
+    #let (term, bad) = std_felis_parser::term_node term -1i32;
+    #match bad {
+        Option::none _ => (),
+        Option::some _ _ =>
+            {
+                require false;
+            },
+    };
+    #let (term, bad) = std_felis_parser::term_node term 2147483647i32;
+    #match bad {
+        Option::none _ => (),
+        Option::some _ _ =>
+            {
+                require false;
+            },
+    };
+    #let (term, text) = std_felis_parser::term_text
+        term
+        (
+            Span {
+                source_id = 18i32,
+                start = 0i32,
+                end = 1i32
+            }
+        );
+    #match text {
+        Option::none _ => (),
+        Option::some _ text =>
+            {
+                string_free text;
+                require false;
+            },
+    };
+    #let (term, text) = std_felis_parser::term_text
+        term
+        (
+            Span {
+                source_id = 17i32,
+                start = 0i32,
+                end = 5i32
+            }
+        );
+    #match text {
+        Option::some _ text =>
+            {
+                same_text text "f a b";
+            },
+        Option::none _ =>
+            {
+                require false;
+            },
+    };
+    std_felis_parser::term_free term;
+    #let term = std_felis_parser::parse_term 17i32 (string_from_static "a -> b -> c");
+    #let term <- term_ok term 4i32 5i32;
+    #let term <- term_expect term 3i32 7i32 5i32 11i32 1i32 2i32;
+    #let term <- term_expect term 4i32 7i32 0i32 11i32 0i32 3i32;
+    std_felis_parser::term_free term;
+    #let term = std_felis_parser::parse_term 17i32 (string_from_static "Type[0]");
+    #let term <- term_ok term 2i32 3i32;
+    #let term <- term_expect term 1i32 3i32 5i32 6i32 -1i32 -1i32;
+    #let term <- term_expect term 2i32 6i32 0i32 7i32 0i32 1i32;
+    std_felis_parser::term_free term;
+    #let term = std_felis_parser::parse_term 17i32 (string_from_static "(x : A)");
+    #let term <- term_ok term 2i32 3i32;
+    #let term <- term_expect term 0i32 1i32 1i32 2i32 -1i32 -1i32;
+    #let term <- term_expect term 2i32 8i32 0i32 7i32 0i32 1i32;
+    std_felis_parser::term_free term;
+    #let term = std_felis_parser::parse_term 17i32 (string_from_static "(a,b)");
+    #let term <- term_ok term 4i32 5i32;
+    #let term <- term_expect term 1i32 9i32 1i32 2i32 0i32 -1i32;
+    #let term <- term_expect term 3i32 9i32 1i32 4i32 1i32 2i32;
+    #let term <- term_expect term 4i32 5i32 0i32 5i32 3i32 -1i32;
+    std_felis_parser::term_free term;
+    #let term = std_felis_parser::parse_term
+        17i32
+        (
+            string_from_static
+                "a /*猫*/ :: b
+"
+        );
+    #let term <- term_ok term 2i32 3i32;
+    #let term <- term_expect term 2i32 2i32 0i32 14i32 0i32 1i32;
+    std_felis_parser::term_free term;
+    check_term_bad "" 2i32 0i32 0i32;
+    check_term_bad "a::" 3i32 3i32 3i32;
+    check_term_bad "a ->" 2i32 4i32 4i32;
+    check_term_bad "(a" 4i32 2i32 2i32;
+    check_term_bad "a[b" 5i32 3i32 3i32;
+    check_term_bad "a;" 6i32 1i32 2i32;
+    check_term_bad "(a,,b)" 2i32 3i32 4i32;
+    check_term_bad "(x :)" 2i32 4i32 5i32;
+    check_term_bad "#if" 2i32 0i32 3i32;
+    check_term_bad "a /*" 1i32 2i32 4i32;
+    #let term = std_felis_parser::parse_term_with_limits 17i32 (string_from_static "f a") 2i32 8i32;
+    #let term <- term_bad term 7i32 0i32 3i32;
+    // Recover the entire source/token owner after partial-node budget failure.
+    #let term = std_felis_parser::parse_term_tokens (std_felis_parser::term_into_lexed term);
+    #let term <- term_ok term 2i32 3i32;
+    std_felis_parser::term_free term;
+    #let term = std_felis_parser::parse_term_with_limits
+        17i32
+        (string_from_static "((a))")
+        16i32
+        2i32;
+    #let term <- term_bad term 7i32 2i32 3i32;
+    std_felis_parser::term_free term;
+    #let term = std_felis_parser::parse_term_with_limits 17i32 (string_from_static "a") 1i32 1i32;
+    #let term <- term_ok term 0i32 1i32;
+    std_felis_parser::term_free term;
+    #loop (i : i32 = 0i32) {
+        #if i32_eq i 32i32 {
+            #break ();
+        };
+        #let term = std_felis_parser::parse_term
+            17i32
+            (string_from_static "#forall x : #package::Vec[A]::B, x.f.>m x");
+        #let (term, error) = std_felis_parser::term_error term;
+        #match error {
+            Option::none _ => (),
+            Option::some _ _ =>
+                {
+                    require false;
+                },
+        };
+        std_felis_parser::term_free term;
+        check_term_bad "#forall x : #package::Vec[A]::B, x.f.>" 3i32 38i32 38i32;
+        #continue (i32_add i 1i32);
+    };
+    ()
+}
+#fn check_postfix_and_forall : (unit : ()) -> () #with IO {
+    // Source order is observable even where Rust moves path segments into the callee.
+    #let term = std_felis_parser::parse_term_with_limits
+        17i32
+        (string_from_static "#package::a[T]::b.f.>m x")
+        13i32
+        2i32;
+    #let term <- term_ok term 12i32 13i32;
+    #let term <- term_expect term 0i32 12i32 0i32 8i32 -1i32 -1i32;
+    #let term <- term_expect term 2i32 2i32 0i32 11i32 0i32 1i32;
+    #let term <- term_expect term 4i32 6i32 0i32 14i32 2i32 3i32;
+    #let term <- term_expect term 6i32 2i32 0i32 17i32 4i32 5i32;
+    #let term <- term_expect term 8i32 13i32 0i32 19i32 6i32 7i32;
+    #let term <- term_expect term 10i32 14i32 0i32 22i32 8i32 9i32;
+    #let term <- term_expect term 12i32 6i32 0i32 24i32 10i32 11i32;
+    std_felis_parser::term_free term;
+
+    #let term = std_felis_parser::parse_term_with_limits
+        17i32
+        (string_from_static "#forall x : A, x -> B")
+        7i32
+        3i32;
+    #let term <- term_ok term 6i32 7i32;
+    #let term <- term_expect term 2i32 8i32 8i32 13i32 0i32 1i32;
+    #let term <- term_expect term 5i32 7i32 15i32 21i32 3i32 4i32;
+    #let term <- term_expect term 6i32 15i32 0i32 21i32 2i32 5i32;
+    std_felis_parser::term_free term;
+    #let term = std_felis_parser::parse_term_with_limits
+        17i32
+        (string_from_static "#forall x : A, x -> B")
+        6i32
+        3i32;
+    #let term <- term_bad term 7i32 0i32 21i32;
+    #let term = std_felis_parser::parse_term_tokens (std_felis_parser::term_into_lexed term);
+    #let term <- term_ok term 6i32 7i32;
+    std_felis_parser::term_free term;
+    #let term = std_felis_parser::parse_term_with_limits
+        17i32
+        (string_from_static "#forall x : A, x -> B")
+        7i32
+        2i32;
+    #let term <- term_bad term 7i32 20i32 21i32;
+    std_felis_parser::term_free term;
+
+    check_term_bad "#package" 9i32 8i32 8i32;
+    check_term_bad "#package::" 3i32 10i32 10i32;
+    check_term_bad "(a)[T]::b" 10i32 6i32 8i32;
+    check_term_bad "x.f[T]::b" 10i32 6i32 8i32;
+    check_term_bad "a[T]::" 3i32 6i32 6i32;
+    check_term_bad "x.>" 3i32 3i32 3i32;
+    check_term_bad "x. 123" 3i32 3i32 6i32;
+    check_term_bad "#forall : A, x" 3i32 8i32 9i32;
+    check_term_bad "#forall x A, x" 11i32 10i32 11i32;
+    check_term_bad "#forall x : A; x" 12i32 13i32 14i32;
+    check_term_bad "#forall x : A," 2i32 14i32 14i32;
+    check_term_bad "f #forall x : A, x" 2i32 2i32 9i32;
+    ()
+}
+#fn check_term_limits : (unit : ()) -> () #with IO {
+    #let term = std_felis_parser::parse_term_with_limits 17i32 (string_from_static "a") 0i32 1i32;
+    #let term <- term_bad term 7i32 0i32 1i32;
+    #let (term, n) = std_felis_parser::term_len term;
+    require (i32_eq n 0i32);
+    std_felis_parser::term_free term;
+    #let term = std_felis_parser::parse_term_with_limits 17i32 (string_from_static "a") -1i32 1i32;
+    #let term <- term_bad term 7i32 0i32 1i32;
+    std_felis_parser::term_free term;
+    #let term = std_felis_parser::parse_term_with_limits
+        17i32
+        (string_from_static "a")
+        65537i32
+        1i32;
+    #let term <- term_bad term 7i32 0i32 1i32;
+    std_felis_parser::term_free term;
+    #let term = std_felis_parser::parse_term_with_limits 17i32 (string_from_static "a") 1i32 -1i32;
+    #let term <- term_bad term 7i32 0i32 1i32;
+    std_felis_parser::term_free term;
+    #let term = std_felis_parser::parse_term_with_limits 17i32 (string_from_static "a") 1i32 65i32;
+    #let term <- term_bad term 7i32 0i32 1i32;
+    std_felis_parser::term_free term;
+    #let term = std_felis_parser::parse_term_with_limits 17i32 (string_from_static "a") 1i32 0i32;
+    #let term <- term_bad term 7i32 0i32 1i32;
+    std_felis_parser::term_free term;
+    #let term = std_felis_parser::parse_term_with_limits
+        17i32
+        (string_from_static "a -> b")
+        8i32
+        1i32;
+    #let term <- term_bad term 7i32 5i32 6i32;
+    std_felis_parser::term_free term;
+    #let term = std_felis_parser::parse_term_with_limits
+        17i32
+        (string_from_static "a[b]")
+        8i32
+        1i32;
+    #let term <- term_bad term 7i32 2i32 3i32;
+    std_felis_parser::term_free term;
+    #let term = std_felis_parser::parse_term_tokens
+        (std_felis_parser::lex_with_limits 17i32 (string_from_static "a b") 3i32 1i32);
+    #let term <- term_bad term 1i32 1i32 1i32;
+    std_felis_parser::term_free term;
+    #let source = std_core::string::string_push_u8 (string_from_static "") 255u8;
+    #let term = std_felis_parser::parse_term 17i32 source;
+    #let term <- term_bad term 1i32 0i32 1i32;
+    std_felis_parser::term_free term;
+    // 63 nested groups succeed; the 64th nested child hits the global depth cap.
+    #let source = #loop (source : String = string_from_static "") (i : i32 = 0i32) {
+        #if i32_eq i 63i32 {
+            #break source;
+        };
+        #continue (std_core::string::string_append_static source "(") (i32_add i 1i32);
+    };
+    #let source = std_core::string::string_append_static source "a";
+    #let source = #loop (source : String = source) (i : i32 = 0i32) {
+        #if i32_eq i 63i32 {
+            #break source;
+        };
+        #continue (std_core::string::string_append_static source ")") (i32_add i 1i32);
+    };
+    #let (source, deep) = Clone::clone String source;
+    #let term = std_felis_parser::parse_term 17i32 source;
+    #let term <- term_ok term 63i32 64i32;
+    std_felis_parser::term_free term;
+    #let (too_deep, deep) = std_core::string::string_append_string (string_from_static "(") deep;
+    string_free deep;
+    #let too_deep = std_core::string::string_append_static too_deep ")";
+    #let term = std_felis_parser::parse_term 17i32 too_deep;
+    #let term <- term_bad term 7i32 64i32 65i32;
+    std_felis_parser::term_free term;
+    // Large flat application/path chains do not spend recursive depth.
+    #let source = #loop (source : String = string_from_static "a") (i : i32 = 0i32) {
+        #if i32_eq i 511i32 {
+            #break source;
+        };
+        #continue (std_core::string::string_append_static source " a") (i32_add i 1i32);
+    };
+    #let term = std_felis_parser::parse_term_with_limits 17i32 source 1023i32 1i32;
+    #let term <- term_ok term 1022i32 1023i32;
+    std_felis_parser::term_free term;
+    #let source = #loop (source : String = string_from_static "a") (i : i32 = 0i32) {
+        #if i32_eq i 255i32 {
+            #break source;
+        };
+        #continue (std_core::string::string_append_static source "::a") (i32_add i 1i32);
+    };
+    #let term = std_felis_parser::parse_term_with_limits 17i32 source 511i32 1i32;
+    #let term <- term_ok term 510i32 511i32;
+    std_felis_parser::term_free term;
+    #let a = std_felis_parser::parse_term 17i32 (string_from_static "a");
+    #let b = std_felis_parser::parse_term 18i32 (string_from_static "b");
+    #let (a, node) = std_felis_parser::term_node a 0i32;
+    #let span <- #match node {
+        Option::some _ node =>
+            {
+                #let TermNode {
+                    kind = k,
+                    span = span,
+                    left = l,
+                    right = r
+                }
+                = node;
+                span
+            },
+        Option::none _ =>
+            {
+                require false;
+                Span {
+                    source_id = 17i32,
+                    start = 0i32,
+                    end = 0i32
+                }
+            },
+    };
+    #let (b, text) = std_felis_parser::term_text b span;
+    #match text {
+        Option::none _ => (),
+        Option::some _ text =>
+            {
+                string_free text;
+                require false;
+            },
+    };
+    std_felis_parser::term_free a;
+    #let (b, text) = std_felis_parser::term_text
+        b
+        (
+            Span {
+                source_id = 18i32,
+                start = 0i32,
+                end = 1i32
+            }
+        );
+    #match text {
+        Option::none _ =>
+            {
+                require false;
+            },
+        Option::some _ text =>
+            {
+                same_text text "b";
+            },
+    };
+    std_felis_parser::term_free b;
+    ()
+}
+#entrypoint main;
+#pub #mod declaration_contracts;
+#fn main : () #with IO {
+    #package::declaration_contracts::check_declarations ();
+    check_terms ();
+    check_postfix_and_forall ();
+    check_term_limits ();
+    #let v = std_felis_parser::lex
+        17i32
+        (
+            string_from_static
+                "#fn f-x_2: i32\r\n//猫\r\n/*犬\n*/ \"猫\\\"\" '\\n' -0xAfu64 12.5f32 :: -> => <- .> &^ (){}[]:;,=&_."
+        );
+    #let (v, error) = std_felis_parser::lexed_error v;
+    #match error {
+        Option::none _ => (),
+        Option::some _ _ =>
+            {
+                require false;
+            },
+    };
+    #let v <- expect v 0i32 4i32 0i32 3i32;
+    #let v <- expect v 1i32 1i32 3i32 4i32;
+    #let v <- expect v 2i32 5i32 4i32 9i32;
+    #let v <- expect v 3i32 15i32 9i32 10i32;
+    #let v <- expect v 4i32 1i32 10i32 13i32;
+    #let v <- expect v 5i32 5i32 13i32 16i32;
+    #let v <- expect v 6i32 1i32 16i32 18i32;
+    #let v <- expect v 7i32 2i32 18i32 23i32;
+    #let v <- expect v 8i32 1i32 23i32 25i32;
+    #let v <- expect v 9i32 3i32 25i32 33i32;
+    #let v <- expect v 10i32 1i32 33i32 34i32;
+    #let v <- expect v 11i32 6i32 34i32 41i32;
+    #let v <- expect v 12i32 1i32 41i32 42i32;
+    #let v <- expect v 13i32 7i32 42i32 46i32;
+    #let v <- expect v 14i32 1i32 46i32 47i32;
+    #let v <- expect v 15i32 8i32 47i32 52i32;
+    #let v <- expect v 16i32 5i32 52i32 55i32;
+    #let v <- expect v 17i32 1i32 55i32 56i32;
+    #let v <- expect v 18i32 8i32 56i32 60i32;
+    #let v <- expect v 19i32 5i32 60i32 63i32;
+    #let v <- expect v 20i32 1i32 63i32 64i32;
+    #let v <- expect v 21i32 22i32 64i32 66i32;
+    #let v <- expect v 22i32 1i32 66i32 67i32;
+    #let v <- expect v 23i32 23i32 67i32 69i32;
+    #let v <- expect v 24i32 1i32 69i32 70i32;
+    #let v <- expect v 25i32 24i32 70i32 72i32;
+    #let v <- expect v 26i32 1i32 72i32 73i32;
+    #let v <- expect v 27i32 25i32 73i32 75i32;
+    #let v <- expect v 28i32 1i32 75i32 76i32;
+    #let v <- expect v 29i32 26i32 76i32 78i32;
+    #let v <- expect v 30i32 1i32 78i32 79i32;
+    #let v <- expect v 31i32 27i32 79i32 81i32;
+    #let v <- expect v 32i32 1i32 81i32 82i32;
+    #let v <- expect v 33i32 9i32 82i32 83i32;
+    #let v <- expect v 34i32 10i32 83i32 84i32;
+    #let v <- expect v 35i32 11i32 84i32 85i32;
+    #let v <- expect v 36i32 12i32 85i32 86i32;
+    #let v <- expect v 37i32 13i32 86i32 87i32;
+    #let v <- expect v 38i32 14i32 87i32 88i32;
+    #let v <- expect v 39i32 15i32 88i32 89i32;
+    #let v <- expect v 40i32 16i32 89i32 90i32;
+    #let v <- expect v 41i32 17i32 90i32 91i32;
+    #let v <- expect v 42i32 18i32 91i32 92i32;
+    #let v <- expect v 43i32 19i32 92i32 93i32;
+    #let v <- expect v 44i32 20i32 93i32 94i32;
+    #let v <- expect v 45i32 21i32 94i32 95i32;
+    #let v <- expect v 46i32 0i32 95i32 95i32;
+    #let (v, n) = std_felis_parser::lexed_len v;
+    require (i32_eq n 47i32);
+    #let (v, bad) = std_felis_parser::lexed_get v -1i32;
+    #match bad {
+        Option::none _ => (),
+        Option::some _ _ =>
+            {
+                require false;
+            },
+    };
+    #let (v, bad) = std_felis_parser::lexed_get v 2147483647i32;
+    #match bad {
+        Option::none _ => (),
+        Option::some _ _ =>
+            {
+                require false;
+            },
+    };
+    #let (v, bad) = std_felis_parser::lexed_text
+        v
+        (
+            Span {
+                source_id = 18i32,
+                start = 0i32,
+                end = 3i32
+            }
+        );
+    #match bad {
+        Option::none _ => (),
+        Option::some _ text =>
+            {
+                string_free text;
+                require false;
+            },
+    };
+    #let (v, bad) = std_felis_parser::lexed_text
+        v
+        (
+            Span {
+                source_id = 17i32,
+                start = -1i32,
+                end = 0i32
+            }
+        );
+    #match bad {
+        Option::none _ => (),
+        Option::some _ text =>
+            {
+                string_free text;
+                require false;
+            },
+    };
+    #let (v, copy) = std_felis_parser::lexed_source v;
+    same_text
+        copy
+        "#fn f-x_2: i32\r\n//猫\r\n/*犬\n*/ \"猫\\\"\" '\\n' -0xAfu64 12.5f32 :: -> => <- .> &^ (){}[]:;,=&_.";
+    std_felis_parser::lexed_free v;
+    #let v = std_felis_parser::lex 17i32 (string_from_static "//猫\r\nabc");
+    #let (v, pos) = std_felis_parser::lexed_position v 5i32;
+    #match pos {
+        Option::some _ pair =>
+            {
+                #let (r, c) = pair;
+                require (bool_and (i32_eq r 0i32) (i32_eq c 3i32));
+            },
+        Option::none _ =>
+            {
+                require false;
+            },
+    };
+    #let (v, pos) = std_felis_parser::lexed_position v 7i32;
+    #match pos {
+        Option::some _ pair =>
+            {
+                #let (r, c) = pair;
+                require (bool_and (i32_eq r 1i32) (i32_eq c 0i32));
+            },
+        Option::none _ =>
+            {
+                require false;
+            },
+    };
+    #let (v, pos) = std_felis_parser::lexed_position v 3i32;
+    #match pos {
+        Option::some _ _ =>
+            {
+                require false;
+            },
+        Option::none _ => (),
+    };
+    std_felis_parser::lexed_free v;
+    #let v = std_felis_parser::lex 17i32 (string_from_static "-?> -> -?>");
+    #let v <- expect v 0i32 28i32 0i32 3i32;
+    #let v <- expect v 2i32 23i32 4i32 6i32;
+    #let v <- expect v 4i32 28i32 7i32 10i32;
+    #let v <- expect v 5i32 0i32 10i32 10i32;
+    std_felis_parser::lexed_free v;
+    check_error (string_from_static "#wat") 3i32 0i32 4i32;
+    check_error (string_from_static "#") 3i32 0i32 1i32;
+    check_error (string_from_static "@") 2i32 0i32 1i32;
+    check_error (string_from_static "猫") 2i32 0i32 3i32;
+    check_error (string_from_static "\"abc") 4i32 0i32 4i32;
+    check_error (string_from_static "'abc") 5i32 0i32 4i32;
+    check_error (string_from_static "/*abc") 6i32 0i32 5i32;
+    check_error (string_from_static "a /*") 6i32 2i32 4i32;
+    check_error (string_from_static "a /") 2i32 2i32 3i32;
+    #let source = std_core::string::string_push_u8 (string_from_static "a ") 255u8;
+    check_error source 1i32 2i32 3i32;
+    #let source = std_core::string::string_push_u8 (string_from_static "") 237u8;
+    #let source = std_core::string::string_push_u8 source 160u8;
+    #let source = std_core::string::string_push_u8 source 128u8;
+    check_error source 1i32 0i32 1i32;
+    #let v = std_felis_parser::lex 17i32 (string_from_static "");
+    #let v <- expect v 0i32 0i32 0i32 0i32;
+    std_felis_parser::lexed_free v;
+    check_path "a::b::c" 3i32 0i32;
+    check_path "a /*猫*/ :: b" 2i32 0i32;
+    check_path "" 0i32 2i32;
+    check_path "::a" 0i32 2i32;
+    check_path "a::" 1i32 2i32;
+    check_path "a b" 1i32 3i32;
+    check_path "a;" 1i32 3i32;
+    check_path "a[Type]" 1i32 3i32;
+    check_path "#wat" 0i32 1i32;
+    #let tokens = std_felis_parser::lex 17i32 (string_from_static "std_core::string");
+    #let path = std_felis_parser::parse_path_tokens tokens;
+    #let (path, span) = std_felis_parser::path_segment_span path 1i32;
+    #match span {
+        Option::none _ =>
+            {
+                require false;
+            },
+        Option::some _ span =>
+            {
+                #let Span {
+                    source_id = id,
+                    start = start,
+                    end = end
+                }
+                = span;
+                require
+                    (bool_and (i32_eq id 17i32) (bool_and (i32_eq start 10i32) (i32_eq end 16i32)));
+            },
+    };
+    #let (path, segment) = std_felis_parser::path_segment path 1i32;
+    #match segment {
+        Option::some _ text =>
+            {
+                same_text text "string";
+            },
+        Option::none _ =>
+            {
+                require false;
+            },
+    };
+    #let (path, segment) = std_felis_parser::path_segment path 2i32;
+    #match segment {
+        Option::some _ text =>
+            {
+                string_free text;
+                require false;
+            },
+        Option::none _ => (),
+    };
+    std_felis_parser::path_free path;
+    #loop (i : i32 = 0i32) {
+        #if i32_eq i 32i32 {
+            #break ();
+        };
+        check_path "a::b" 2i32 0i32;
+        check_path "a::" 1i32 2i32;
+        check_error (string_from_static "a /*") 6i32 2i32 4i32;
+        #continue (i32_add i 1i32);
+    };
+    // Tightened budgets exercise the same limit branches with small inputs.
+    #let v = std_felis_parser::lex_with_limits 17i32 (string_from_static "abc") 2i32 2i32;
+    #let (v, error) = std_felis_parser::lexed_error v;
+    #match error {
+        Option::none _ =>
+            {
+                require false;
+            },
+        Option::some _ error =>
+            {
+                #let LexError {
+                    kind = kind,
+                    span = span
+                }
+                = error;
+                require (i32_eq (error_tag kind) 7i32);
+            },
+    };
+    std_felis_parser::lexed_free v;
+    #let v = std_felis_parser::lex_with_limits 17i32 (string_from_static "a b") 3i32 2i32;
+    #let (v, error) = std_felis_parser::lexed_error v;
+    #match error {
+        Option::none _ =>
+            {
+                require false;
+            },
+        Option::some _ error =>
+            {
+                #let LexError {
+                    kind = kind,
+                    span = span
+                }
+                = error;
+                #let Span {
+                    source_id = id,
+                    start = start,
+                    end = end
+                }
+                = span;
+                require
+                    (
+                        bool_and
+                            (i32_eq (error_tag kind) 7i32)
+                            (bool_and (i32_eq start 2i32) (i32_eq end 2i32))
+                    );
+            },
+    };
+    #let (v, n) = std_felis_parser::lexed_len v;
+    require (i32_eq n 2i32);
+    std_felis_parser::lexed_free v;
+    #let v = std_felis_parser::lex_with_limits 17i32 (string_from_static "a ") 2i32 2i32;
+    #let v <- expect v 2i32 0i32 2i32 2i32;
+    std_felis_parser::lexed_free v;
+    #let v = std_felis_parser::lex_with_limits 17i32 (string_from_static "") 0i32 0i32;
+    #let v <- expect v 0i32 0i32 0i32 0i32;
+    std_felis_parser::lexed_free v;
+    #let v = std_felis_parser::lex_with_limits 17i32 (string_from_static "") -1i32 2i32;
+    #let (v, error) = std_felis_parser::lexed_error v;
+    #match error {
+        Option::none _ =>
+            {
+                require false;
+            },
+        Option::some _ _ => (),
+    };
+    std_felis_parser::lexed_free v;
+    // Every current keyword remains observable through its raw spelling.
+    #let v = std_felis_parser::lex 17i32 (string_from_static "#as");
+    #let v <- expect v 0i32 4i32 0i32 3i32;
+    std_felis_parser::lexed_free v;
+    #let v = std_felis_parser::lex 17i32 (string_from_static "#bind_builtin");
+    #let v <- expect v 0i32 4i32 0i32 13i32;
+    std_felis_parser::lexed_free v;
+    #let v = std_felis_parser::lex 17i32 (string_from_static "#return");
+    #let v <- expect v 0i32 4i32 0i32 7i32;
+    std_felis_parser::lexed_free v;
+    #let v = std_felis_parser::lex 17i32 (string_from_static "#break");
+    #let v <- expect v 0i32 4i32 0i32 6i32;
+    std_felis_parser::lexed_free v;
+    #let v = std_felis_parser::lex 17i32 (string_from_static "#compile_ptx");
+    #let v <- expect v 0i32 4i32 0i32 12i32;
+    std_felis_parser::lexed_free v;
+    #let v = std_felis_parser::lex 17i32 (string_from_static "#continue");
+    #let v <- expect v 0i32 4i32 0i32 9i32;
+    std_felis_parser::lexed_free v;
+    #let v = std_felis_parser::lex 17i32 (string_from_static "#entrypoint");
+    #let v <- expect v 0i32 4i32 0i32 11i32;
+    std_felis_parser::lexed_free v;
+    #let v = std_felis_parser::lex 17i32 (string_from_static "#else");
+    #let v <- expect v 0i32 4i32 0i32 5i32;
+    std_felis_parser::lexed_free v;
+    #let v = std_felis_parser::lex 17i32 (string_from_static "#fn");
+    #let v <- expect v 0i32 4i32 0i32 3i32;
+    std_felis_parser::lexed_free v;
+    #let v = std_felis_parser::lex 17i32 (string_from_static "#struct");
+    #let v <- expect v 0i32 4i32 0i32 7i32;
+    std_felis_parser::lexed_free v;
+    #let v = std_felis_parser::lex 17i32 (string_from_static "#trait");
+    #let v <- expect v 0i32 4i32 0i32 6i32;
+    std_felis_parser::lexed_free v;
+    #let v = std_felis_parser::lex 17i32 (string_from_static "#impl");
+    #let v <- expect v 0i32 4i32 0i32 5i32;
+    std_felis_parser::lexed_free v;
+    #let v = std_felis_parser::lex 17i32 (string_from_static "#requires");
+    #let v <- expect v 0i32 4i32 0i32 9i32;
+    std_felis_parser::lexed_free v;
+    #let v = std_felis_parser::lex 17i32 (string_from_static "#pub");
+    #let v <- expect v 0i32 4i32 0i32 4i32;
+    std_felis_parser::lexed_free v;
+    #let v = std_felis_parser::lex 17i32 (string_from_static "#type");
+    #let v <- expect v 0i32 4i32 0i32 5i32;
+    std_felis_parser::lexed_free v;
+    #let v = std_felis_parser::lex 17i32 (string_from_static "#type_alias");
+    #let v <- expect v 0i32 4i32 0i32 11i32;
+    std_felis_parser::lexed_free v;
+    #let v = std_felis_parser::lex 17i32 (string_from_static "#theorem");
+    #let v <- expect v 0i32 4i32 0i32 8i32;
+    std_felis_parser::lexed_free v;
+    #let v = std_felis_parser::lex 17i32 (string_from_static "#to");
+    #let v <- expect v 0i32 4i32 0i32 3i32;
+    std_felis_parser::lexed_free v;
+    #let v = std_felis_parser::lex 17i32 (string_from_static "#prop");
+    #let v <- expect v 0i32 4i32 0i32 5i32;
+    std_felis_parser::lexed_free v;
+    #let v = std_felis_parser::lex 17i32 (string_from_static "#if");
+    #let v <- expect v 0i32 4i32 0i32 3i32;
+    std_felis_parser::lexed_free v;
+    #let v = std_felis_parser::lex 17i32 (string_from_static "#match");
+    #let v <- expect v 0i32 4i32 0i32 6i32;
+    std_felis_parser::lexed_free v;
+    #let v = std_felis_parser::lex 17i32 (string_from_static "#let");
+    #let v <- expect v 0i32 4i32 0i32 4i32;
+    std_felis_parser::lexed_free v;
+    #let v = std_felis_parser::lex 17i32 (string_from_static "#letref");
+    #let v <- expect v 0i32 4i32 0i32 7i32;
+    std_felis_parser::lexed_free v;
+    #let v = std_felis_parser::lex 17i32 (string_from_static "#alloca");
+    #let v <- expect v 0i32 4i32 0i32 7i32;
+    std_felis_parser::lexed_free v;
+    #let v = std_felis_parser::lex 17i32 (string_from_static "#loop");
+    #let v <- expect v 0i32 4i32 0i32 5i32;
+    std_felis_parser::lexed_free v;
+    #let v = std_felis_parser::lex 17i32 (string_from_static "#use");
+    #let v <- expect v 0i32 4i32 0i32 4i32;
+    std_felis_parser::lexed_free v;
+    #let v = std_felis_parser::lex 17i32 (string_from_static "#mod");
+    #let v <- expect v 0i32 4i32 0i32 4i32;
+    std_felis_parser::lexed_free v;
+    #let v = std_felis_parser::lex 17i32 (string_from_static "#with");
+    #let v <- expect v 0i32 4i32 0i32 5i32;
+    std_felis_parser::lexed_free v;
+    #let v = std_felis_parser::lex 17i32 (string_from_static "#excl");
+    #let v <- expect v 0i32 4i32 0i32 5i32;
+    std_felis_parser::lexed_free v;
+    #let v = std_felis_parser::lex 17i32 (string_from_static "#borrow");
+    #let v <- expect v 0i32 4i32 0i32 7i32;
+    std_felis_parser::lexed_free v;
+    #let v = std_felis_parser::lex 17i32 (string_from_static "#forall");
+    #let v <- expect v 0i32 4i32 0i32 7i32;
+    std_felis_parser::lexed_free v;
+    #let v = std_felis_parser::lex 17i32 (string_from_static "#package");
+    #let v <- expect v 0i32 4i32 0i32 8i32;
+    std_felis_parser::lexed_free v;
+    check_error (std_core::string::string_push_u8 (string_from_static "") 128u8) 1i32 0i32 1i32;
+    check_error (std_core::string::string_push_u8 (string_from_static "") 192u8) 1i32 0i32 1i32;
+    #let source = std_core::string::string_push_u8 (string_from_static "") 226u8;
+    #let source = std_core::string::string_push_u8 source 130u8;
+    check_error source 1i32 0i32 2i32;
+    #let source = std_core::string::string_push_u8 (string_from_static "") 244u8;
+    #let source = std_core::string::string_push_u8 source 144u8;
+    check_error source 1i32 0i32 1i32;
+    // Bounded parsing of a long flat chain is iterative, independently of host stack.
+    #let source = #loop (source : String = string_from_static "a") (i : i32 = 0i32) {
+        #if i32_eq i 255i32 {
+            #break source;
+        };
+        #continue (std_core::string::string_append_static source "::a") (i32_add i 1i32);
+    };
+    #let path = std_felis_parser::parse_path 17i32 source;
+    #let (path, error) = std_felis_parser::path_error path;
+    #match error {
+        Option::some _ _ =>
+            {
+                require false;
+            },
+        Option::none _ => (),
+    };
+    #let (path, n) = std_felis_parser::path_len path;
+    require (i32_eq n 256i32);
+    std_felis_parser::path_free path;
+    #let _ <- IO::sys_exit 42i32;
+    ()
+}

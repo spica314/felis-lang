@@ -1,0 +1,23 @@
+#fn meta : (T : Type[0]) -> Type[0] { T }
+#struct Info : Type[0] { kind : Type[0], child : Rc i32, }
+#bind_builtin "rc_read:Info" #as info_read;
+#use frontend_metadata::seed;
+#fn seed : Rc i32 { rc_new i32 37i32 }
+#fn fresh : (info : Info) -> (n : i32) -> Rc Info {
+    #if i32_eq n 0i32 { rc_new Info info } #else {
+        #let Info { kind = T, child = child } = info;
+        fresh (Info { kind = T, child = child }) (i32_sub n 1i32)
+    }
+}
+#entrypoint main;
+#fn main : () #with IO {
+    #let child = rc_new i32 37i32;
+    #let r = fresh (Info { kind = meta i32, child = child }) 2i32;
+    #let (r,info) = info_read r;
+    rc_release Info r;
+    #let Info { kind = T, child = child } = info;
+    #let (child,n) = rc_read i32 child;
+    rc_release i32 child;
+    rc_release i32 seed;
+    #let _ : () <- IO::sys_exit n; ()
+}

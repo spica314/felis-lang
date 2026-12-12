@@ -85,11 +85,58 @@ reference counting has been removed; shared immutable values use explicit
 }
 ```
 
-Use `_` in a pattern when the matched value is not needed.
+Use `_` only for an unused Copy payload (or an entire Copy alternative). A
+linear payload still needs to be bound and explicitly consumed.
 
 ```felis
 #match value {
-    Token::int x => x,
-    _ => 0i32,
+    Value::single x => x,
+    Value::pair _ _ => 0i32,
 }
 ```
+
+## Representation and consumption
+
+A struct is nominal: another declaration with the same fields is a different
+type. Its payload is a product; an ADT selects one of several alternatives.
+Copy payloads permit reuse and wildcard discard. An ordinary recursive list
+containing a recursive owner is consumed by `list_sum`; each successive match
+moves the tail into the next call. This is different from an explicit `Rc List`
+which retains a shared allocation until its owners are released.
+
+Runtime nested alternatives may use successive matches or nested constructor/product patterns:
+
+```felis
+#match classify byte {
+    Result::ok _ _ n => n,
+    Result::err _ _ error => #match error {
+        Error::invalid _ => -1i32,
+    },
+}
+```
+
+This fragment is [the complete library app's `code` helper](https://github.com/spica314/felis-lang/blob/main/tests/testcases/book-library-errors/app/src/main.fe).
+This example uses successive matches; a nested pattern may instead place an `Error` constructor
+inside the outer `Result` pattern. Exhaustive matches must cover all variants,
+with compatible normal results. A wildcard cannot throw away owned data.
+For owned structs, consume a complete named-field binding rather than pretending
+field projections are borrowing.
+
+## Closed type aliases
+
+Use `#type_alias` to name a repeated type expression without introducing a new
+nominal type:
+
+```felis
+#use std_core::string::String;
+#use std_core::primitive::i32::i32;
+#pub #type_alias TextResult = (String, i32);
+```
+
+The alias has the same type equality, layout and ownership as its target.
+Imports and re-exports preserve the original type identity. Public aliases
+cannot expose private types. Alias targets are closed, fully applied type
+expressions; generic alias parameters, recursive aliases and arbitrary
+Type-returning calls are rejected. Use the original nominal constructors to
+build values. The [declaration reference](reference/declaration-forms.md#transparent-closed-type-aliases)
+contains the full boundary and diagnostics contract.

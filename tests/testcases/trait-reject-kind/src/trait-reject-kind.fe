@@ -1,0 +1,3 @@
+#trait Invalid : (t : Type[0]) -> (u : Type[0]) -> Type[0] {}
+#entrypoint main;
+#fn main : () #with IO { () }

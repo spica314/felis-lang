@@ -1,0 +1,178 @@
+ownership-fixtures 1
+# Structural soundness regressions; the original v1 corpora remain unchanged.
+case empty_program structure u
+endcase
+case duplicate_params structure o
+block 0 0:o 0:o
+ret 0
+endblock
+endcase
+case duplicate_instructions structure u
+block 0
+unit 0
+unit 0
+ret 0
+endblock
+endcase
+case duplicate_across_blocks structure u
+block 0
+unit 0
+br 1
+endblock
+block 1
+unit 0
+ret 0
+endblock
+endcase
+case use_before_definition structure o
+block 0
+move 0 1
+new 1
+ret 0
+endblock
+endcase
+case use_own_definition structure o
+block 0
+move 0 0
+ret 0
+endblock
+endcase
+case unknown_move_operand structure o
+block 0
+move 0 99
+ret 0
+endblock
+endcase
+case unknown_cond_operand structure u
+block 0
+cond 99 1 | 1
+endblock
+block 1
+unit 0
+ret 0
+endblock
+endcase
+case wrong_cond_type structure o
+block 0 0:o
+cond 0 1 0 | 1 0
+endblock
+block 1 1:o
+ret 1
+endblock
+endcase
+case noncontiguous_label structure u
+block 1
+trap
+endblock
+endcase
+case unknown_false_target structure u
+block 0 0:b
+cond 0 1 | 9
+endblock
+block 1
+unit 1
+ret 1
+endblock
+endcase
+case edge_unknown_argument structure o
+block 0
+br 1 99
+endblock
+block 1 0:o
+ret 0
+endblock
+endcase
+case excess_edge_arguments structure u
+block 0 0:b
+br 1 0
+endblock
+block 1
+unit 1
+ret 1
+endblock
+endcase
+case mixed_edge_wrong_order structure o
+block 0 0:o 1:b
+br 1 1 0
+endblock
+block 1 2:o 3:b
+ret 2
+endblock
+endcase
+case unreachable_wrong_return structure o
+block 0 0:o
+ret 0
+endblock
+block 1
+unit 1
+ret 1
+endblock
+endcase
+case unreachable_bad_target structure u
+block 0
+unit 0
+ret 0
+endblock
+block 1
+br 9
+endblock
+endcase
+case unreachable_duplicate_params structure u
+block 0
+unit 0
+ret 0
+endblock
+block 1 1:o 1:o
+trap
+endblock
+endcase
+case unreachable_use_before_definition structure u
+block 0
+unit 0
+ret 0
+endblock
+block 1
+move 1 2
+new 2
+trap
+endblock
+endcase
+case mixed_copy_owner_swap_backedge accept o
+block 0 0:o 1:b 2:o 3:u
+br 1 3 2 1 0
+endblock
+block 1 4:u 5:o 6:b 7:o
+cond 6 1 4 7 6 5 | 2 5 7
+endblock
+block 2 8:o 9:o
+drop 10 8
+ret 9
+endblock
+endcase
+case copy_only_backedge accept b
+block 0 0:b
+br 1 0 0
+endblock
+block 1 1:b 2:b
+cond 1 1 2 1 | 2 2
+endblock
+block 2 3:b
+ret 3
+endblock
+endcase
+case mixed_copy_duplicates accept o
+block 0 0:o 1:b 2:u
+br 1 1 0 1 2 2
+endblock
+block 1 3:b 4:o 5:b 6:u 7:u
+ret 4
+endblock
+endcase
+case mixed_edge_missing_owner ownership u
+block 0 0:o 1:b 2:u
+br 1 1 2
+endblock
+block 1 3:b 4:u
+ret 4
+endblock
+endcase

@@ -1,0 +1,6 @@
+{
+    "name": "integer-text",
+    "felis-bin-entrypoints": [
+        "src/integer-text.fe"
+    ]
+}

@@ -27,3 +27,7 @@
 #pub #use f32_from_i32;
 #pub #use f32_from_i64;
 #pub #use f32_from_u8;
+
+// CPU and PTX bit reinterpretation; unlike f32_from_i32 this does not convert numerically.
+#bind_builtin "f32_from_bits_i32" #as f32_from_bits_i32;
+#pub #use f32_from_bits_i32;

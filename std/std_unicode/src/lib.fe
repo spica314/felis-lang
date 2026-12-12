@@ -1,0 +1,7 @@
+#pub #mod category;
+#pub #mod smollm2;
+#pub #mod data16;
+#pub #mod data_smollm2;
+#pub #mod search;
+#use std_core::primitive::static_bytes::StaticBytes;
+#pub #fn unicode_version : (unit : ()) -> StaticBytes { "16.0.0" }

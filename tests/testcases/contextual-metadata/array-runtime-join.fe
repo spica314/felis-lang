@@ -1,0 +1,18 @@
+#fn meta : (T : Type[0]) -> Type[0] { T }
+#struct Info : Type[0] { kind : Type[0], value : i32, }
+#fn make : (u : ()) -> ArrayVL (Rc Info) {
+ #let a = arrayvl_new (Rc Info) 1i32;
+ array_set a 0i32 (rc_new Info (Info {kind=meta i32,value=37i32}))
+}
+#entrypoint main;
+#fn main : () #with IO {
+ #let a = #if i32_eq 0i32 1i32 { arrayvl_new (Rc Info) 1i32 } #else { make () };
+ #let a = array_set a 0i32 (rc_new Info (Info {kind=meta i32,value=37i32}));
+ array_free a;
+ #let b = #if i32_eq 0i32 1i32 {
+  #let b = arrayvl_new (Rc Info) 1i32;
+  array_set b 0i32 (rc_new Info (Info {kind=meta i32,value=37i32}))
+ } #else { make () };
+ array_free b;
+ #let _ : () <- IO::sys_exit 37i32; ()
+}

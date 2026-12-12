@@ -1,0 +1,28 @@
+// Logical definitions are checked on demand by check-proofs, not executed.
+#pub #prop P : Prop[0] {
+    p : P,
+}
+#pub #fn proposition_identity : (a : Prop[0]) -> (x : a) -> a { x }
+#pub #fn identity[u] : (a : Type[u]) -> (x : a) -> a { x }
+#fn lift[u] : Type[succ u] { Type[u] }
+#fn via_lift[u] : (a : lift[u]) -> (x : a) -> a { identity[u] a x }
+#fn maximum_identity[u][v] : (a : Type[max u v]) -> (x : a) -> a { identity[max v u] a x }
+
+#pub #theorem dependent_identity : #forall a : Prop[0], a -> a {
+    #fn proof : (b : Prop[0]) -> (x : b) -> b { proposition_identity b x }
+}
+#theorem let_and_beta : P {
+    #fn proof : P {
+        #fn local : (a : Prop[0]) -> (x : a) -> a { x }
+        #let a = P;
+        #let witness : a = P::p;
+        local a witness
+    }
+}
+#theorem universes : P {
+    #fn proof : P {
+        #let f = via_lift[0];
+        #let t = maximum_identity[2][1] Type[1] Type[0];
+        P::p
+    }
+}

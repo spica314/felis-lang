@@ -1,0 +1,639 @@
+#use std_core::primitive::array::ArrayVL;
+#use std_core::primitive::array::arrayvl_new;
+#use std_core::primitive::array::array_len;
+#use std_core::primitive::array::array_get;
+#use std_core::primitive::array::array_set;
+#use std_core::primitive::array::array_free;
+#use std_core::primitive::i32::i32;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_sub;
+#use std_core::primitive::i32::i32_mul;
+#use std_core::primitive::i32::i32_div;
+#use std_core::primitive::i32::i32_mod;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_lt;
+#use std_core::primitive::i32::i32_lte;
+#use std_core::primitive::i32::i32_gt;
+#use std_core::primitive::i32::i32_gte;
+#use std_core::primitive::i32::i32_from_u8;
+#use std_core::primitive::i32::i32_from_i64;
+#use std_core::primitive::i64::i64_from_i32;
+#use std_core::primitive::i64::i64_add;
+#use std_core::primitive::i64::i64_mul;
+#use std_core::primitive::i64::i64_mod;
+#use std_core::primitive::u8::u8;
+#use std_core::primitive::bool::bool_and;
+#use std_core::primitive::bool::bool_or;
+#use std_core::primitive::bool::bool_not;
+#use std_core::result::Result;
+// Private representation; all table owners enter through validated constructors.
+#pub #type ByteBpe : Type[0] {
+    table : ArrayVL i32 -> ArrayVL u8 -> ArrayVL i32 -> ArrayVL i32 -> i32 -> i32 -> ByteBpe,
+}
+#pub #type BpeBuildError : Type[0] {
+    #pub invalid : BpeBuildError,
+}
+#pub #type BpeError : Type[0] {
+    #pub invalid_argument : BpeError,
+    #pub capacity : BpeError,
+}
+#fn in_range : (id : i32) -> (n : i32) -> bool { bool_and (i32_gte id 0i32) (i32_lt id n) }
+#fn hash : (a : i32) -> (b : i32) -> (slots : i32) -> i32 {
+    i32_from_i64
+        (i64_mod (i64_add (i64_mul (i64_from_i32 a) 4099i64) (i64_from_i32 b)) (i64_from_i32 slots))
+}
+// Logical records are flat (left, right, output, rank), never hash slots.
+// limits = (max_vocab, max_merges, max_raw_bytes, hash_slots).
+#fn build : (offsets : ArrayVL i32) ->
+    (raw : ArrayVL u8) ->
+    (byte_ids : ArrayVL i32) ->
+    (records : ArrayVL i32) ->
+    (limits : (i32, i32, i32, i32)) ->
+    (allow_missing : bool) ->
+    Result ByteBpe BpeBuildError {
+    #let (max_vocab, max_merges, max_bytes, slots) = limits;
+    #let (offsets, no) = array_len offsets;
+    #let vocab = i32_sub no 1i32;
+    #let (raw, nr) = array_len raw;
+    #let (byte_ids, nb) = array_len byte_ids;
+    #let (records, nm) = array_len records;
+    #let valid = bool_and
+        (i32_gt vocab 0i32)
+        (
+            bool_and
+                (i32_lte vocab max_vocab)
+                (
+                    bool_and
+                        (i32_lte nr max_bytes)
+                        (
+                            bool_and
+                                (i32_eq nb 256i32)
+                                (
+                                    bool_and
+                                        (i32_eq (i32_mod nm 4i32) 0i32)
+                                        (
+                                            bool_and
+                                                (i32_lte (i32_div nm 4i32) max_merges)
+                                                (
+                                                    bool_and
+                                                        (i32_gt slots 0i32)
+                                                        (
+                                                            bool_and
+                                                                (i32_lte slots 536870911i32)
+                                                                (i32_lte (i32_div nm 4i32) slots)
+                                                        )
+                                                )
+                                        )
+                                )
+                        )
+                )
+        );
+    #let (offsets, raw, byte_ids, valid) = #if valid {
+        #let (offsets, zero) = array_get offsets 0i32;
+        #let (offsets, end) = array_get offsets vocab;
+        #let (offsets, valid) = #loop
+            (offsets : ArrayVL i32 = offsets)
+            (j : i32 = 0i32)
+            (valid : bool = bool_and (i32_eq zero 0i32) (i32_eq end nr))
+        {
+            #if bool_or (bool_not valid) (i32_eq j vocab) {
+                #break (offsets, valid);
+            };
+            #let (offsets, a) = array_get offsets j;
+            #let (offsets, b) = array_get offsets (i32_add j 1i32);
+            #continue
+                offsets
+                (i32_add j 1i32)
+                (bool_and (i32_gte a 0i32) (bool_and (i32_gte b a) (i32_lte b nr)));
+        };
+        #loop
+            (offsets : ArrayVL i32 = offsets)
+            (raw : ArrayVL u8 = raw)
+            (byte_ids : ArrayVL i32 = byte_ids)
+            (j : i32 = 0i32)
+            (valid : bool = valid)
+        {
+            #if bool_or (bool_not valid) (i32_eq j 256i32) {
+                #break (offsets, raw, byte_ids, valid);
+            };
+            #let (byte_ids, id) = array_get byte_ids j;
+            #let (offsets, raw, ok) = #if bool_and allow_missing (i32_eq id vocab) {
+                (offsets, raw, true)
+            } #else {
+                #if in_range id vocab {
+                    #let (offsets, a) = array_get offsets id;
+                    #let (offsets, b) = array_get offsets (i32_add id 1i32);
+                    #if i32_eq (i32_sub b a) 1i32 {
+                        #let (raw, x) = array_get raw a;
+                        (offsets, raw, i32_eq (i32_from_u8 x) j)
+                    } #else { (offsets, raw, false) }
+                } #else { (offsets, raw, false) }
+            };
+            #continue offsets raw byte_ids (i32_add j 1i32) ok;
+        }
+    } #else { (offsets, raw, byte_ids, false) };
+    #if bool_not valid {
+        array_free offsets;
+        array_free raw;
+        array_free byte_ids;
+        array_free records;
+        Result::err ByteBpe BpeBuildError BpeBuildError::invalid
+    } #else {
+        #let pairs = #loop
+            (pairs : ArrayVL i32 = arrayvl_new i32 (i32_mul slots 4i32))
+            (j : i32 = 0i32)
+        {
+            #if i32_eq j slots {
+                #break pairs;
+            };
+            #continue (array_set pairs (i32_mul j 4i32) -1i32) (i32_add j 1i32);
+        };
+        #let ranks = #loop (ranks : ArrayVL i32 = arrayvl_new i32 slots) (j : i32 = 0i32) {
+            #if i32_eq j slots {
+                #break ranks;
+            };
+            #continue (array_set ranks j -1i32) (i32_add j 1i32);
+        };
+        #let (offsets, raw, records, pairs, ranks, valid) = #loop
+            (offsets : ArrayVL i32 = offsets)
+            (raw : ArrayVL u8 = raw)
+            (records : ArrayVL i32 = records)
+            (pairs : ArrayVL i32 = pairs)
+            (ranks : ArrayVL i32 = ranks)
+            (j : i32 = 0i32)
+        {
+            #if i32_eq j nm {
+                #break (offsets, raw, records, pairs, ranks, true);
+            };
+            #let (records, a) = array_get records j;
+            #let (records, b) = array_get records (i32_add j 1i32);
+            #let (records, out) = array_get records (i32_add j 2i32);
+            #let (records, rank) = array_get records (i32_add j 3i32);
+            #if bool_not
+                (
+                    bool_and
+                        (in_range a vocab)
+                        (
+                            bool_and
+                                (in_range b vocab)
+                                (bool_and (in_range out vocab) (i32_gte rank 0i32))
+                        )
+                ) {
+                #break (offsets, raw, records, pairs, ranks, false);
+            };
+            #let (offsets, sa) = array_get offsets a;
+            #let (offsets, ea) = array_get offsets (i32_add a 1i32);
+            #let (offsets, sb) = array_get offsets b;
+            #let (offsets, eb) = array_get offsets (i32_add b 1i32);
+            #let (offsets, sr) = array_get offsets out;
+            #let (offsets, er) = array_get offsets (i32_add out 1i32);
+            #let la = i32_sub ea sa;
+            #let lb = i32_sub eb sb;
+            #let lr = i32_sub er sr;
+            #if bool_not
+                (
+                    bool_and
+                        (i32_gt la 0i32)
+                        (
+                            bool_and
+                                (i32_gt lb 0i32)
+                                (bool_and (i32_lte la lr) (i32_eq lb (i32_sub lr la)))
+                        )
+                ) {
+                #break (offsets, raw, records, pairs, ranks, false);
+            };
+            #let (raw, ok) = #loop (raw : ArrayVL u8 = raw) (k : i32 = 0i32) {
+                #if i32_eq k lr {
+                    #break (raw, true);
+                };
+                #let source = #if i32_lt k la { i32_add sa k } #else { i32_add sb (i32_sub k la) };
+                #let (raw, x) = array_get raw source;
+                #let (raw, y) = array_get raw (i32_add sr k);
+                #if bool_not (i32_eq (i32_from_u8 x) (i32_from_u8 y)) {
+                    #break (raw, false);
+                };
+                #continue raw (i32_add k 1i32);
+            };
+            #if bool_not ok {
+                #break (offsets, raw, records, pairs, ranks, false);
+            };
+            #let (ranks, ok) = #loop
+                (ranks : ArrayVL i32 = ranks)
+                (slot : i32 = i32_mod rank slots)
+                (attempt : i32 = 0i32)
+            {
+                #if i32_eq attempt slots {
+                    #break (ranks, false);
+                };
+                #let (ranks, old) = array_get ranks slot;
+                #if i32_eq old rank {
+                    #break (ranks, false);
+                };
+                #if i32_lt old 0i32 {
+                    #break (array_set ranks slot rank, true);
+                };
+                #continue ranks (i32_mod (i32_add slot 1i32) slots) (i32_add attempt 1i32);
+            };
+            #if bool_not ok {
+                #break (offsets, raw, records, pairs, ranks, false);
+            };
+            #let (pairs, ok) = #loop
+                (pairs : ArrayVL i32 = pairs)
+                (slot : i32 = hash a b slots)
+                (attempt : i32 = 0i32)
+            {
+                #if i32_eq attempt slots {
+                    #break (pairs, false);
+                };
+                #let base = i32_mul slot 4i32;
+                #let (pairs, old) = array_get pairs base;
+                #if i32_lt old 0i32 {
+                    #let pairs = array_set pairs base rank;
+                    #let pairs = array_set pairs (i32_add base 1i32) a;
+                    #let pairs = array_set pairs (i32_add base 2i32) b;
+                    #break (array_set pairs (i32_add base 3i32) out, true);
+                };
+                #let (pairs, x) = array_get pairs (i32_add base 1i32);
+                #let (pairs, y) = array_get pairs (i32_add base 2i32);
+                #if bool_and (i32_eq x a) (i32_eq y b) {
+                    #break (pairs, false);
+                };
+                #continue pairs (i32_mod (i32_add slot 1i32) slots) (i32_add attempt 1i32);
+            };
+            #if bool_not ok {
+                #break (offsets, raw, records, pairs, ranks, false);
+            };
+            #continue offsets raw records pairs ranks (i32_add j 4i32);
+        };
+        array_free records;
+        array_free ranks;
+        #if valid {
+            Result::ok ByteBpe BpeBuildError (ByteBpe::table offsets raw byte_ids pairs slots vocab)
+        } #else {
+            array_free offsets;
+            array_free raw;
+            array_free byte_ids;
+            array_free pairs;
+            Result::err ByteBpe BpeBuildError BpeBuildError::invalid
+        }
+    }
+}
+#pub #fn free : (table : ByteBpe) -> () {
+    #match table {
+        ByteBpe::table offsets raw byte_ids pairs slots vocab =>
+            {
+                array_free offsets;
+                array_free raw;
+                array_free byte_ids;
+                array_free pairs;
+                ()
+            },
+    }
+}
+// Missing lookups terminate even when every hash slot is occupied.
+#fn pair : (pairs : ArrayVL i32) ->
+    (slots : i32) ->
+    (a : i32) ->
+    (b : i32) ->
+    (ArrayVL i32, i32, i32) {
+    #loop (pairs : ArrayVL i32 = pairs) (slot : i32 = hash a b slots) (attempt : i32 = 0i32) {
+        #if i32_eq attempt slots {
+            #break (pairs, -1i32, -1i32);
+        };
+        #let base = i32_mul slot 4i32;
+        #let (pairs, rank) = array_get pairs base;
+        #if i32_lt rank 0i32 {
+            #break (pairs, -1i32, -1i32);
+        };
+        #let (pairs, x) = array_get pairs (i32_add base 1i32);
+        #let (pairs, y) = array_get pairs (i32_add base 2i32);
+        #if bool_and (i32_eq a x) (i32_eq b y) {
+            #let (pairs, out) = array_get pairs (i32_add base 3i32);
+            #break (pairs, rank, out);
+        };
+        #continue pairs (i32_mod (i32_add slot 1i32) slots) (i32_add attempt 1i32);
+    }
+}
+// start/end supports model pretokenizers without copying input slices.
+#pub #fn encode_range : (table : ByteBpe) ->
+    (bytes : ArrayVL u8) ->
+    (start : i32) ->
+    (end : i32) ->
+    (max_tokens : i32) ->
+    (ByteBpe, ArrayVL u8, Result (ArrayVL i32, i32) BpeError) {
+    #let (bytes, capacity) = array_len bytes;
+    #if bool_not
+        (
+            bool_and
+                (i32_gte start 0i32)
+                (
+                    bool_and
+                        (i32_gte end start)
+                        (bool_and (i32_lte end capacity) (i32_gte max_tokens 0i32))
+                )
+        ) { (table, bytes, Result::err (ArrayVL i32, i32) BpeError BpeError::invalid_argument) }
+        #else {
+        #match table {
+            ByteBpe::table offsets raw byte_ids pairs slots vocab =>
+                {
+                    #let (bytes, byte_ids, word, initial_length) = #loop
+                        (bytes : ArrayVL u8 = bytes)
+                        (byte_ids : ArrayVL i32 = byte_ids)
+                        (word : ArrayVL i32 = arrayvl_new i32 (i32_sub end start))
+                        (j : i32 = start)
+                        (k : i32 = 0i32)
+                    {
+                        #if i32_eq j end {
+                            #break (bytes, byte_ids, word, k);
+                        };
+                        #let (bytes, b) = array_get bytes j;
+                        #let (byte_ids, id) = array_get byte_ids (i32_from_u8 b);
+                        #if i32_eq id vocab {
+                            #continue bytes byte_ids word (i32_add j 1i32) k;
+                        };
+                        #continue
+                            bytes
+                            byte_ids
+                            (array_set word k id)
+                            (i32_add j 1i32)
+                            (i32_add k 1i32);
+                    };
+                    #let (pairs, word, length) = #loop
+                        (pairs : ArrayVL i32 = pairs)
+                        (word : ArrayVL i32 = word)
+                        (length : i32 = initial_length)
+                    {
+                        #let (pairs, word, best, left, right, result) = #loop
+                            (pairs : ArrayVL i32 = pairs)
+                            (word : ArrayVL i32 = word)
+                            (j : i32 = 0i32)
+                            (best : i32 = -1i32)
+                            (left : i32 = -1i32)
+                            (right : i32 = -1i32)
+                            (result : i32 = -1i32)
+                        {
+                            #if i32_gte (i32_add j 1i32) length {
+                                #break (pairs, word, best, left, right, result);
+                            };
+                            #let (word, a) = array_get word j;
+                            #let (word, b) = array_get word (i32_add j 1i32);
+                            #let (pairs, rank, merged) = pair pairs slots a b;
+                            #let (best, left, right, result) = #if bool_and
+                                (i32_gte rank 0i32)
+                                (bool_or (i32_lt best 0i32) (i32_lt rank best)) {
+                                (rank, a, b, merged)
+                            } #else { (best, left, right, result) };
+                            #continue pairs word (i32_add j 1i32) best left right result;
+                        };
+                        #if i32_lt best 0i32 {
+                            #break (pairs, word, length);
+                        };
+                        #let (word, new_length) = #loop
+                            (word : ArrayVL i32 = word)
+                            (j : i32 = 0i32)
+                            (k : i32 = 0i32)
+                        {
+                            #if i32_eq j length {
+                                #break (word, k);
+                            };
+                            #let (word, a) = array_get word j;
+                            #let (word, merge) = #if i32_lt (i32_add j 1i32) length {
+                                #let (word, b) = array_get word (i32_add j 1i32);
+                                (word, bool_and (i32_eq a left) (i32_eq b right))
+                            } #else { (word, false) };
+                            #if merge {
+                                #continue
+                                    (array_set word k result)
+                                    (i32_add j 2i32)
+                                    (i32_add k 1i32);
+                            } #else {
+                                #continue (array_set word k a) (i32_add j 1i32) (i32_add k 1i32);
+                            };
+                        };
+                        #continue pairs word new_length;
+                    };
+                    #let result = #if i32_lte length max_tokens {
+                        Result::ok (ArrayVL i32, i32) BpeError (word, length)
+                    } #else {
+                        array_free word;
+                        Result::err (ArrayVL i32, i32) BpeError BpeError::capacity
+                    };
+                    (ByteBpe::table offsets raw byte_ids pairs slots vocab, bytes, result)
+                },
+        }
+    }
+}
+#pub #fn encode_piece : (table : ByteBpe) ->
+    (bytes : ArrayVL u8) ->
+    (n : i32) ->
+    (max_tokens : i32) ->
+    (ByteBpe, ArrayVL u8, Result (ArrayVL i32, i32) BpeError) {
+    encode_range table bytes 0i32 n max_tokens
+}
+#pub #fn decode_bytes : (table : ByteBpe) ->
+    (ids : ArrayVL i32) ->
+    (n : i32) ->
+    (max_bytes : i32) ->
+    (ByteBpe, ArrayVL i32, Result (ArrayVL u8, i32) BpeError) {
+    #let (ids, capacity) = array_len ids;
+    #if bool_not
+        (bool_and (i32_gte n 0i32) (bool_and (i32_lte n capacity) (i32_gte max_bytes 0i32))) {
+        (table, ids, Result::err (ArrayVL u8, i32) BpeError BpeError::invalid_argument)
+    } #else {
+        #match table {
+            ByteBpe::table offsets raw byte_ids pairs slots vocab =>
+                {
+                    #let (offsets, ids, size, code) = #loop
+                        (offsets : ArrayVL i32 = offsets)
+                        (ids : ArrayVL i32 = ids)
+                        (size : i32 = 0i32)
+                        (j : i32 = 0i32)
+                    {
+                        #if i32_eq j n {
+                            #break (offsets, ids, size, 0i32);
+                        };
+                        #let (ids, id) = array_get ids j;
+                        #if bool_not (in_range id vocab) {
+                            #break (offsets, ids, size, 1i32);
+                        };
+                        #let (offsets, a) = array_get offsets id;
+                        #let (offsets, b) = array_get offsets (i32_add id 1i32);
+                        #let len = i32_sub b a;
+                        #if i32_gt len (i32_sub max_bytes size) {
+                            #break (offsets, ids, size, 2i32);
+                        };
+                        #continue offsets ids (i32_add size len) (i32_add j 1i32);
+                    };
+                    #let (offsets, raw, ids, result) = #if i32_eq code 0i32 {
+                        #let (offsets, raw, ids, out) = #loop
+                            (offsets : ArrayVL i32 = offsets)
+                            (raw : ArrayVL u8 = raw)
+                            (ids : ArrayVL i32 = ids)
+                            (out : ArrayVL u8 = arrayvl_new u8 size)
+                            (j : i32 = 0i32)
+                            (p : i32 = 0i32)
+                        {
+                            #if i32_eq j n {
+                                #break (offsets, raw, ids, out);
+                            };
+                            #let (ids, id) = array_get ids j;
+                            #let (offsets, a) = array_get offsets id;
+                            #let (offsets, b) = array_get offsets (i32_add id 1i32);
+                            #let (raw, out) = #loop
+                                (raw : ArrayVL u8 = raw)
+                                (out : ArrayVL u8 = out)
+                                (k : i32 = a)
+                            {
+                                #if i32_eq k b {
+                                    #break (raw, out);
+                                };
+                                #let (raw, v) = array_get raw k;
+                                #continue
+                                    raw
+                                    (array_set out (i32_add p (i32_sub k a)) v)
+                                    (i32_add k 1i32);
+                            };
+                            #continue
+                                offsets
+                                raw
+                                ids
+                                out
+                                (i32_add j 1i32)
+                                (i32_add p (i32_sub b a));
+                        };
+                        (offsets, raw, ids, Result::ok (ArrayVL u8, i32) BpeError (out, size))
+                    } #else {
+                        (
+                            offsets,
+                            raw,
+                            ids,
+                            Result::err
+                                (ArrayVL u8, i32)
+                                BpeError
+                                (
+                                    #if i32_eq code 1i32 { BpeError::invalid_argument } #else {
+                                        BpeError::capacity
+                                    }
+                                )
+                        )
+                    };
+                    (ByteBpe::table offsets raw byte_ids pairs slots vocab, ids, result)
+                },
+        }
+    }
+}
+// Exact raw token comparison for project-owned special-token policy.
+#pub #fn matches_at : (table : ByteBpe) ->
+    (text : ArrayVL u8) ->
+    (n : i32) ->
+    (p : i32) ->
+    (id : i32) ->
+    (ByteBpe, ArrayVL u8, i32) {
+    #let (text, capacity) = array_len text;
+    #match table {
+        ByteBpe::table offsets raw byte_ids pairs slots vocab =>
+            {
+                #let (offsets, raw, text, end) = #if bool_and
+                    (in_range id vocab)
+                    (bool_and (i32_gte p 0i32) (bool_and (i32_gte n p) (i32_lte n capacity))) {
+                    #let (offsets, a) = array_get offsets id;
+                    #let (offsets, b) = array_get offsets (i32_add id 1i32);
+                    #let len = i32_sub b a;
+                    #let (raw, text, end) = #if bool_and
+                        (i32_gt len 0i32)
+                        (i32_lte len (i32_sub n p)) {
+                        #loop (raw : ArrayVL u8 = raw) (text : ArrayVL u8 = text) (j : i32 = 0i32) {
+                            #if i32_eq j len {
+                                #break (raw, text, i32_add p len);
+                            };
+                            #let (raw, x) = array_get raw (i32_add a j);
+                            #let (text, y) = array_get text (i32_add p j);
+                            #if bool_not (i32_eq (i32_from_u8 x) (i32_from_u8 y)) {
+                                #break (raw, text, p);
+                            };
+                            #continue raw text (i32_add j 1i32);
+                        }
+                    } #else { (raw, text, p) };
+                    (offsets, raw, text, end)
+                } #else { (offsets, raw, text, p) };
+                (ByteBpe::table offsets raw byte_ids pairs slots vocab, text, end)
+            },
+    }
+}
+
+#pub #fn new : (offsets : ArrayVL i32) ->
+    (raw : ArrayVL u8) ->
+    (byte_ids : ArrayVL i32) ->
+    (records : ArrayVL i32) ->
+    (limits : (i32, i32, i32, i32)) ->
+    Result ByteBpe BpeBuildError { build offsets raw byte_ids records limits false }
+// Explicit incomplete alphabets use vocab_size as the missing-byte marker.
+#pub #fn new_sparse : (offsets : ArrayVL i32) ->
+    (raw : ArrayVL u8) ->
+    (byte_ids : ArrayVL i32) ->
+    (records : ArrayVL i32) ->
+    (limits : (i32, i32, i32, i32)) ->
+    Result ByteBpe BpeBuildError { build offsets raw byte_ids records limits true }
+
+// Exact whole-piece lookup for BPE models with ignore_merges=true. The caller
+// limits the search to ordinary vocabulary IDs, excluding added-token policy.
+#pub #fn find_range : (table : ByteBpe) ->
+    (text : ArrayVL u8) ->
+    (start : i32) ->
+    (end : i32) ->
+    (limit : i32) ->
+    (ByteBpe, ArrayVL u8, i32) {
+    #let (text, capacity) = array_len text;
+    #match table {
+        ByteBpe::table offsets raw byte_ids pairs slots vocab =>
+            {
+                #let valid = bool_and
+                    (i32_gte start 0i32)
+                    (
+                        bool_and
+                            (i32_gt end start)
+                            (
+                                bool_and
+                                    (i32_lte end capacity)
+                                    (bool_and (i32_gte limit 0i32) (i32_lte limit vocab))
+                            )
+                    );
+                #let (offsets, raw, text, found) = #if valid {
+                    #loop
+                        (offsets : ArrayVL i32 = offsets)
+                        (raw : ArrayVL u8 = raw)
+                        (text : ArrayVL u8 = text)
+                        (id : i32 = 0i32)
+                    {
+                        #if i32_eq id limit {
+                            #break (offsets, raw, text, -1i32);
+                        };
+                        #let (offsets, a) = array_get offsets id;
+                        #let (offsets, b) = array_get offsets (i32_add id 1i32);
+                        #let (raw, text, same) = #if i32_eq (i32_sub b a) (i32_sub end start) {
+                            #loop
+                                (raw : ArrayVL u8 = raw)
+                                (text : ArrayVL u8 = text)
+                                (j : i32 = 0i32)
+                            {
+                                #if i32_eq j (i32_sub b a) {
+                                    #break (raw, text, true);
+                                };
+                                #let (raw, x) = array_get raw (i32_add a j);
+                                #let (text, y) = array_get text (i32_add start j);
+                                #if bool_not (i32_eq (i32_from_u8 x) (i32_from_u8 y)) {
+                                    #break (raw, text, false);
+                                };
+                                #continue raw text (i32_add j 1i32);
+                            }
+                        } #else { (raw, text, false) };
+                        #if same {
+                            #break (offsets, raw, text, id);
+                        };
+                        #continue offsets raw text (i32_add id 1i32);
+                    }
+                } #else { (offsets, raw, text, -1i32) };
+                (ByteBpe::table offsets raw byte_ids pairs slots vocab, text, found)
+            },
+    }
+}

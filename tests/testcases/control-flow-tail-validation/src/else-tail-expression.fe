@@ -7,8 +7,6 @@
 #fn main : () {
     #if false {
         ();
-    } #else {
-        i32_add 1i32 2i32
-    };
+    } #else { i32_add 1i32 2i32 };
     ()
 }

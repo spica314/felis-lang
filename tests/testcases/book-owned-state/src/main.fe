@@ -1,0 +1,84 @@
+#use std_core::io::IO;
+#use std_core::primitive::array::ArrayVL;
+#use std_core::primitive::array::arrayvl_new;
+#use std_core::primitive::array::array_get;
+#use std_core::primitive::array::array_set;
+#use std_core::primitive::array::array_free;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_sub;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_lt;
+#use std_core::primitive::i32::i32_gte;
+#use std_core::Clone;
+#struct State : Type[0] {
+    values : ArrayVL i32,
+    total : i32,
+}
+#fn update : (values : ArrayVL i32) -> (n : i32) -> State {
+    #let (values, total) = #loop
+        (values : ArrayVL i32 = values)
+        (index : i32 = 0i32)
+        (total : i32 = 0i32)
+    {
+        #if i32_gte index n {
+            #break (values, total);
+        };
+        #let (values, old) = array_get values index;
+        #let next = i32_add old 1i32;
+        #let values = array_set values index next;
+        #continue values (i32_add index 1i32) (i32_add total next);
+    };
+    State {
+        values = values,
+        total = total
+    }
+}
+#fn read_sum : (values : ArrayVL i32) -> (n : i32) -> State {
+    #let (values, total) = #loop
+        (values : ArrayVL i32 = values)
+        (index : i32 = 0i32)
+        (total : i32 = 0i32)
+    {
+        #if i32_gte index n {
+            #break (values, total);
+        };
+        #let (values, item) = array_get values index;
+        #continue values (i32_add index 1i32) (i32_add total item);
+    };
+    State {
+        values = values,
+        total = total
+    }
+}
+#fn check : (n : i32) -> i32 {
+    #let values = arrayvl_new i32 n;
+    #let State {
+        values = values,
+        total = total
+    }
+    = update values n;
+    #let (values, copy) = Clone::clone (ArrayVL i32) values;
+    #let State {
+        values = copy,
+        total = doubled
+    }
+    = update copy n;
+    #let State {
+        values = values,
+        total = original
+    }
+    = read_sum values n;
+    array_free values;
+    array_free copy;
+    #if i32_eq total n {
+        #if i32_eq doubled (i32_add n n) { #if i32_eq original n { 0i32 } #else { 1i32 } } #else {
+            1i32
+        }
+    } #else { 1i32 }
+}
+#entrypoint main;
+#fn main : () #with IO {
+    #let code = i32_add (check 0i32) (check 4i32);
+    #let _ <- IO::sys_exit code;
+    ()
+}

@@ -1,0 +1,2006 @@
+#use std_core::option::Option;
+#use std_core::io::IO;
+#use std_core::result::Result;
+#use std_core::primitive::array::ArrayVL;
+#use std_core::primitive::array::ArrayVLPTX;
+#use std_core::primitive::array::array_len;
+#use std_core::primitive::array::array_get;
+#use std_core::primitive::array::array_set;
+#use std_core::primitive::array::array_free;
+#use std_core::primitive::array::arrayvl_new;
+#use std_core::primitive::bool::bool_not;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_sub;
+#use std_core::primitive::i32::i32_mul;
+#use std_core::primitive::i32::i32_div;
+#use std_core::primitive::i32::i32_mod;
+#use std_core::primitive::bool::bool_and;
+#use std_core::primitive::i32::i32_lt;
+#use std_core::primitive::i32::i32_gt;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_bits_from_f32;
+#use std_core::primitive::i32::i32_from_u32;
+#use std_core::primitive::u32::u32_from_i32;
+#use std_core::primitive::u32::u32_shr;
+#use std_core::primitive::u32::u32_shl;
+#use std_core::primitive::u32::u32_mod;
+#use std_core::primitive::u32::u32_add;
+#use std_core::primitive::u32::u32_eq;
+#use std_core::primitive::f32::f32_from_bits_i32;
+#use plamo-math::Buffer;
+#use plamo-math::finite;
+// Linear packed BF16 owner. Scalar projection remains standalone; the explicit
+// Tensor Core session installs packed gate/up weights alongside its F32 owners.
+// n is logical F32 elements; words is ceil(n/2) u32 elements, never Buffer length.
+#pub #type HostWeight : Type[0] {
+    host : i32 -> i32 -> i32 -> bool -> ArrayVL u32 -> HostWeight,
+}
+#pub #type Weight : Type[0] {
+    weight : i32 -> i32 -> i32 -> bool -> ArrayVLPTX u32 -> Weight,
+}
+#fn dim : (n : i32) -> bool { #if i32_lt n 1i32 { false } #else { bool_not (i32_gt n 12288i32) } }
+#fn check : (s : i32) -> () #with IO {
+    #if bool_not (i32_eq s 0i32) {
+        #let _ <- IO::panic "packed projection CUDA status";
+    };
+    ()
+}
+// Raw reconstruction, no conversion or rounding. Low half is even element.
+#pub #fn unpack_word : (word : u32) -> (odd : bool) -> f32 {
+    #let bits = #if odd { u32_shr word 16u32 } #else { u32_mod word 65536u32 };
+    f32_from_bits_i32 (i32_from_u32 (u32_shl bits 16u32))
+}
+// Reject shape, nonfinite, or any nonzero low 16 F32 bits before packing/upload.
+// Always returns the original host owner so callers can retain F32 fallback.
+// Each 8×16 BF16 tile is stored in the order of the two warp loads:
+// in each 32-word half, four K pairs for output 0, then four for output 1, etc.
+#fn storage_word : (index : i32) -> (input : i32) -> (tiled : bool) -> i32 {
+    #if tiled {
+        #let row_words = i32_div input 2i32;
+        #let output = i32_div index row_words;
+        #let k_word = i32_mod index row_words;
+        #let output_tile = i32_div output 8i32;
+        #let k_tile = i32_div k_word 8i32;
+        #let tile = i32_add (i32_mul output_tile (i32_div input 16i32)) k_tile;
+        #let half = i32_mod (i32_div k_word 4i32) 2i32;
+        #let lane = i32_add (i32_mul (i32_mod output 8i32) 4i32) (i32_mod k_word 4i32);
+        i32_add (i32_mul tile 64i32) (i32_add (i32_mul half 32i32) lane)
+    } #else { index }
+}
+
+#use std_core::ptx::PTX;
+#use std_core::ptx::DeviceView;
+#use std_core::ptx::device_get;
+#use std_core::ptx::device_set;
+#use std_core::ptx::ctaid_x;
+#use std_core::ptx::tid_x;
+
+#fn tile_expanded_bf16 : (source : DeviceView f32) ->
+    (packed : DeviceView u32) ->
+    (input : i32) ->
+    (words : i32) ->
+    (DeviceView f32, DeviceView u32)
+    #with PTX
+{
+    #let i = i32_add (i32_mul ctaid_x 128i32) tid_x;
+    #if i32_lt i words {
+        // Invert storage_word so adjacent lanes write adjacent tile words.
+        #let k_tiles = i32_div input 16i32;
+        #let tile = i32_div i 64i32;
+        #let within = i32_mod i 64i32;
+        #let row = i32_add
+            (i32_mul (i32_div tile k_tiles) 8i32)
+            (i32_div (i32_mod within 32i32) 4i32);
+        #let k_word = i32_add
+            (i32_mul (i32_mod tile k_tiles) 8i32)
+            (i32_add (i32_mul (i32_div within 32i32) 4i32) (i32_mod within 4i32));
+        #let j = i32_add (i32_mul row input) (i32_mul k_word 2i32);
+        #let (source, a) <- device_get source j;
+        #let (source, b) <- device_get source (i32_add j 1i32);
+        #let low = u32_shr (u32_from_i32 (i32_bits_from_f32 a)) 16u32;
+        #let high = u32_shl (u32_shr (u32_from_i32 (i32_bits_from_f32 b)) 16u32) 16u32;
+        #let packed <- device_set packed i (u32_add low high);
+        (source, packed)
+    } #else { (source, packed) }
+}
+#compile_ptx tile_expanded_bf16 #to tile_expanded_bf16_ptx;
+
+// Only for finite F32 words produced by lossless BF16 checkpoint expansion.
+// The existing checked host API remains the entry point for arbitrary F32 data.
+#pub #fn pack_expanded_bf16 : (source : Buffer) ->
+    (input : i32) ->
+    (output : i32) ->
+    (Buffer, Result Weight ())
+    #with IO
+{
+    #match source {
+        Buffer::buffer n source =>
+            {
+                #let valid = #if dim input {
+                    #if dim output {
+                        #if i32_eq (i32_mod input 16i32) 0i32 {
+                            #if i32_eq (i32_mod output 8i32) 0i32 {
+                                i32_eq n (i32_mul input output)
+                            } #else { false }
+                        } #else { false }
+                    } #else { false }
+                } #else { false };
+                #if valid {
+                    #let words = i32_div n 2i32;
+                    #let (status, packed) <- IO::arrayvlptx_new u32 words;
+                    #let _ <- check status;
+                    #let ((source, packed, _, _), status) <- IO::cu_launch_typed
+                        tile_expanded_bf16
+                        (source, packed, input, words)
+                        (i32_div (i32_add words 127i32) 128i32)
+                        1i32
+                        1i32
+                        128i32
+                        1i32
+                        1i32;
+                    #let _ <- check status;
+                    (
+                        Buffer::buffer n source,
+                        Result::ok Weight () (Weight::weight input output n true packed)
+                    )
+                } #else { (Buffer::buffer n source, Result::err Weight () ()) }
+            },
+    }
+}
+
+#pub #fn pack_checked : (host : ArrayVL f32) ->
+    (input : i32) ->
+    (output : i32) ->
+    (ArrayVL f32, Result HostWeight ()) { pack host input output false }
+
+// Tiled weights are intended for tensor_project_checked. Shapes with an incomplete
+// tile use the existing row-major path, including its odd-element padding.
+#pub #fn pack_tensor_checked : (host : ArrayVL f32) ->
+    (input : i32) ->
+    (output : i32) ->
+    (ArrayVL f32, Result HostWeight ()) {
+    // Resolve the layout before entering the shared validation and packing loops.
+    #if bool_and (i32_eq (i32_mod input 16i32) 0i32) (i32_eq (i32_mod output 8i32) 0i32) {
+        pack host input output true
+    } #else { pack host input output false }
+}
+
+#fn pack : (host : ArrayVL f32) ->
+    (input : i32) ->
+    (output : i32) ->
+    (tiled : bool) ->
+    (ArrayVL f32, Result HostWeight ()) {
+    #let (host, n) = array_len host;
+    #let valid = #if dim input {
+        #if dim output { i32_eq n (i32_mul input output) } #else { false }
+    } #else { false };
+    #if bool_not valid { (host, Result::err HostWeight () ()) } #else {
+        #let (host, valid) = #loop (host : ArrayVL f32 = host) (i : i32 = 0i32) {
+            #if i32_lt i n {
+                #let (host, v) = array_get host i;
+                #if bool_not (finite v) {
+                    #break (host, false);
+                };
+                #if bool_not (u32_eq (u32_mod (u32_from_i32 (i32_bits_from_f32 v)) 65536u32) 0u32) {
+                    #break (host, false);
+                };
+                #continue host (i32_add i 1i32);
+            } #else {
+                #break (host, true);
+            };
+        };
+        #if bool_not valid { (host, Result::err HostWeight () ()) } #else {
+            #let words = i32_div (i32_add n 1i32) 2i32;
+            #let (host, packed) = #loop
+                (host : ArrayVL f32 = host)
+                (packed : ArrayVL u32 = arrayvl_new u32 words)
+                (i : i32 = 0i32)
+            {
+                #if i32_lt i words {
+                    #let j = i32_mul i 2i32;
+                    #let (host, a) = array_get host j;
+                    #let low = u32_shr (u32_from_i32 (i32_bits_from_f32 a)) 16u32;
+                    #let (host, high) = #if i32_lt (i32_add j 1i32) n {
+                        #let (host, b) = array_get host (i32_add j 1i32);
+                        (host, u32_from_i32 (i32_bits_from_f32 b))
+                    } #else { (host, 0u32) };
+                    #continue
+                        host
+                        (array_set packed (storage_word i input tiled) (u32_add low high))
+                        (i32_add i 1i32);
+                } #else {
+                    #break (host, packed);
+                };
+            };
+            (host, Result::ok HostWeight () (HostWeight::host input output n tiled packed))
+        }
+    }
+}
+// Checked inspection for bit-exact diagnostics; constructors remain private.
+#pub #fn host_word : (w : HostWeight) -> (index : i32) -> (HostWeight, Result u32 ()) {
+    #match w {
+        HostWeight::host input output n tiled data =>
+            {
+                #let (data, words) = array_len data;
+                #if i32_lt index 0i32 {
+                    (HostWeight::host input output n tiled data, Result::err u32 () ())
+                } #else #if i32_lt index words {
+                    #let (data, v) = array_get data (storage_word index input tiled);
+                    (HostWeight::host input output n tiled data, Result::ok u32 () v)
+                } #else { (HostWeight::host input output n tiled data, Result::err u32 () ()) }
+            },
+    }
+}
+#pub #fn host_free : (w : HostWeight) -> () {
+    #match w {
+        HostWeight::host _ _ _ _ data => array_free data,
+    }
+}
+#pub #fn host_unpack : (w : HostWeight) -> (HostWeight, ArrayVL f32) {
+    #match w {
+        HostWeight::host input output n tiled data =>
+            {
+                #let (data, out) = #loop
+                    (data : ArrayVL u32 = data)
+                    (out : ArrayVL f32 = arrayvl_new f32 n)
+                    (i : i32 = 0i32)
+                {
+                    #if i32_lt i n {
+                        #let (data, v) = array_get data (storage_word (i32_div i 2i32) input tiled);
+                        #continue
+                            data
+                            (
+                                array_set
+                                    out
+                                    i
+                                    (
+                                        unpack_word
+                                            v
+                                            (
+                                                bool_not
+                                                    (
+                                                        i32_eq
+                                                            (
+                                                                i32_sub
+                                                                    i
+                                                                    (i32_mul (i32_div i 2i32) 2i32)
+                                                            )
+                                                            0i32
+                                                    )
+                                            )
+                                    )
+                            )
+                            (i32_add i 1i32);
+                    } #else {
+                        #break (data, out);
+                    };
+                };
+                (HostWeight::host input output n tiled data, out)
+            },
+    }
+}
+#pub #fn upload : (w : HostWeight) -> Weight #with IO {
+    #match w {
+        HostWeight::host input output n tiled host =>
+            {
+                #let words = i32_div (i32_add n 1i32) 2i32;
+                #let (s, gpu) <- IO::arrayvlptx_new u32 words;
+                #let _ <- check s;
+                #let (host, gpu, s) <- IO::arrayvl_to_ptx host gpu words;
+                #let _ <- check s;
+                array_free host;
+                Weight::weight input output n tiled gpu
+            },
+    }
+}
+#pub #fn free : (w : Weight) -> () #with IO {
+    #match w {
+        Weight::weight _ _ _ _ gpu =>
+            {
+                #let _ <- IO::device_free gpu;
+                ()
+            },
+    }
+}
+#pub #fn project_checked : (x : Buffer) ->
+    (w : Weight) ->
+    (rows : i32) ->
+    (input : i32) ->
+    (output : i32) ->
+    (Buffer, Weight, Result Buffer ())
+    #with IO
+{
+    #match x {
+        Buffer::buffer xn x =>
+            {
+                #match w {
+                    Weight::weight wi wo n tiled w =>
+                        {
+                            #let valid = #if dim input {
+                                #if dim output {
+                                    #if i32_lt rows 1i32 { false } #else #if i32_gt rows 4096i32 {
+                                        false
+                                    } #else {
+                                        #if i32_eq wi input {
+                                            #if i32_eq wo output {
+                                                #if i32_eq n (i32_mul input output) {
+                                                    i32_eq xn (i32_mul rows input)
+                                                } #else { false }
+                                            } #else { false }
+                                        } #else { false }
+                                    }
+                                } #else { false }
+                            } #else { false };
+                            #if bool_not (bool_and valid (bool_not tiled)) {
+                                (
+                                    Buffer::buffer xn x,
+                                    Weight::weight wi wo n tiled w,
+                                    Result::err Buffer () ()
+                                )
+                            } #else {
+                                #let size = i32_mul rows output;
+                                #let (s, out) <- IO::arrayvlptx_new f32 size;
+                                #let _ <- check s;
+                                #let ((x, w, out, _, _, _), s) <- IO::cu_launch_typed
+                                    plamo-math::packed_ptx::packed_project
+                                    (x, w, out, rows, input, output)
+                                    (i32_div (i32_add size 3i32) 4i32)
+                                    1i32
+                                    1i32
+                                    128i32
+                                    1i32
+                                    1i32;
+                                #let _ <- check s;
+                                (
+                                    Buffer::buffer xn x,
+                                    Weight::weight wi wo n tiled w,
+                                    Result::ok Buffer () (Buffer::buffer size out)
+                                )
+                            }
+                        },
+                }
+            },
+    }
+}
+
+// Explicit experimental Tensor Core mode, sm_80+. Same owner and rejection contract.
+#pub #fn tensor_project_checked : (x : Buffer) ->
+    (w : Weight) ->
+    (rows : i32) ->
+    (input : i32) ->
+    (output : i32) ->
+    (Buffer, Weight, Result Buffer ())
+    #with IO
+{ tensor_project_mode x w rows input output false }
+
+#pub #fn tensor_down_project_checked : (x : Buffer) ->
+    (w : Weight) ->
+    (input : i32) ->
+    (output : i32) ->
+    (Buffer, Weight, Result Buffer ())
+    #with IO
+{ tensor_project_mode x w 1i32 input output true }
+
+#fn tensor_project_mode : (x : Buffer) ->
+    (w : Weight) ->
+    (rows : i32) ->
+    (input : i32) ->
+    (output : i32) ->
+    (split_k : bool) ->
+    (Buffer, Weight, Result Buffer ())
+    #with IO
+{
+    #match x {
+        Buffer::buffer xn x =>
+            {
+                #match w {
+                    Weight::weight wi wo n tiled w =>
+                        {
+                            #let valid = #if dim input {
+                                #if dim output {
+                                    #if i32_lt rows 1i32 { false } #else #if i32_gt rows 4096i32 {
+                                        false
+                                    } #else {
+                                        #if i32_eq wi input {
+                                            #if i32_eq wo output {
+                                                #if i32_eq n (i32_mul input output) {
+                                                    i32_eq xn (i32_mul rows input)
+                                                } #else { false }
+                                            } #else { false }
+                                        } #else { false }
+                                    }
+                                } #else { false }
+                            } #else { false };
+                            #if bool_not valid {
+                                (
+                                    Buffer::buffer xn x,
+                                    Weight::weight wi wo n tiled w,
+                                    Result::err Buffer () ()
+                                )
+                            } #else {
+                                #let size = i32_mul rows output;
+                                #let (s, out) <- IO::arrayvlptx_new f32 size;
+                                #let _ <- check s;
+                                #let (s, rounded) <- IO::arrayvlptx_new f32 (i32_mul xn 3i32);
+                                #let _ <- check s;
+                                #let ((x, rounded, _), s) <- IO::cu_launch_typed
+                                    plamo-math::tensor_ptx::round_input
+                                    (x, rounded, xn)
+                                    (i32_div (i32_add xn 127i32) 128i32)
+                                    1i32
+                                    1i32
+                                    128i32
+                                    1i32
+                                    1i32;
+                                #let _ <- check s;
+                                // The packed owner guarantees K16 alignment when tiled. Require four
+                                // complete N8 tiles and one row before selecting the four-warp kernel.
+                                #let (rounded, w, out, s) <- #if bool_and
+                                    (i32_eq rows 1i32)
+                                    (tiled_row_layout tiled output) {
+                                    #if bool_and split_k (i32_eq (i32_mod input 64i32) 0i32) {
+                                        #let ((rounded, w, out, _, _), s) <- IO::cu_launch_typed
+                                            plamo-math::tensor_ptx::bf16_mma_split_k_tiled_row
+                                            (rounded, w, out, output, input)
+                                            (i32_div output 8i32)
+                                            1i32
+                                            1i32
+                                            128i32
+                                            1i32
+                                            1i32;
+                                        (rounded, w, out, s)
+                                    } #else {
+                                        #let ((rounded, w, out, _, _), s) <- IO::cu_launch_typed
+                                            plamo-math::tensor_ptx::bf16_mma_tiled_row
+                                            (rounded, w, out, output, input)
+                                            (i32_div output 32i32)
+                                            1i32
+                                            1i32
+                                            128i32
+                                            1i32
+                                            1i32;
+                                        (rounded, w, out, s)
+                                    }
+                                } #else {
+                                    #let layout = #if tiled { 1i32 } #else { 0i32 };
+                                    #let ((rounded, w, out, _, _, _, _), s) <- IO::cu_launch_typed
+                                        plamo-math::tensor_ptx::bf16_mma
+                                        (rounded, w, out, rows, output, input, layout)
+                                        (i32_div (i32_add output 7i32) 8i32)
+                                        (i32_div (i32_add rows 15i32) 16i32)
+                                        1i32
+                                        32i32
+                                        1i32
+                                        1i32;
+                                    (rounded, w, out, s)
+                                };
+                                #let _ <- check s;
+                                #let _ <- IO::device_free rounded;
+                                (
+                                    Buffer::buffer xn x,
+                                    Weight::weight wi wo n tiled w,
+                                    Result::ok Buffer () (Buffer::buffer size out)
+                                )
+                            }
+                        },
+                }
+            },
+    }
+}
+
+#pub #fn geometry : (w : Weight) -> (Weight, i32, i32) {
+    #match w {
+        Weight::weight input output n tiled data =>
+            (Weight::weight input output n tiled data, input, output),
+    }
+}
+
+// Tiled owners already guarantee K16 alignment. Four complete N8 tiles make a block.
+#fn tiled_row_layout : (tiled : bool) -> (output : i32) -> bool {
+    bool_and tiled (i32_eq (i32_mod output 32i32) 0i32)
+}
+
+#pub #fn tiled_row_matches : (w : Weight) -> (input : i32) -> (output : i32) -> (Weight, bool) {
+    #match w {
+        Weight::weight wi wo n tiled data =>
+            {
+                #let matches = bool_and
+                    (tiled_row_layout tiled wo)
+                    (bool_and (i32_eq wi input) (i32_eq wo output));
+                (Weight::weight wi wo n tiled data, matches)
+            },
+    }
+}
+
+// Only the fixed, validated and losslessly expanded checkpoint vocabulary head
+// uses this contiguous layout. The temporary F32 owner is released on success.
+#pub #type PackedHead : Type[0] {
+    head : ArrayVLPTX u32 -> PackedHead,
+}
+#fn pack_head_words : (source : DeviceView f32) ->
+    (packed : DeviceView u32) ->
+    (DeviceView f32, DeviceView u32)
+    #with PTX
+{
+    #let i = i32_add (i32_mul ctaid_x 128i32) tid_x;
+    #let j = i32_mul i 2i32;
+    #let (source, a) <- device_get source j;
+    #let (source, b) <- device_get source (i32_add j 1i32);
+    #let low = u32_shr (u32_from_i32 (i32_bits_from_f32 a)) 16u32;
+    #let high = u32_shl (u32_shr (u32_from_i32 (i32_bits_from_f32 b)) 16u32) 16u32;
+    #let packed <- device_set packed i (u32_add low high);
+    (source, packed)
+}
+#compile_ptx pack_head_words #to pack_head_words_ptx;
+
+#pub #fn pack_expanded_head : (source : Buffer) -> PackedHead #with IO {
+    #match source {
+        Buffer::buffer n source =>
+            {
+                #if bool_not (i32_eq n 165150720i32) {
+                    #let _ <- IO::panic "fixed vocabulary head shape";
+                };
+                #let (status, packed) <- IO::arrayvlptx_new u32 82575360i32;
+                #let _ <- check status;
+                #let ((source, packed), status) <- IO::cu_launch_typed
+                    pack_head_words
+                    (source, packed)
+                    645120i32
+                    1i32
+                    1i32
+                    128i32
+                    1i32
+                    1i32;
+                #let _ <- check status;
+                #let _ <- IO::device_free source;
+                PackedHead::head packed
+            },
+    }
+}
+#pub #fn free_head : (head : PackedHead) -> () #with IO {
+    #match head {
+        PackedHead::head gpu =>
+            {
+                #let _ <- IO::device_free gpu;
+                ()
+            },
+    }
+}
+#pub #fn head_project : (x : Buffer) -> (head : PackedHead) -> (Buffer, PackedHead, Buffer)
+    #with IO
+{ head_project_with_entry x head plamo-math::ops::KernelEntry::per_call }
+#pub #fn head_project_with_entry : (x : Buffer) ->
+    (head : PackedHead) ->
+    (entry : plamo-math::ops::KernelEntry) ->
+    (Buffer, PackedHead, Buffer)
+    #with IO
+{
+    #match x {
+        Buffer::buffer n x =>
+            {
+                #match head {
+                    PackedHead::head head =>
+                        {
+                            #if bool_not (i32_eq n 1536i32) {
+                                #let _ <- IO::panic "fixed vocabulary head input";
+                            };
+                            #let (status, out) <- IO::arrayvlptx_new f32 107520i32;
+                            #let _ <- check status;
+                            #let ((x, head, out), status) <- #match entry {
+                                plamo-math::ops::KernelEntry::per_call =>
+                                    IO::cu_launch_typed
+                                        plamo-math::packed_ptx::bf16_head
+                                        (x, head, out)
+                                        26880i32
+                                        1i32
+                                        1i32
+                                        128i32
+                                        1i32
+                                        1i32,
+                                plamo-math::ops::KernelEntry::resident function =>
+                                    IO::cu_launch_loaded
+                                        plamo-math::packed_ptx::bf16_head
+                                        function
+                                        (x, head, out)
+                                        26880i32
+                                        1i32
+                                        1i32
+                                        128i32
+                                        1i32
+                                        1i32,
+                            };
+                            #let _ <- check status;
+                            (
+                                Buffer::buffer n x,
+                                PackedHead::head head,
+                                Buffer::buffer 107520i32 out
+                            )
+                        },
+                }
+            },
+    }
+}
+
+// Fixed gate/up matrix from the validated GPU BF16 checkpoint expansion.
+#pub #fn pack_expanded_gate_pairs : (source : Buffer) -> (Buffer, Weight) #with IO {
+    #match source {
+        Buffer::buffer n source =>
+            {
+                #if bool_not (i32_eq n 18874368i32) {
+                    #let _ <- IO::panic "fixed gate shape";
+                };
+                #let (status, packed) <- IO::arrayvlptx_new u32 9437184i32;
+                #let _ <- check status;
+                #let ((source, packed), status) <- IO::cu_launch_typed
+                    pack_head_words
+                    (source, packed)
+                    73728i32
+                    1i32
+                    1i32
+                    128i32
+                    1i32
+                    1i32;
+                #let _ <- check status;
+                (Buffer::buffer n source, Weight::weight 1536i32 12288i32 n false packed)
+            },
+    }
+}
+#pub #fn gate_pair_matches : (weight : Weight) -> (Weight, bool) {
+    #match weight {
+        Weight::weight wi wo n tiled data =>
+            {
+                #let valid = #if tiled { false } #else {
+                    #if i32_eq wi 1536i32 { i32_eq wo 12288i32 } #else { false }
+                };
+                (Weight::weight wi wo n tiled data, valid)
+            },
+    }
+}
+#pub #fn gate_pair_project : (x : Buffer) ->
+    (weight : Weight) ->
+    (kernel : plamo-math::ops::KernelEntry) ->
+    (Buffer, Weight, Result Buffer ())
+    #with IO
+{
+    #let (weight, valid) = gate_pair_matches weight;
+    #match x {
+        Buffer::buffer n x =>
+            {
+                #match weight {
+                    Weight::weight wi wo wn tiled data =>
+                        {
+                            #let valid = #if valid { i32_eq n 1536i32 } #else { false };
+                            #if bool_not valid {
+                                (
+                                    Buffer::buffer n x,
+                                    Weight::weight wi wo wn tiled data,
+                                    Result::err Buffer () ()
+                                )
+                            } #else {
+                                #let (status, out) <- IO::arrayvlptx_new f32 12288i32;
+                                #let _ <- check status;
+                                #let ((x, data, out), status) <- #match kernel {
+                                    plamo-math::ops::KernelEntry::per_call =>
+                                        IO::cu_launch_typed
+                                            plamo-math::packed_ptx::bf16_head
+                                            (x, data, out)
+                                            3072i32
+                                            1i32
+                                            1i32
+                                            128i32
+                                            1i32
+                                            1i32,
+                                    plamo-math::ops::KernelEntry::resident entry =>
+                                        IO::cu_launch_loaded
+                                            plamo-math::packed_ptx::bf16_head
+                                            entry
+                                            (x, data, out)
+                                            3072i32
+                                            1i32
+                                            1i32
+                                            128i32
+                                            1i32
+                                            1i32,
+                                };
+                                #let _ <- check status;
+                                (
+                                    Buffer::buffer n x,
+                                    Weight::weight wi wo wn tiled data,
+                                    Result::ok Buffer () (Buffer::buffer 12288i32 out)
+                                )
+                            }
+                        },
+                }
+            },
+    }
+}
+
+// The checked model block supplies fixed gate/up and down dimensions.
+#pub #fn paired_mlp : (x : Buffer) ->
+    (weight : Weight) ->
+    (down : Buffer) ->
+    (gate_entry : i64) ->
+    (swiglu_entry : i64) ->
+    (down_entry : i64) ->
+    (Buffer, Weight, Buffer, Buffer)
+    #with IO
+{
+    #match x {
+        Buffer::buffer xn x =>
+            {
+                #match weight {
+                    Weight::weight wi wo wn tiled gate =>
+                        {
+                            #match down {
+                                Buffer::buffer dn down =>
+                                    {
+                                        #let (status, up) <- IO::arrayvlptx_new f32 12288i32;
+                                        #let _ <- check status;
+                                        #let (status, activation) <- IO::arrayvlptx_new f32 6144i32;
+                                        #let _ <- check status;
+                                        #let (status, out) <- IO::arrayvlptx_new f32 1536i32;
+                                        #let _ <- check status;
+                                        #let ((x, gate, up, activation, down, out, _, _), status) <-
+                                            IO::cu_launch_loaded_sequence3
+                                                plamo-math::packed_ptx::mlp_gate
+                                                plamo-math::ptx::mlp_swiglu
+                                                plamo-math::inference_ptx::mlp_down
+                                                gate_entry
+                                                swiglu_entry
+                                                down_entry
+                                                (
+                                                    x,
+                                                    gate,
+                                                    up,
+                                                    activation,
+                                                    down,
+                                                    out,
+                                                    6144i32,
+                                                    1536i32
+                                                )
+                                                3072i32
+                                                48i32
+                                                384i32
+                                                128i32
+                                                1i32
+                                                1i32;
+                                        #let _ <- check status;
+                                        #let _ <- IO::device_free up;
+                                        #let _ <- IO::device_free activation;
+                                        (
+                                            Buffer::buffer xn x,
+                                            Weight::weight wi wo wn tiled gate,
+                                            Buffer::buffer dn down,
+                                            Buffer::buffer 1536i32 out
+                                        )
+                                    },
+                            }
+                        },
+                }
+            },
+    }
+}
+#pub #fn paired_mlp_with_pair_down : (x : Buffer) ->
+    (weight : Weight) ->
+    (down_weight : Weight) ->
+    (gate_entry : i64) ->
+    (swiglu_entry : i64) ->
+    (down_entry : i64) ->
+    (Buffer, Weight, Weight, Buffer)
+    #with IO
+{
+    #match x {
+        Buffer::buffer xn x =>
+            {
+                #match weight {
+                    Weight::weight wi wo wn tiled gate =>
+                        {
+                            #match down_weight {
+                                Weight::weight di do dn dt down =>
+                                    {
+                                        #let (status, up) <- IO::arrayvlptx_new f32 12288i32;
+                                        #let _ <- check status;
+                                        #let (status, activation) <- IO::arrayvlptx_new f32 6144i32;
+                                        #let _ <- check status;
+                                        #let (status, out) <- IO::arrayvlptx_new f32 1536i32;
+                                        #let _ <- check status;
+                                        #let ((x, gate, up, activation, down, out, _, _), status) <-
+                                            IO::cu_launch_loaded_sequence3
+                                                plamo-math::packed_ptx::mlp_gate_pair_down
+                                                plamo-math::ptx::mlp_swiglu_pair_down
+                                                plamo-math::packed_ptx::mlp_down_pair
+                                                gate_entry
+                                                swiglu_entry
+                                                down_entry
+                                                (
+                                                    x,
+                                                    gate,
+                                                    up,
+                                                    activation,
+                                                    down,
+                                                    out,
+                                                    6144i32,
+                                                    1536i32
+                                                )
+                                                3072i32
+                                                48i32
+                                                1536i32
+                                                128i32
+                                                1i32
+                                                1i32;
+                                        #let _ <- check status;
+                                        #let _ <- IO::device_free up;
+                                        #let _ <- IO::device_free activation;
+                                        (
+                                            Buffer::buffer xn x,
+                                            Weight::weight wi wo wn tiled gate,
+                                            Weight::weight di do dn dt down,
+                                            Buffer::buffer 1536i32 out
+                                        )
+                                    },
+                            }
+                        },
+                }
+            },
+    }
+}
+#pub #fn pack_expanded_down_pairs : (source : Buffer) -> (Buffer, Weight) #with IO {
+    #match source {
+        Buffer::buffer n source =>
+            {
+                #if bool_not (i32_eq n 9437184i32) {
+                    #let _ <- IO::panic "fixed down shape";
+                };
+                #let (status, packed) <- IO::arrayvlptx_new u32 4718592i32;
+                #let _ <- check status;
+                #let ((source, packed), status) <- IO::cu_launch_typed
+                    pack_head_words
+                    (source, packed)
+                    36864i32
+                    1i32
+                    1i32
+                    128i32
+                    1i32
+                    1i32;
+                #let _ <- check status;
+                (Buffer::buffer n source, Weight::weight 6144i32 1536i32 n false packed)
+            },
+    }
+}
+
+#pub #fn head_select : (x : Buffer) ->
+    (head : PackedHead) ->
+    (head_entry : i64) ->
+    (finish_entry : i64) ->
+    (Buffer, PackedHead, Result i32 ())
+    #with IO
+{
+    #match (x, head) {
+        (Buffer::buffer n x, PackedHead::head head) =>
+            {
+                #if bool_not (i32_eq n 1536i32) {
+                    #let _ <- IO::panic "fixed vocabulary head input";
+                };
+                #let (status, tiles) <- IO::arrayvlptx_new i32 6720i32;
+                #let _ <- check status;
+                #let (status, out) <- IO::arrayvlptx_new i32 1i32;
+                #let _ <- check status;
+                #let ((x, head, tiles, out), status) <- IO::cu_launch_loaded_sequence2
+                    plamo-math::packed_ptx::select_head
+                    plamo-math::greedy::select_finish
+                    head_entry
+                    finish_entry
+                    (x, head, tiles, out)
+                    3360i32
+                    1i32
+                    128i32
+                    1i32
+                    1i32;
+                #let _ <- check status;
+                #let _ <- IO::device_free tiles;
+                #let (out, host, status) <- IO::arrayvl_from_ptx out (arrayvl_new i32 1i32) 1i32;
+                #let _ <- check status;
+                #let _ <- IO::device_free out;
+                #let (host, id) = array_get host 0i32;
+                array_free host;
+                (
+                    Buffer::buffer n x,
+                    PackedHead::head head,
+                    #if i32_lt id 0i32 { Result::err i32 () () } #else { Result::ok i32 () id }
+                )
+            },
+    }
+}
+
+#pub #type TailEntries : Type[0] {
+    #pub individual : TailEntries,
+    sequence : i64 -> i64 -> i64 -> i64 -> i64 -> i64 -> i64 -> TailEntries,
+}
+#pub #type TailModules : Type[0] {
+    modules : i64 -> i64 -> i64 -> i64 -> i64 -> i64 -> i64 -> TailEntries -> TailModules,
+}
+#pub #fn tail_entries : (modules : TailModules) -> TailEntries {
+    #match modules {
+        TailModules::modules _ _ _ _ _ _ _ entries => entries,
+    }
+}
+#fn make_tail_entry : (loaded : (i32, i64)) ->
+    (name : std_core::primitive::static_bytes::StaticBytes) ->
+    (i64, i64)
+    #with IO
+{
+    #let (status, module) = loaded;
+    #let _ <- check status;
+    #let (status, entry) <- IO::cu_module_get_function module name;
+    #let _ <- check status;
+    (module, entry)
+}
+#pub #fn load_tail_modules : (unit : ()) -> TailModules #with IO {
+    #let loaded <- plamo-math::packed_ptx::load_tail_projection ();
+    #let (projection_module, projection_entry) <- make_tail_entry loaded "tail_projection";
+    #let loaded <- plamo-math::packed_ptx::load_tail_attention_residual ();
+    #let (attention_residual_module, attention_residual_entry) <- make_tail_entry
+        loaded
+        "tail_attention_residual";
+    #let loaded <- plamo-math::packed_ptx::load_tail_pre_mlp_norm ();
+    #let (pre_mlp_norm_module, pre_mlp_norm_entry) <- make_tail_entry loaded "tail_pre_mlp_norm";
+    #let loaded <- plamo-math::packed_ptx::load_tail_gate ();
+    #let (gate_module, gate_entry) <- make_tail_entry loaded "tail_gate";
+    #let loaded <- plamo-math::packed_ptx::load_tail_activation ();
+    #let (activation_module, activation_entry) <- make_tail_entry loaded "tail_activation";
+    #let loaded <- plamo-math::packed_ptx::load_tail_down ();
+    #let (down_module, down_entry) <- make_tail_entry loaded "tail_down";
+    #let loaded <- plamo-math::packed_ptx::load_tail_mlp_residual ();
+    #let (mlp_residual_module, mlp_residual_entry) <- make_tail_entry loaded "tail_mlp_residual";
+    TailModules::modules
+        projection_module
+        attention_residual_module
+        pre_mlp_norm_module
+        gate_module
+        activation_module
+        down_module
+        mlp_residual_module
+        (
+            TailEntries::sequence
+                projection_entry
+                attention_residual_entry
+                pre_mlp_norm_entry
+                gate_entry
+                activation_entry
+                down_entry
+                mlp_residual_entry
+        )
+}
+#pub #fn unload_tail_modules : (modules : TailModules) -> () #with IO {
+    #match modules {
+        TailModules::modules projection attention_residual pre_mlp_norm gate activation down
+            mlp_residual _ =>
+            {
+                #let status <- IO::cu_module_unload mlp_residual;
+                #let _ <- check status;
+                #let status <- IO::cu_module_unload down;
+                #let _ <- check status;
+                #let status <- IO::cu_module_unload activation;
+                #let _ <- check status;
+                #let status <- IO::cu_module_unload gate;
+                #let _ <- check status;
+                #let status <- IO::cu_module_unload pre_mlp_norm;
+                #let _ <- check status;
+                #let status <- IO::cu_module_unload attention_residual;
+                #let _ <- check status;
+                #let status <- IO::cu_module_unload projection;
+                #let _ <- check status;
+                ()
+            },
+    }
+}
+#pub #fn packed_layer_tail : (ctx : Buffer) ->
+    (op : Buffer) ->
+    (post : Buffer) ->
+    (x : Buffer) ->
+    (prem : Buffer) ->
+    (gate : Weight) ->
+    (down : Weight) ->
+    (postm : Buffer) ->
+    (width : i32) ->
+    (entries : TailEntries) ->
+    (Buffer, Buffer, Buffer, Buffer, Weight, Weight, Buffer, Buffer)
+    #with IO
+{
+    #match (ctx, op, post, x, prem, gate, down, postm) {
+        (
+            Buffer::buffer _ ctx,
+            Buffer::buffer opn op,
+            Buffer::buffer postn post,
+            Buffer::buffer xn x,
+            Buffer::buffer premn prem,
+            Weight::weight gi go gn gt gate,
+            Weight::weight di do dn dt down,
+            Buffer::buffer postmn postm
+        ) =>
+            {
+                #match entries {
+                    TailEntries::individual =>
+                        {
+                            #let _ <- IO::panic "missing packed layer tail entries";
+                        },
+                    TailEntries::sequence projection_entry attention_entry pre_entry gate_entry
+                        activation_entry down_entry post_entry =>
+                        {
+                            #let (status, projected) <- IO::arrayvlptx_new f32 1536i32;
+                            #let _ <- check status;
+                            #let (status, y) <- IO::arrayvlptx_new f32 1536i32;
+                            #let _ <- check status;
+                            #let (status, z) <- IO::arrayvlptx_new f32 1536i32;
+                            #let _ <- check status;
+                            #let (status, up) <- IO::arrayvlptx_new f32 12288i32;
+                            #let _ <- check status;
+                            #let (status, active) <- IO::arrayvlptx_new f32 6144i32;
+                            #let _ <- check status;
+                            #let (status, down_out) <- IO::arrayvlptx_new f32 1536i32;
+                            #let _ <- check status;
+                            #let (status, out) <- IO::arrayvlptx_new f32 1536i32;
+                            #let _ <- check status;
+                            #let
+                                (
+                                    (
+                                        ctx,
+                                        op,
+                                        projected,
+                                        post,
+                                        x,
+                                        y,
+                                        prem,
+                                        z,
+                                        gate,
+                                        up,
+                                        active,
+                                        down,
+                                        down_out,
+                                        postm,
+                                        out,
+                                        _
+                                    ),
+                                    status
+                                ) <- IO::cu_launch_loaded_sequence7
+                                    plamo-math::packed_ptx::tail_projection
+                                    plamo-math::packed_ptx::tail_attention_residual
+                                    plamo-math::packed_ptx::tail_pre_mlp_norm
+                                    plamo-math::packed_ptx::tail_gate
+                                    plamo-math::packed_ptx::tail_activation
+                                    plamo-math::packed_ptx::tail_down
+                                    plamo-math::packed_ptx::tail_mlp_residual
+                                    projection_entry
+                                    attention_entry
+                                    pre_entry
+                                    gate_entry
+                                    activation_entry
+                                    down_entry
+                                    post_entry
+                                    (
+                                        ctx,
+                                        op,
+                                        projected,
+                                        post,
+                                        x,
+                                        y,
+                                        prem,
+                                        z,
+                                        gate,
+                                        up,
+                                        active,
+                                        down,
+                                        down_out,
+                                        postm,
+                                        out,
+                                        width
+                                    )
+                                    384i32
+                                    1i32
+                                    1i32
+                                    3072i32
+                                    48i32
+                                    1536i32
+                                    1i32
+                                    128i32
+                                    1i32
+                                    1i32;
+                            #let _ <- check status;
+                            #let _ <- IO::device_free ctx;
+                            #let _ <- IO::device_free projected;
+                            #let _ <- IO::device_free y;
+                            #let _ <- IO::device_free z;
+                            #let _ <- IO::device_free up;
+                            #let _ <- IO::device_free active;
+                            #let _ <- IO::device_free down_out;
+                            (
+                                Buffer::buffer opn op,
+                                Buffer::buffer postn post,
+                                Buffer::buffer xn x,
+                                Buffer::buffer premn prem,
+                                Weight::weight gi go gn gt gate,
+                                Weight::weight di do dn dt down,
+                                Buffer::buffer postmn postm,
+                                Buffer::buffer 1536i32 out
+                            )
+                        },
+                }
+            },
+    }
+}
+#pub #fn has_tail_entries : (entries : TailEntries) -> bool {
+    #match entries {
+        TailEntries::individual => false,
+        TailEntries::sequence _ _ _ _ _ _ _ => true,
+    }
+}
+
+// Pack fixed checkpoint projections in row order, then release the expanded owner.
+#fn pack_expanded_projection_pairs : (source : Buffer) ->
+    (words : i32) ->
+    (grid : i32) ->
+    ArrayVLPTX u32
+    #with IO
+{
+    #match source {
+        Buffer::buffer n source =>
+            {
+                #if bool_not (i32_eq n (i32_mul words 2i32)) {
+                    #let _ <- IO::panic "fixed projection shape";
+                };
+                #let (status, packed) <- IO::arrayvlptx_new u32 words;
+                #let _ <- check status;
+                #let ((source, packed), status) <- IO::cu_launch_typed
+                    pack_head_words
+                    (source, packed)
+                    grid
+                    1i32
+                    1i32
+                    128i32
+                    1i32
+                    1i32;
+                #let _ <- check status;
+                #let _ <- IO::device_free source;
+                packed
+            },
+    }
+}
+#pub #fn pack_expanded_qkv_pairs : (source : Buffer) -> ArrayVLPTX u32 #with IO {
+    pack_expanded_projection_pairs source 1769472i32 13824i32
+}
+#pub #fn pack_expanded_output_pairs : (source : Buffer) -> ArrayVLPTX u32 #with IO {
+    pack_expanded_projection_pairs source 1572864i32 12288i32
+}
+
+// Marshal the combined launch while the validated packed weight owners remain private.
+#pub #fn uses_fused_context : (count : i32) -> bool { bool_not (i32_lt count 128i32) }
+
+#pub #fn launch_packed_layer : (input : ArrayVLPTX f32) ->
+    (weight : ArrayVLPTX u32) ->
+    (projection : ArrayVLPTX f32) ->
+    (q : ArrayVLPTX f32) ->
+    (k : ArrayVLPTX f32) ->
+    (v : ArrayVLPTX f32) ->
+    (qw : ArrayVLPTX f32) ->
+    (kw : ArrayVLPTX f32) ->
+    (qn : ArrayVLPTX f32) ->
+    (kn : ArrayVLPTX f32) ->
+    (oldk : ArrayVLPTX f32) ->
+    (oldv : ArrayVLPTX f32) ->
+    (nk : ArrayVLPTX f32) ->
+    (nv : ArrayVLPTX f32) ->
+    (table : ArrayVLPTX f32) ->
+    (qr : ArrayVLPTX f32) ->
+    (kr : ArrayVLPTX f32) ->
+    (score : ArrayVLPTX f32) ->
+    (prob : ArrayVLPTX f32) ->
+    (out : ArrayVLPTX f32) ->
+    (residual : ArrayVLPTX f32) ->
+    (pre : ArrayVLPTX f32) ->
+    (op : ArrayVLPTX u32) ->
+    (attn_projected : ArrayVLPTX f32) ->
+    (post : ArrayVLPTX f32) ->
+    (y : ArrayVLPTX f32) ->
+    (prem : ArrayVLPTX f32) ->
+    (z : ArrayVLPTX f32) ->
+    (gate : Weight) ->
+    (up : ArrayVLPTX f32) ->
+    (active : ArrayVLPTX f32) ->
+    (down : Weight) ->
+    (down_out : ArrayVLPTX f32) ->
+    (postm : ArrayVLPTX f32) ->
+    (layer_out : ArrayVLPTX f32) ->
+    (hidden : i32) ->
+    (heads : i32) ->
+    (used : i32) ->
+    (keep : i32) ->
+    (window : i32) ->
+    (width : i32) ->
+    (project_grid : i32) ->
+    (count : i32) ->
+    (rotation_grid : i32) ->
+    (score_grid : i32) ->
+    (parallel_path : bool) ->
+    (pre_norm_entry : i64) ->
+    (qkv_entry : i64) ->
+    (split_norm_entry : i64) ->
+    (append_entry : i64) ->
+    (rotate_entry : i64) ->
+    (scores_entry : i64) ->
+    (scalar_entry : i64) ->
+    (parallel_entry : i64) ->
+    (context_entry : i64) ->
+    (projection_entry : i64) ->
+    (attention_entry : i64) ->
+    (pre_entry : i64) ->
+    (gate_entry : i64) ->
+    (activation_entry : i64) ->
+    (down_entry : i64) ->
+    (post_entry : i64) ->
+    (row : i32) ->
+    (prefill_mode : i32) ->
+    (rotate_chunk_entry : i64) ->
+    (wait : bool) ->
+    (
+        ArrayVLPTX f32,
+        ArrayVLPTX u32,
+        ArrayVLPTX f32,
+        ArrayVLPTX f32,
+        ArrayVLPTX f32,
+        ArrayVLPTX f32,
+        ArrayVLPTX f32,
+        ArrayVLPTX f32,
+        ArrayVLPTX f32,
+        ArrayVLPTX f32,
+        ArrayVLPTX f32,
+        ArrayVLPTX f32,
+        ArrayVLPTX f32,
+        ArrayVLPTX f32,
+        ArrayVLPTX f32,
+        ArrayVLPTX f32,
+        ArrayVLPTX f32,
+        ArrayVLPTX f32,
+        ArrayVLPTX f32,
+        ArrayVLPTX f32,
+        ArrayVLPTX f32,
+        ArrayVLPTX f32,
+        ArrayVLPTX u32,
+        ArrayVLPTX f32,
+        ArrayVLPTX f32,
+        ArrayVLPTX f32,
+        ArrayVLPTX f32,
+        ArrayVLPTX f32,
+        Weight,
+        ArrayVLPTX f32,
+        ArrayVLPTX f32,
+        Weight,
+        ArrayVLPTX f32,
+        ArrayVLPTX f32,
+        ArrayVLPTX f32,
+        i32
+    )
+    #with IO
+{
+    #match (gate, down) {
+        (Weight::weight gi go gn gt gate, Weight::weight di do dn dt down) =>
+            {
+                #let fused_context = uses_fused_context count;
+                #let softmax_grid = #if fused_context {
+                    i32_mul heads (i32_div (i32_add count 63i32) 64i32)
+                } #else { heads };
+                #let context_grid = #if fused_context { heads } #else #if i32_lt count 256i32 {
+                    heads
+                } #else { i32_mul heads 4i32 };
+                #let
+                    (
+                        (
+                            input,
+                            weight,
+                            projection,
+                            q,
+                            k,
+                            v,
+                            qw,
+                            kw,
+                            qn,
+                            kn,
+                            oldk,
+                            oldv,
+                            nk,
+                            nv,
+                            table,
+                            qr,
+                            kr,
+                            score,
+                            prob,
+                            out,
+                            residual,
+                            pre,
+                            op,
+                            attn_projected,
+                            post,
+                            y,
+                            prem,
+                            z,
+                            gate,
+                            up,
+                            active,
+                            down,
+                            down_out,
+                            postm,
+                            layer_out,
+                            _,
+                            _,
+                            _,
+                            _,
+                            _,
+                            _,
+                            _
+                        ),
+                        status
+                    ) <- #if i32_eq prefill_mode 2i32 {
+                    IO::cu_launch_loaded_sequence5_wait
+                        plamo-math::inference_ptx::joined_pre_norm
+                        plamo-math::packed_ptx::joined_qkv
+                        plamo-math::inference_ptx::joined_split_norm
+                        plamo-math::inference_ptx::joined_append
+                        plamo-math::inference_ptx::joined_rotate_chunk
+                        pre_norm_entry
+                        qkv_entry
+                        split_norm_entry
+                        append_entry
+                        rotate_chunk_entry
+                        (
+                            input,
+                            weight,
+                            projection,
+                            q,
+                            k,
+                            v,
+                            qw,
+                            kw,
+                            qn,
+                            kn,
+                            oldk,
+                            oldv,
+                            nk,
+                            nv,
+                            table,
+                            qr,
+                            kr,
+                            score,
+                            prob,
+                            out,
+                            residual,
+                            pre,
+                            op,
+                            attn_projected,
+                            post,
+                            y,
+                            prem,
+                            z,
+                            gate,
+                            up,
+                            active,
+                            down,
+                            down_out,
+                            postm,
+                            layer_out,
+                            hidden,
+                            heads,
+                            used,
+                            keep,
+                            window,
+                            width,
+                            row
+                        )
+                        1i32
+                        project_grid
+                        (i32_add heads 2i32)
+                        count
+                        rotation_grid
+                        128i32
+                        1i32
+                        1i32
+                        wait
+                } #else #if i32_eq prefill_mode 1i32 {
+                    #if fused_context {
+                        IO::cu_launch_loaded_sequence10_wait
+                            plamo-math::inference_ptx::joined_pre_norm
+                            plamo-math::packed_ptx::joined_qkv
+                            plamo-math::inference_ptx::joined_split_norm
+                            plamo-math::inference_ptx::joined_append
+                            plamo-math::inference_ptx::joined_rotate
+                            plamo-math::inference_ptx::joined_softmax_context_tile
+                            plamo-math::inference_ptx::joined_softmax_context_merge
+                            plamo-math::packed_ptx::joined_projection
+                            plamo-math::packed_ptx::joined_attention_residual
+                            plamo-math::packed_ptx::joined_pre_mlp_norm
+                            pre_norm_entry
+                            qkv_entry
+                            split_norm_entry
+                            append_entry
+                            rotate_entry
+                            parallel_entry
+                            context_entry
+                            projection_entry
+                            attention_entry
+                            pre_entry
+                            (
+                                input,
+                                weight,
+                                projection,
+                                q,
+                                k,
+                                v,
+                                qw,
+                                kw,
+                                qn,
+                                kn,
+                                oldk,
+                                oldv,
+                                nk,
+                                nv,
+                                table,
+                                qr,
+                                kr,
+                                score,
+                                prob,
+                                out,
+                                residual,
+                                pre,
+                                op,
+                                attn_projected,
+                                post,
+                                y,
+                                prem,
+                                z,
+                                gate,
+                                up,
+                                active,
+                                down,
+                                down_out,
+                                postm,
+                                layer_out,
+                                hidden,
+                                heads,
+                                used,
+                                keep,
+                                window,
+                                width,
+                                row
+                            )
+                            1i32
+                            project_grid
+                            (i32_add heads 2i32)
+                            count
+                            rotation_grid
+                            softmax_grid
+                            context_grid
+                            384i32
+                            1i32
+                            1i32
+                            128i32
+                            1i32
+                            1i32
+                            wait
+                    } #else {
+                        IO::cu_launch_loaded_sequence11_wait
+                            plamo-math::inference_ptx::joined_pre_norm
+                            plamo-math::packed_ptx::joined_qkv
+                            plamo-math::inference_ptx::joined_split_norm
+                            plamo-math::inference_ptx::joined_append
+                            plamo-math::inference_ptx::joined_rotate
+                            plamo-math::inference_ptx::joined_scores
+                            plamo-math::inference_ptx::joined_parallel
+                            plamo-math::inference_ptx::joined_context
+                            plamo-math::packed_ptx::joined_projection
+                            plamo-math::packed_ptx::joined_attention_residual
+                            plamo-math::packed_ptx::joined_pre_mlp_norm
+                            pre_norm_entry
+                            qkv_entry
+                            split_norm_entry
+                            append_entry
+                            rotate_entry
+                            scores_entry
+                            (#if parallel_path { parallel_entry } #else { scalar_entry })
+                            context_entry
+                            projection_entry
+                            attention_entry
+                            pre_entry
+                            (
+                                input,
+                                weight,
+                                projection,
+                                q,
+                                k,
+                                v,
+                                qw,
+                                kw,
+                                qn,
+                                kn,
+                                oldk,
+                                oldv,
+                                nk,
+                                nv,
+                                table,
+                                qr,
+                                kr,
+                                score,
+                                prob,
+                                out,
+                                residual,
+                                pre,
+                                op,
+                                attn_projected,
+                                post,
+                                y,
+                                prem,
+                                z,
+                                gate,
+                                up,
+                                active,
+                                down,
+                                down_out,
+                                postm,
+                                layer_out,
+                                hidden,
+                                heads,
+                                used,
+                                keep,
+                                window,
+                                width,
+                                row
+                            )
+                            1i32
+                            project_grid
+                            (i32_add heads 2i32)
+                            count
+                            rotation_grid
+                            score_grid
+                            (#if parallel_path { softmax_grid } #else { score_grid })
+                            context_grid
+                            384i32
+                            1i32
+                            1i32
+                            128i32
+                            1i32
+                            1i32
+                            wait
+                    }
+                } #else #if fused_context {
+                    IO::cu_launch_loaded_sequence14_wait
+                        plamo-math::inference_ptx::joined_pre_norm
+                        plamo-math::packed_ptx::joined_qkv
+                        plamo-math::inference_ptx::joined_split_norm
+                        plamo-math::inference_ptx::joined_append
+                        plamo-math::inference_ptx::joined_rotate
+                        plamo-math::inference_ptx::joined_softmax_context_tile
+                        plamo-math::inference_ptx::joined_softmax_context_merge
+                        plamo-math::packed_ptx::joined_projection
+                        plamo-math::packed_ptx::joined_attention_residual
+                        plamo-math::packed_ptx::joined_pre_mlp_norm
+                        plamo-math::packed_ptx::joined_gate
+                        plamo-math::packed_ptx::joined_activation
+                        plamo-math::packed_ptx::joined_down
+                        plamo-math::packed_ptx::joined_mlp_residual
+                        pre_norm_entry
+                        qkv_entry
+                        split_norm_entry
+                        append_entry
+                        rotate_entry
+                        parallel_entry
+                        context_entry
+                        projection_entry
+                        attention_entry
+                        pre_entry
+                        gate_entry
+                        activation_entry
+                        down_entry
+                        post_entry
+                        (
+                            input,
+                            weight,
+                            projection,
+                            q,
+                            k,
+                            v,
+                            qw,
+                            kw,
+                            qn,
+                            kn,
+                            oldk,
+                            oldv,
+                            nk,
+                            nv,
+                            table,
+                            qr,
+                            kr,
+                            score,
+                            prob,
+                            out,
+                            residual,
+                            pre,
+                            op,
+                            attn_projected,
+                            post,
+                            y,
+                            prem,
+                            z,
+                            gate,
+                            up,
+                            active,
+                            down,
+                            down_out,
+                            postm,
+                            layer_out,
+                            hidden,
+                            heads,
+                            used,
+                            keep,
+                            window,
+                            width,
+                            row
+                        )
+                        1i32
+                        project_grid
+                        (i32_add heads 2i32)
+                        count
+                        rotation_grid
+                        softmax_grid
+                        context_grid
+                        384i32
+                        1i32
+                        1i32
+                        3072i32
+                        48i32
+                        1536i32
+                        1i32
+                        128i32
+                        1i32
+                        1i32
+                        wait
+                } #else #if parallel_path {
+                    IO::cu_launch_loaded_sequence15_wait
+                        plamo-math::inference_ptx::joined_pre_norm
+                        plamo-math::packed_ptx::joined_qkv
+                        plamo-math::inference_ptx::joined_split_norm
+                        plamo-math::inference_ptx::joined_append
+                        plamo-math::inference_ptx::joined_rotate
+                        plamo-math::inference_ptx::joined_scores
+                        plamo-math::inference_ptx::joined_parallel
+                        plamo-math::inference_ptx::joined_context
+                        plamo-math::packed_ptx::joined_projection
+                        plamo-math::packed_ptx::joined_attention_residual
+                        plamo-math::packed_ptx::joined_pre_mlp_norm
+                        plamo-math::packed_ptx::joined_gate
+                        plamo-math::packed_ptx::joined_activation
+                        plamo-math::packed_ptx::joined_down
+                        plamo-math::packed_ptx::joined_mlp_residual
+                        pre_norm_entry
+                        qkv_entry
+                        split_norm_entry
+                        append_entry
+                        rotate_entry
+                        scores_entry
+                        parallel_entry
+                        context_entry
+                        projection_entry
+                        attention_entry
+                        pre_entry
+                        gate_entry
+                        activation_entry
+                        down_entry
+                        post_entry
+                        (
+                            input,
+                            weight,
+                            projection,
+                            q,
+                            k,
+                            v,
+                            qw,
+                            kw,
+                            qn,
+                            kn,
+                            oldk,
+                            oldv,
+                            nk,
+                            nv,
+                            table,
+                            qr,
+                            kr,
+                            score,
+                            prob,
+                            out,
+                            residual,
+                            pre,
+                            op,
+                            attn_projected,
+                            post,
+                            y,
+                            prem,
+                            z,
+                            gate,
+                            up,
+                            active,
+                            down,
+                            down_out,
+                            postm,
+                            layer_out,
+                            hidden,
+                            heads,
+                            used,
+                            keep,
+                            window,
+                            width,
+                            row
+                        )
+                        1i32
+                        project_grid
+                        (i32_add heads 2i32)
+                        count
+                        rotation_grid
+                        score_grid
+                        softmax_grid
+                        context_grid
+                        384i32
+                        1i32
+                        1i32
+                        3072i32
+                        48i32
+                        1536i32
+                        1i32
+                        128i32
+                        1i32
+                        1i32
+                        wait
+                } #else {
+                    IO::cu_launch_loaded_sequence15_wait
+                        plamo-math::inference_ptx::joined_pre_norm
+                        plamo-math::packed_ptx::joined_qkv
+                        plamo-math::inference_ptx::joined_split_norm
+                        plamo-math::inference_ptx::joined_append
+                        plamo-math::inference_ptx::joined_rotate
+                        plamo-math::inference_ptx::joined_scores
+                        plamo-math::inference_ptx::joined_scalar
+                        plamo-math::inference_ptx::joined_context
+                        plamo-math::packed_ptx::joined_projection
+                        plamo-math::packed_ptx::joined_attention_residual
+                        plamo-math::packed_ptx::joined_pre_mlp_norm
+                        plamo-math::packed_ptx::joined_gate
+                        plamo-math::packed_ptx::joined_activation
+                        plamo-math::packed_ptx::joined_down
+                        plamo-math::packed_ptx::joined_mlp_residual
+                        pre_norm_entry
+                        qkv_entry
+                        split_norm_entry
+                        append_entry
+                        rotate_entry
+                        scores_entry
+                        scalar_entry
+                        context_entry
+                        projection_entry
+                        attention_entry
+                        pre_entry
+                        gate_entry
+                        activation_entry
+                        down_entry
+                        post_entry
+                        (
+                            input,
+                            weight,
+                            projection,
+                            q,
+                            k,
+                            v,
+                            qw,
+                            kw,
+                            qn,
+                            kn,
+                            oldk,
+                            oldv,
+                            nk,
+                            nv,
+                            table,
+                            qr,
+                            kr,
+                            score,
+                            prob,
+                            out,
+                            residual,
+                            pre,
+                            op,
+                            attn_projected,
+                            post,
+                            y,
+                            prem,
+                            z,
+                            gate,
+                            up,
+                            active,
+                            down,
+                            down_out,
+                            postm,
+                            layer_out,
+                            hidden,
+                            heads,
+                            used,
+                            keep,
+                            window,
+                            width,
+                            row
+                        )
+                        1i32
+                        project_grid
+                        (i32_add heads 2i32)
+                        count
+                        rotation_grid
+                        score_grid
+                        score_grid
+                        context_grid
+                        384i32
+                        1i32
+                        1i32
+                        3072i32
+                        48i32
+                        1536i32
+                        1i32
+                        128i32
+                        1i32
+                        1i32
+                        wait
+                };
+                (
+                    input,
+                    weight,
+                    projection,
+                    q,
+                    k,
+                    v,
+                    qw,
+                    kw,
+                    qn,
+                    kn,
+                    oldk,
+                    oldv,
+                    nk,
+                    nv,
+                    table,
+                    qr,
+                    kr,
+                    score,
+                    prob,
+                    out,
+                    residual,
+                    pre,
+                    op,
+                    attn_projected,
+                    post,
+                    y,
+                    prem,
+                    z,
+                    Weight::weight gi go gn gt gate,
+                    up,
+                    active,
+                    Weight::weight di do dn dt down,
+                    down_out,
+                    postm,
+                    layer_out,
+                    status
+                )
+            },
+    }
+}
+
+#pub #fn prefill_mlp : (chunk : plamo-math::prefill::Chunk) ->
+    (gate : Weight) ->
+    (down : Weight) ->
+    (post : Buffer) ->
+    (gpu : plamo-math::prefill::Entries) ->
+    (wait : bool) ->
+    (plamo-math::prefill::Chunk, Weight, Weight, Buffer)
+    #with IO
+{
+    #match (gate, down) {
+        (Weight::weight gi go gn gt g, Weight::weight di do dn dt d) =>
+            {
+                #let (chunk, g, d, post) <- plamo-math::prefill::mlp chunk g d post gpu wait;
+                (chunk, Weight::weight gi go gn gt g, Weight::weight di do dn dt d, post)
+            },
+    }
+}
+
+// Long-prefill projections keep the linear BF16 checkpoint
+// owner for decode and diagnostics. Its additional FP16 layout belongs to
+// the calling block.
+#pub #fn prepack_prefix_weight : (w : Weight) ->
+    (entry : i64) ->
+    (input : i32) ->
+    (output : i32) ->
+    (Weight, Option (ArrayVLPTX f32))
+    #with IO
+{
+    #match w {
+        Weight::weight wi wo n tiled data =>
+            {
+                #let eligible = bool_and
+                    (bool_not tiled)
+                    (bool_and (i32_eq wi input) (i32_eq wo output));
+                #if bool_and eligible (i32_eq n (i32_mul input output)) {
+                    // Each packed word contains two logical elements. A CTA packs 128
+                    // vectors of four words, without a per-vector bounds guard.
+                    #let words = i32_div n 2i32;
+                    #let (status, cached) <- IO::arrayvlptx_new f32 words;
+                    #if i32_eq status 0i32 {
+                        #let ((data, cached, _, _), status) <- IO::cu_launch_loaded_sequence1_wait
+                            plamo-math::tensor_ptx::pack_prefill_weights
+                            entry
+                            (data, cached, (i32_div input 2i32), 1i32)
+                            (i32_div words 512i32)
+                            128i32
+                            1i32
+                            1i32
+                            false;
+                        #if i32_eq status 0i32 {
+                            (
+                                Weight::weight wi wo n tiled data,
+                                Option::some (ArrayVLPTX f32) cached
+                            )
+                        } #else {
+                            #let _ <- IO::device_free cached;
+                            (Weight::weight wi wo n tiled data, Option::none (ArrayVLPTX f32))
+                        }
+                    } #else {
+                        #let _ <- IO::device_free cached;
+                        (Weight::weight wi wo n tiled data, Option::none (ArrayVLPTX f32))
+                    }
+                } #else { (Weight::weight wi wo n tiled data, Option::none (ArrayVLPTX f32)) }
+            },
+    }
+}
+
+#pub #fn prefix_mlp : (chunk : plamo-math::prefix::Chunk) ->
+    (gate : Weight) ->
+    (down : Weight) ->
+    (post : Buffer) ->
+    (gpu : plamo-math::prefix::Entries) ->
+    (count : i32) ->
+    (layer : i32) ->
+    (gate_cache : Option (ArrayVLPTX f32)) ->
+    (down_cache : Option (ArrayVLPTX f32)) ->
+    (
+        plamo-math::prefix::Chunk,
+        Weight,
+        Weight,
+        Buffer,
+        Option (ArrayVLPTX f32),
+        Option (ArrayVLPTX f32)
+    )
+    #with IO
+{
+    #match (gate, down) {
+        (Weight::weight gi go gn gt g, Weight::weight di do dn dt d) =>
+            {
+                #let (chunk, g, d, post, gate_cache, down_cache) <-
+                    plamo-math::prefix::mlp_with_weight_cache
+                        chunk
+                        g
+                        d
+                        post
+                        gpu
+                        count
+                        layer
+                        gate_cache
+                        down_cache;
+                (
+                    chunk,
+                    Weight::weight gi go gn gt g,
+                    Weight::weight di do dn dt d,
+                    post,
+                    gate_cache,
+                    down_cache
+                )
+            },
+    }
+}

@@ -1,0 +1,6 @@
+{
+    "name": "rc-array-trap-vec-boundary",
+    "felis-bin-entrypoints": [
+        "src/rc-array-trap-vec-boundary.fe"
+    ]
+}

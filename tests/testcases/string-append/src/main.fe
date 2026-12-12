@@ -1,0 +1,178 @@
+#use std_core::string::String;
+#use std_core::string::string_new;
+#use std_core::string::string_from_static;
+#use std_core::string::string_append_static;
+#use std_core::string::string_append_string;
+#use std_core::string::string_len;
+#use std_core::string::string_capacity;
+#use std_core::string::string_get_u8;
+#use std_core::string::string_free;
+#use std_core::string::string_from_arrayvl;
+#use std_core::primitive::array::ArrayVL;
+#use std_core::primitive::array::arrayvl_new;
+#use std_core::primitive::array::array_set;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_gte;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::bool::bool_and;
+#use std_core::primitive::static_bytes::StaticBytes;
+#use std_core::primitive::static_bytes::static_bytes_get;
+#use std_core::primitive::static_bytes::static_bytes_len;
+#use std_core::io::IO;
+#entrypoint main;
+
+#fn equal_static : (value : String) -> (expected : StaticBytes) -> bool {
+    #let (value, len) = string_len value;
+    #let (value, ok) = #loop
+        (value : String = value)
+        (i : i32 = 0i32)
+        (ok : bool = i32_eq len (static_bytes_len expected))
+    {
+        #if i32_gte i len {
+            #break (value, ok);
+        };
+        #let (value, byte) = string_get_u8 value i;
+        #continue
+            value
+            (i32_add i 1i32)
+            (bool_and ok (std_core::primitive::u8::u8_eq byte (static_bytes_get expected i)));
+    };
+    string_free value;
+    ok
+}
+
+#fn check : (capacity : i32) ->
+    (prefix : StaticBytes) ->
+    (suffix : StaticBytes) ->
+    (expected : StaticBytes) ->
+    (expected_capacity : i32) ->
+    bool {
+    #let dest = string_append_static (string_new capacity) prefix;
+    #let dest = string_append_static dest suffix;
+    #let (dest, actual_capacity) = string_capacity dest;
+    #let bytes_ok = equal_static dest expected;
+    #let a = bool_and (i32_eq actual_capacity expected_capacity) bytes_ok;
+    #let dest = string_append_static (string_new capacity) prefix;
+    // Leave unused source capacity to verify that append neither copies nor loses it.
+    #let source = string_append_static (string_new 32i32) suffix;
+    #let (source, old_capacity) = string_capacity source;
+    #let (dest, source) = string_append_string dest source;
+    #let (dest, actual_capacity) = string_capacity dest;
+    #let (source, new_capacity) = string_capacity source;
+    #let bytes_ok = equal_static dest expected;
+    #let b = bool_and (i32_eq actual_capacity expected_capacity) bytes_ok;
+    #let bytes_ok = equal_static source suffix;
+    #let c = bool_and (i32_eq old_capacity new_capacity) bytes_ok;
+    bool_and a (bool_and b c)
+}
+
+#fn binary : (unused : ()) -> bool {
+    #let source = arrayvl_new u8 256i32;
+    #let source = #loop (source : ArrayVL u8 = source) (i : i32 = 0i32) {
+        #if i32_gte i 256i32 {
+            #break source;
+        };
+        #let source = array_set source i (std_core::primitive::u8::u8_from_i32 i);
+        #continue source (i32_add i 1i32);
+    };
+    #let (dest, source) = string_append_string
+        (string_from_static "pre")
+        (string_from_arrayvl source 256i32);
+    #let (dest, len) = string_len dest;
+    #let (dest, source, ok) = #loop
+        (dest : String = dest)
+        (source : String = source)
+        (i : i32 = 0i32)
+        (ok : bool = i32_eq len 259i32)
+    {
+        #if i32_gte i 256i32 {
+            #break (dest, source, ok);
+        };
+        #let (dest, a) = string_get_u8 dest (i32_add i 3i32);
+        #let (source, b) = string_get_u8 source i;
+        #let expected = std_core::primitive::u8::u8_from_i32 i;
+        #continue
+            dest
+            source
+            (i32_add i 1i32)
+            (
+                bool_and
+                    ok
+                    (
+                        bool_and
+                            (std_core::primitive::u8::u8_eq a expected)
+                            (std_core::primitive::u8::u8_eq b expected)
+                    )
+            );
+    };
+    #let (dest, prefix_ok) = #loop (dest : String = dest) (i : i32 = 0i32) (ok : bool = true) {
+        #if i32_gte i 3i32 {
+            #break (dest, ok);
+        };
+        #let (dest, byte) = string_get_u8 dest i;
+        #continue
+            dest
+            (i32_add i 1i32)
+            (bool_and ok (std_core::primitive::u8::u8_eq byte (static_bytes_get "pre" i)));
+    };
+    string_free dest;
+    string_free source;
+    bool_and ok prefix_ok
+}
+
+#fn main : () #with IO {
+    #if check 0i32 "" "" "" 0i32 { () } #else {
+        #let _ : () <- IO::sys_exit 1i32;
+        ()
+    };
+    #if check 8i32 "" "" "" 8i32 { () } #else {
+        #let _ : () <- IO::sys_exit 2i32;
+        ()
+    };
+    #if check 8i32 "abc" "" "abc" 8i32 { () } #else {
+        #let _ : () <- IO::sys_exit 3i32;
+        ()
+    };
+    #if check 8i32 "" "abc" "abc" 8i32 { () } #else {
+        #let _ : () <- IO::sys_exit 4i32;
+        ()
+    };
+    #if check 8i32 "ab" "c" "abc" 8i32 { () } #else {
+        #let _ : () <- IO::sys_exit 5i32;
+        ()
+    };
+    #if check 3i32 "ab" "c" "abc" 3i32 { () } #else {
+        #let _ : () <- IO::sys_exit 6i32;
+        ()
+    };
+    #if check 0i32 "a" "bcdefghi" "abcdefghi" 16i32 { () } #else {
+        #let _ : () <- IO::sys_exit 7i32;
+        ()
+    };
+    #if check 1i32 "a" "bc" "abc" 4i32 { () } #else {
+        #let _ : () <- IO::sys_exit 8i32;
+        ()
+    };
+    #if check 8i32 "abc" "defgh" "abcdefgh" 8i32 { () } #else {
+        #let _ : () <- IO::sys_exit 9i32;
+        ()
+    };
+    #if check 8i32 "abc" "defghi" "abcdefghi" 16i32 { () } #else {
+        #let _ : () <- IO::sys_exit 10i32;
+        ()
+    };
+    #if check 0i32 "日本" "語🙂" "日本語🙂" 16i32 { () } #else {
+        #let _ : () <- IO::sys_exit 11i32;
+        ()
+    };
+    #if check 0i32 "a\0" "b\0" "a\0b\0" 4i32 { () } #else {
+        #let _ : () <- IO::sys_exit 12i32;
+        ()
+    };
+    #if binary () { () } #else {
+        #let _ : () <- IO::sys_exit 99i32;
+        ()
+    };
+    #let _ : () <- IO::sys_exit 0i32;
+    ()
+}

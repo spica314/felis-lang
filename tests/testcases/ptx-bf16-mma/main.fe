@@ -1,0 +1,53 @@
+#use std_core::ptx::PTX;
+#use std_core::ptx::DeviceView;
+#use std_core::ptx::device_get;
+#use std_core::ptx::device_set;
+#use std_core::ptx::lane_id;
+#use std_core::ptx::mma_bf16;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_mul;
+#use std_core::primitive::f32::f32_from_bits_i32;
+#use std_core::primitive::i32::i32_bits_from_f32;
+#use std_core::primitive::u32::u32_from_i32;
+#use std_core::primitive::i32::i32_from_u32;
+#fn kernel : (v : DeviceView u32) -> DeviceView u32 #with PTX {
+    // Per lane: A0[4], B0[2], A1[4], B1[2], C/output[4].
+    #let offset = i32_mul lane_id 16i32;
+    #let (v, x0) <- device_get v (i32_add offset 0i32);
+    #let (v, x1) <- device_get v (i32_add offset 1i32);
+    #let (v, x2) <- device_get v (i32_add offset 2i32);
+    #let (v, x3) <- device_get v (i32_add offset 3i32);
+    #let (v, x4) <- device_get v (i32_add offset 4i32);
+    #let (v, x5) <- device_get v (i32_add offset 5i32);
+    #let (v, x6) <- device_get v (i32_add offset 6i32);
+    #let (v, x7) <- device_get v (i32_add offset 7i32);
+    #let (v, x8) <- device_get v (i32_add offset 8i32);
+    #let (v, x9) <- device_get v (i32_add offset 9i32);
+    #let (v, x10) <- device_get v (i32_add offset 10i32);
+    #let (v, x11) <- device_get v (i32_add offset 11i32);
+    #let (v, x12) <- device_get v (i32_add offset 12i32);
+    #let (v, x13) <- device_get v (i32_add offset 13i32);
+    #let (v, x14) <- device_get v (i32_add offset 14i32);
+    #let (v, x15) <- device_get v (i32_add offset 15i32);
+    #let a = (x0, x1, x2, x3);
+    #let b = (x4, x5);
+    #let aa = (x6, x7, x8, x9);
+    #let bb = (x10, x11);
+    #let c =
+        (
+            f32_from_bits_i32 (i32_from_u32 x12),
+            f32_from_bits_i32 (i32_from_u32 x13),
+            f32_from_bits_i32 (i32_from_u32 x14),
+            f32_from_bits_i32 (i32_from_u32 x15)
+        );
+    #let d <- mma_bf16 a b c;
+    #let (d0, d1, d2, d3) <- mma_bf16 aa bb d;
+    #let v <- device_set v (i32_add offset 12i32) (u32_from_i32 (i32_bits_from_f32 d0));
+    #let v <- device_set v (i32_add offset 13i32) (u32_from_i32 (i32_bits_from_f32 d1));
+    #let v <- device_set v (i32_add offset 14i32) (u32_from_i32 (i32_bits_from_f32 d2));
+    #let v <- device_set v (i32_add offset 15i32) (u32_from_i32 (i32_bits_from_f32 d3));
+    v
+}
+#compile_ptx kernel #to code #with sm_80;
+#entrypoint main;
+#fn main : () { () }

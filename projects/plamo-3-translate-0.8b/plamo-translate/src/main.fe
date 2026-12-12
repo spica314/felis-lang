@@ -1,0 +1,371 @@
+// Experimental single-request native Felis/CUDA translation, no framework call.
+// Arguments: PLT2 CHECKPOINT TARGET SOURCE_LANG_OR_DASH MAX_NEW INPUT_FILE [--diagnostics] [--prefill-output-residual] [--cpu-weights|--tensor-core|--tensor-core-down]
+#use std_core::io::IO;
+#use std_core::result::Result;
+#use std_core::primitive::array::ArrayVL;
+#use std_core::primitive::array::arrayvl_new;
+#use std_core::primitive::array::array_get;
+#use std_core::primitive::array::array_set;
+#use std_core::primitive::array::array_free;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_lt;
+#use std_core::primitive::i32::i32_gt;
+#use std_core::primitive::bool::bool_not;
+#use std_core::string::String;
+#use std_core::string::string_len;
+#use std_core::string::string_get_u8;
+#use std_core::string::string_free;
+#use std_core::string::string_from_static;
+#use std_core::path::pathbuf_new;
+#use std_core::path::pathbuf_push;
+#use plamo-math::session::Generation;
+#entrypoint main;
+#fn require : (ok : bool) -> () #with IO {
+    #if bool_not ok {
+        #let _ <- IO::panic "invalid translation request\n";
+    };
+    ()
+}
+#fn cuda : (status : i32) -> () #with IO {
+    #if bool_not (i32_eq status 0i32) {
+        #let _ <- IO::panic "translation CUDA failure\n";
+    };
+    ()
+}
+#fn bytes : (s : String) -> (ArrayVL u8, i32) {
+    #let (s, n) = string_len s;
+    #let (s, a) = #loop (s : String = s) (a : ArrayVL u8 = arrayvl_new u8 n) (i : i32 = 0i32) {
+        #if i32_eq i n {
+            #break (s, a);
+        };
+        #let (s, b) = string_get_u8 s i;
+        #continue s (array_set a i b) (i32_add i 1i32);
+    };
+    string_free s;
+    (a, n)
+}
+#fn count : (s : String) -> i32 #with IO {
+    #let (s, n) = string_len s;
+    #let _ <- require (#if i32_lt n 1i32 { false } #else { bool_not (i32_gt n 2i32) });
+    #let (s, r) = std_core::integer_text::parse_i32_decimal s 0i32 n;
+    string_free s;
+    #let n <- #match r {
+        Result::ok _ _ n => n,
+        Result::err _ _ _ =>
+            {
+                #let _ <- IO::panic "MAX_NEW must be 1..64\n";
+            },
+    };
+    #let _ <- require (#if i32_lt n 1i32 { false } #else { bool_not (i32_gt n 64i32) });
+    n
+}
+// Build diagnostics on the CPU; write only after device/session cleanup.
+#fn diagnostic_ids : (ids : ArrayVL i32) ->
+    (n : i32) ->
+    (enabled : bool) ->
+    (ArrayVL i32, ArrayVL u8, i32)
+    #with IO
+{
+    #if bool_not enabled { (ids, arrayvl_new u8 0i32, 0i32) } #else {
+        #let out = array_set
+            (
+                array_set
+                    (array_set (array_set (arrayvl_new u8 512i32) 0i32 105u8) 1i32 100u8)
+                    2i32
+                    115u8
+            )
+            3i32
+            61u8;
+        #loop (ids : ArrayVL i32 = ids) (out : ArrayVL u8 = out) (i : i32 = 0i32) (p : i32 = 4i32) {
+            #if i32_eq i n {
+                #break (ids, out, p);
+            };
+            #let (ids, id) = array_get ids i;
+            #let (out, r) = std_core::integer_text::write_i32_decimal_into out p id;
+            #let length <- #match r {
+                Result::ok _ _ n => n,
+                Result::err _ _ _ =>
+                    {
+                        #let _ <- IO::panic "diagnostic capacity invariant";
+                    },
+            };
+            #let p = i32_add p length;
+            #let out = array_set out p (#if i32_eq (i32_add i 1i32) n { 10u8 } #else { 44u8 });
+            #continue ids out (i32_add i 1i32) (i32_add p 1i32);
+        }
+    }
+}
+#fn main : () #with IO {
+    #let argc <- IO::argc ();
+    #let _ <- require (#if i32_lt argc 7i32 { false } #else { bool_not (i32_gt argc 14i32) });
+    #let (diagnostic, mode, residual, gate_cache, down_cache, module_cache, scratch_cache) <- #loop
+        (index : i32 = 7i32)
+        (diagnostic : bool = false)
+        (mode : i32 = 0i32)
+        (residual : bool = false)
+        (gate_cache : bool = false)
+        (down_cache : bool = false)
+        (module_cache : bool = false)
+        (scratch_cache : bool = false)
+    {
+        #if i32_eq index argc {
+            #break (diagnostic, mode, residual, gate_cache, down_cache, module_cache, scratch_cache);
+        };
+        #let flag <- IO::arg index;
+        #let (flag, label, is_diagnostic) = std_core::string::mark_string_eq
+            flag
+            (string_from_static "--diagnostics");
+        string_free label;
+        #let (flag, label, is_tensor) = std_core::string::mark_string_eq
+            flag
+            (string_from_static "--tensor-core");
+        string_free label;
+        #let (flag, label, is_down) = std_core::string::mark_string_eq
+            flag
+            (string_from_static "--tensor-core-down");
+        string_free label;
+        #let (flag, label, is_cpu) = std_core::string::mark_string_eq
+            flag
+            (string_from_static "--cpu-weights");
+        string_free label;
+        #let (flag, label, is_residual) = std_core::string::mark_string_eq
+            flag
+            (string_from_static "--prefill-output-residual");
+        string_free label;
+        #let (flag, label, is_gate_cache) = std_core::string::mark_string_eq
+            flag
+            (string_from_static "--prefill-gate-cache");
+        string_free label;
+        #let (flag, label, is_down_cache) = std_core::string::mark_string_eq
+            flag
+            (string_from_static "--prefill-down-cache");
+        string_free label;
+        #let (flag, label, is_module_cache) = std_core::string::mark_string_eq
+            flag
+            (string_from_static "--prefill-module-cache");
+        string_free label;
+        #let (flag, label, is_scratch_cache) = std_core::string::mark_string_eq
+            flag
+            (string_from_static "--prefill-scratch-cache");
+        string_free flag;
+        string_free label;
+        #if i32_eq is_diagnostic 1i32 {
+            #let _ <- require (bool_not diagnostic);
+            #continue
+                (i32_add index 1i32)
+                true
+                mode
+                residual
+                gate_cache
+                down_cache
+                module_cache
+                scratch_cache;
+        } #else #if i32_eq is_tensor 1i32 {
+            #let _ <- require (i32_eq mode 0i32);
+            #continue
+                (i32_add index 1i32)
+                diagnostic
+                1i32
+                residual
+                gate_cache
+                down_cache
+                module_cache
+                scratch_cache;
+        } #else #if i32_eq is_down 1i32 {
+            #let _ <- require (i32_eq mode 0i32);
+            #continue
+                (i32_add index 1i32)
+                diagnostic
+                2i32
+                residual
+                gate_cache
+                down_cache
+                module_cache
+                scratch_cache;
+        } #else #if i32_eq is_cpu 1i32 {
+            #let _ <- require (i32_eq mode 0i32);
+            #continue
+                (i32_add index 1i32)
+                diagnostic
+                3i32
+                residual
+                gate_cache
+                down_cache
+                module_cache
+                scratch_cache;
+        } #else #if i32_eq is_residual 1i32 {
+            #let _ <- require (bool_not residual);
+            #continue
+                (i32_add index 1i32)
+                diagnostic
+                mode
+                true
+                gate_cache
+                down_cache
+                module_cache
+                scratch_cache;
+        } #else #if i32_eq is_gate_cache 1i32 {
+            #let _ <- require (bool_not gate_cache);
+            #continue
+                (i32_add index 1i32)
+                diagnostic
+                mode
+                residual
+                true
+                down_cache
+                module_cache
+                scratch_cache;
+        } #else #if i32_eq is_down_cache 1i32 {
+            #let _ <- require (bool_not down_cache);
+            #continue
+                (i32_add index 1i32)
+                diagnostic
+                mode
+                residual
+                gate_cache
+                true
+                module_cache
+                scratch_cache;
+        } #else #if i32_eq is_module_cache 1i32 {
+            #let _ <- require (bool_not module_cache);
+            #continue
+                (i32_add index 1i32)
+                diagnostic
+                mode
+                residual
+                gate_cache
+                down_cache
+                true
+                scratch_cache;
+        } #else #if i32_eq is_scratch_cache 1i32 {
+            #let _ <- require (bool_not scratch_cache);
+            #continue
+                (i32_add index 1i32)
+                diagnostic
+                mode
+                residual
+                gate_cache
+                down_cache
+                module_cache
+                true;
+        } #else {
+            #let _ <- IO::panic "invalid translation option\n";
+        };
+    };
+    #let target <- IO::arg 3i32;
+    #let (target, tn) = bytes target;
+    #let from <- IO::arg 4i32;
+    #let (from, dash, is_dash) = std_core::string::mark_string_eq from (string_from_static "-");
+    string_free dash;
+    #let has_from = bool_not (i32_eq is_dash 1i32);
+    #let (from, fn) = bytes from;
+    #let fn = #if has_from { fn } #else { 0i32 };
+    #let requested <- IO::arg 5i32;
+    #let requested <- count requested;
+    #let input <- IO::arg 6i32;
+    #let (source, n) <- plamo-tokenizer::io::read_bytes input 4096i32;
+    #let (source, target, from, prompt, pn) = plamo-pfml3::prompt_checked
+        source
+        n
+        target
+        tn
+        from
+        fn
+        has_from
+        4096i32;
+    array_free source;
+    array_free target;
+    array_free from;
+    #let _ <- require (bool_not (i32_lt pn 0i32));
+    #let tokenizer <- IO::arg 1i32;
+    #let tokenizer <- plamo-tokenizer::tokenizer_load tokenizer;
+    #let (tokenizer, prompt, ids, n) = plamo-tokenizer::encode_checked
+        tokenizer
+        prompt
+        pn
+        2048i32
+        false;
+    array_free prompt;
+    #let _ <- require (plamo-math::session::budget_fits n requested 2048i32);
+    // Validate all request bytes, languages, tokenization and budget before CUDA/model load.
+    #let path <- IO::arg 2i32;
+    #let p = pathbuf_new 4096i32;
+    #let (p, path) = pathbuf_push p path;
+    string_free path;
+    #let s <- IO::cu_init 0i32;
+    #let _ <- cuda s;
+    #let (s, device) <- IO::cu_device_get 0i32;
+    #let _ <- cuda s;
+    #let (s, ctx) <- IO::cu_ctx_create_v2 0i32 device;
+    #let _ <- cuda s;
+    #let r <- #if i32_eq mode 2i32 { plamo-math::session::load_tensor_down_checked p 2048i32 } #else
+        #if i32_eq mode 1i32 { plamo-math::session::load_gpu_tensor_checked p 2048i32 } #else #if
+        i32_eq mode 3i32 { plamo-math::session::load_checked p 2048i32 } #else {
+        plamo-math::session::load_gpu_checked p 2048i32
+    };
+    #let model <- #match r {
+        Result::ok _ _ m => m,
+        Result::err _ _ _ =>
+            {
+                #let _ <- IO::panic "checkpoint load failed\n";
+            },
+    };
+    #let model <- #if residual { model } #else #if i32_lt n 512i32 { model } #else {
+        plamo-math::session::prepack_prefill_weights model gate_cache down_cache
+    };
+    #let model = #if module_cache { plamo-math::session::cache_prefill_modules model } #else {
+        model
+    };
+    #let model = #if scratch_cache { plamo-math::session::cache_prefill_scratch model } #else {
+        model
+    };
+    #let (model, ids, r) <- #if residual {
+        plamo-math::session::generate_checked_with_output_residual model ids n requested true
+    } #else { plamo-math::session::generate_checked model ids n requested };
+    array_free ids;
+    #let generated <- #match r {
+        Result::ok _ _ g => g,
+        Result::err _ _ _ =>
+            {
+                #let _ <- IO::panic "generation failed\n";
+            },
+    };
+    #let (tokenizer, out, size, reason, diagnostics, dn) <- #match generated {
+        Generation::generated ids n reason =>
+            {
+                #let (ids, diagnostics, dn) <- diagnostic_ids ids n diagnostic;
+                #let (tokenizer, ids, out, size) = plamo-tokenizer::decode_checked
+                    tokenizer
+                    ids
+                    n
+                    65536i32
+                    true;
+                array_free ids;
+                (tokenizer, out, size, reason, diagnostics, dn)
+            },
+    };
+    #let _ <- plamo-math::session::session_free model;
+    plamo-tokenizer::tokenizer_free tokenizer;
+    #let s <- IO::cu_ctx_destroy_v2 ctx;
+    #let _ <- cuda s;
+    #let _ <- require (bool_not (i32_lt size 0i32));
+    // Only generated tokens are decoded; prompt/template bytes never reach stdout.
+    // Release both host output owners before checking either write failure.
+    #let stdout <- IO::stdout;
+    #let (out, written) <- IO::sys_write stdout out size;
+    array_free out;
+    #let err <- IO::stderr;
+    #let (diagnostics, dwritten) <- IO::sys_write err diagnostics dn;
+    array_free diagnostics;
+    #if bool_not (i32_eq written size) {
+        #let _ <- IO::panic "short text output\n";
+    };
+    #let _ <- require (i32_eq dwritten dn);
+    #if i32_eq reason 2i32 {
+        #let _ <- IO::sys_write err "stop=eos\n" 9i32;
+    } #else {
+        #let _ <- IO::sys_write err "stop=length\n" 12i32;
+    };
+    ()
+}

@@ -1,0 +1,154 @@
+#use #package::queue::Buffer;
+#use #package::queue::QueueModel;
+#use #package::queue::Snapshot;
+#use finite_model::IncompleteReason;
+#use finite_model::Outcome;
+#use finite_model::Report;
+#use finite_model::TraceStep;
+#use finite_model::Violation;
+#use finite_model::check;
+#use finite_model::trace_free;
+#use finite_model::trace_len;
+#use finite_model::trace_next;
+#use std_core::io::IO;
+#use std_core::option::Option;
+#use std_core::primitive::bool::bool;
+#use std_core::primitive::bool::bool_and;
+#use std_core::primitive::bool::false;
+#use std_core::primitive::bool::true;
+#use std_core::primitive::i32::i32;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::static_bytes::StaticBytes;
+#use std_core::string::string_eq;
+#use std_core::string::string_free;
+#use std_core::string::string_from_static;
+
+#fn bytes_equal : (a : StaticBytes) -> (b : StaticBytes) -> bool {
+    #let (a, b, equal) = string_eq (string_from_static a) (string_from_static b);
+    string_free a;
+    string_free b;
+    equal
+}
+
+#fn complete : (capacity : i32) -> (lifo : bool) -> (expected : i32) -> bool {
+    #let report = check QueueModel (QueueModel::settings capacity lifo) expected;
+    #match report {
+        Report::report _ _ _ visited outcome =>
+            {
+                #match outcome {
+                    Outcome::complete _ => i32_eq visited expected,
+                    Outcome::counterexample _ _ _ trace =>
+                        {
+                            trace_free QueueModel trace;
+                            false
+                        },
+                    Outcome::incomplete _ _ => false,
+                }
+            },
+    }
+}
+
+#fn operation : (step : Option (TraceStep QueueModel)) ->
+    (token : i32) ->
+    (name : StaticBytes) ->
+    (bool, Option Snapshot) {
+    #match step {
+        Option::some _ (TraceStep::step _ action _ (QueueModel::state state)) =>
+            {
+                #let same_token = #match action.argument {
+                    Option::some _ item => i32_eq item token,
+                    Option::none _ => false,
+                };
+                (bool_and same_token (bytes_equal action.name name), Option::some Snapshot state)
+            },
+        _ => (false, Option::none Snapshot),
+    }
+}
+
+#fn last_state_ok : (state : Option Snapshot) -> bool {
+    #match state {
+        Option::some _ state =>
+            {
+                #let pending = #match state.buffer {
+                    Buffer::one item => i32_eq item 0i32,
+                    _ => false,
+                };
+                bool_and
+                    pending
+                    (bool_and (i32_eq state.received 1i32) (i32_eq state.last_received 1i32))
+            },
+        Option::none _ => false,
+    }
+}
+
+#fn lifo_fails : (unit : ()) -> bool {
+    #let report = check QueueModel (QueueModel::settings 2i32 true) 16i32;
+    #let (visited, outcome) = #match report {
+        Report::report _ _ _ visited outcome => (visited, outcome),
+    };
+    #match outcome {
+        Outcome::counterexample _ (Violation::invariant name) _ trace =>
+            {
+                #let (trace, length) = trace_len QueueModel trace;
+                #let (trace, first) = trace_next QueueModel trace;
+                #let (trace, second) = trace_next QueueModel trace;
+                #let (trace, third) = trace_next QueueModel trace;
+                trace_free QueueModel trace;
+                #let (enqueued_first, _) = operation first 0i32 "enqueue";
+                #let (enqueued_second, _) = operation second 1i32 "enqueue";
+                #let (removed_newest, state) = operation third 1i32 "dequeue";
+                #let named = bytes_equal name "fifo_order";
+                #let path_ok = bool_and
+                    enqueued_first
+                    (bool_and enqueued_second (bool_and removed_newest (last_state_ok state)));
+                bool_and
+                    (i32_eq visited 6i32)
+                    (bool_and (i32_eq length 3i32) (bool_and named path_ok))
+            },
+        Outcome::counterexample _ _ _ trace =>
+            {
+                trace_free QueueModel trace;
+                false
+            },
+        Outcome::complete _ => false,
+        Outcome::incomplete _ _ => false,
+    }
+}
+
+#fn invalid_capacity : (unit : ()) -> bool {
+    #let report = check QueueModel (QueueModel::settings 3i32 false) 16i32;
+    #match report {
+        Report::report _ _ _ visited outcome =>
+            {
+                #match outcome {
+                    Outcome::incomplete _ (IncompleteReason::evaluation_error _) =>
+                        i32_eq visited 0i32,
+                    Outcome::counterexample _ _ _ trace =>
+                        {
+                            trace_free QueueModel trace;
+                            false
+                        },
+                    Outcome::complete _ => false,
+                    Outcome::incomplete _ _ => false,
+                }
+            },
+    }
+}
+
+#fn expect : (ok : bool) -> (failure_code : i32) -> () #with IO {
+    #if ok {} #else {
+        #let _ <- IO::sys_exit failure_code;
+    };
+    ()
+}
+
+#entrypoint main;
+
+#fn main : () #with IO {
+    #let _ <- expect (complete 1i32 false 7i32) 31i32;
+    #let _ <- expect (complete 2i32 false 9i32) 32i32;
+    #let _ <- expect (complete 1i32 true 7i32) 33i32;
+    #let _ <- expect (lifo_fails ()) 34i32;
+    #let _ <- expect (invalid_capacity ()) 35i32;
+    ()
+}

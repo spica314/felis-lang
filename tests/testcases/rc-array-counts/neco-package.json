@@ -1,0 +1,6 @@
+{
+    "name": "rc-array-counts",
+    "felis-bin-entrypoints": [
+        "src/rc-array-counts.fe"
+    ]
+}

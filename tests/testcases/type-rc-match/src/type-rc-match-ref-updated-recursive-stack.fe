@@ -36,32 +36,35 @@
 #fn reduce_stack : (stack : Stack) -> (value : StackJson) -> StackJson {
     #match stack {
         Stack::empty => value,
-        Stack::cons frame rest => {
-            #let value = apply_frame frame value;
-            reduce_stack rest value
-        },
+        Stack::cons frame rest =>
+            {
+                #let value = apply_frame frame value;
+                reduce_stack rest value
+            },
     }
 }
 
 #fn string_score : (text : StackJsonString) -> i32 {
     #match text {
         StackJsonString::stack_string_empty => 0i32,
-        StackJsonString::stack_string_cons byte tail => {
-            #let _ = string_score tail;
-            byte
-        },
+        StackJsonString::stack_string_cons byte tail =>
+            {
+                #let _ = string_score tail;
+                byte
+            },
     }
 }
 
 #fn object_score : (entries : StackJsonObject) -> i32 {
     #match entries {
         StackJsonObject::stack_object_empty => 0i32,
-        StackJsonObject::stack_object_cons key value rest => {
-            #let _ = string_score key;
-            #let _ = json_score value;
-            #let _ = object_score rest;
-            1i32
-        },
+        StackJsonObject::stack_object_cons key value rest =>
+            {
+                #let _ = string_score key;
+                #let _ = json_score value;
+                #let _ = object_score rest;
+                1i32
+            },
     }
 }
 
@@ -69,10 +72,11 @@
     #match value {
         StackJson::stack_null => 0i32,
         StackJson::stack_string text => string_score text,
-        StackJson::stack_object entries => {
-            #let _ = object_score entries;
-            i32_add 2i32 2i32
-        },
+        StackJson::stack_object entries =>
+            {
+                #let _ = object_score entries;
+                i32_add 2i32 2i32
+            },
     }
 }
 

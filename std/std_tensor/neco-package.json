@@ -1,0 +1,12 @@
+{
+    "name": "std_tensor",
+    "felis-lib-entrypoint": "src/lib.fe",
+    "dependencies": {
+        "std_core": {
+            "workspace": true
+        },
+        "std_math": {
+            "workspace": true
+        }
+    }
+}

@@ -1,0 +1,1356 @@
+ownership-resources 1
+# Deterministic explicit stack programs. Depth is a test parameter, not a model bound.
+case depth_pack_1 accept normal
+fresh
+copy
+pack
+unpack
+discard
+drop
+endcase
+case depth_record_1 accept normal
+fresh
+copy
+record
+unpack
+discard
+drop
+endcase
+case depth_left_1 accept normal
+fresh
+left o
+unleft
+drop
+endcase
+case depth_pack_2 accept normal
+fresh
+copy
+pack
+copy
+pack
+unpack
+discard
+unpack
+discard
+drop
+endcase
+case depth_record_2 accept normal
+fresh
+copy
+record
+copy
+record
+unpack
+discard
+unpack
+discard
+drop
+endcase
+case depth_left_2 accept normal
+fresh
+left o
+left o
+unleft
+unleft
+drop
+endcase
+case depth_pack_4 accept normal
+fresh
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+drop
+endcase
+case depth_record_4 accept normal
+fresh
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+drop
+endcase
+case depth_left_4 accept normal
+fresh
+left o
+left o
+left o
+left o
+unleft
+unleft
+unleft
+unleft
+drop
+endcase
+case depth_pack_8 accept normal
+fresh
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+drop
+endcase
+case depth_record_8 accept normal
+fresh
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+drop
+endcase
+case depth_left_8 accept normal
+fresh
+left o
+left o
+left o
+left o
+left o
+left o
+left o
+left o
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+drop
+endcase
+case depth_pack_16 accept normal
+fresh
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+drop
+endcase
+case depth_record_16 accept normal
+fresh
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+drop
+endcase
+case depth_left_16 accept normal
+fresh
+left o
+left o
+left o
+left o
+left o
+left o
+left o
+left o
+left o
+left o
+left o
+left o
+left o
+left o
+left o
+left o
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+drop
+endcase
+case depth_pack_32 accept normal
+fresh
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+drop
+endcase
+case depth_record_32 accept normal
+fresh
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+drop
+endcase
+case depth_left_32 accept normal
+fresh
+left o
+left o
+left o
+left o
+left o
+left o
+left o
+left o
+left o
+left o
+left o
+left o
+left o
+left o
+left o
+left o
+left o
+left o
+left o
+left o
+left o
+left o
+left o
+left o
+left o
+left o
+left o
+left o
+left o
+left o
+left o
+left o
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+drop
+endcase
+case depth_pack_64 accept normal
+fresh
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+copy
+pack
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+drop
+endcase
+case depth_record_64 accept normal
+fresh
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+copy
+record
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+unpack
+discard
+drop
+endcase
+case depth_left_64 accept normal
+fresh
+left o
+left o
+left o
+left o
+left o
+left o
+left o
+left o
+left o
+left o
+left o
+left o
+left o
+left o
+left o
+left o
+left o
+left o
+left o
+left o
+left o
+left o
+left o
+left o
+left o
+left o
+left o
+left o
+left o
+left o
+left o
+left o
+left o
+left o
+left o
+left o
+left o
+left o
+left o
+left o
+left o
+left o
+left o
+left o
+left o
+left o
+left o
+left o
+left o
+left o
+left o
+left o
+left o
+left o
+left o
+left o
+left o
+left o
+left o
+left o
+left o
+left o
+left o
+left o
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+unleft
+drop
+endcase

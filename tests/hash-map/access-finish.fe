@@ -1,0 +1,79 @@
+#use std_core::collections::hash_map::HashMap;
+#use std_core::collections::hash_map::hash_map_new;
+#use std_core::collections::hash_map::hash_map_with_capacity;
+#use std_core::collections::hash_map::hash_map_len;
+#use std_core::collections::hash_map::hash_map_capacity;
+#use std_core::collections::hash_map::hash_map_insert;
+#use std_core::collections::hash_map::hash_map_remove;
+#use std_core::collections::hash_map::hash_map_contains_key;
+#use std_core::collections::hash_map::hash_map_pop_entry;
+#use std_core::collections::hash_map::hash_map_free_empty;
+#use std_core::option::Option;
+#use std_core::io::IO;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_lt;
+#use std_core::primitive::bool::bool;
+#use std_core::primitive::bool::bool_and;
+#use std_core::primitive::bool::true;
+#use std_core::primitive::bool::false;
+#use std_core::collections::hash_map::hash_map_get_clone;
+#use std_core::collections::hash_map::hash_map_clear;
+#use std_core::collections::hash_map::hash_map_free;
+#use std_core::finish::Finish;
+#use std_core::string::String;
+#use std_core::string::string_from_static;
+#use std_core::string::string_free;
+#use std_core::string::string_eq;
+#use std_core::key::KeyEq;
+#use std_core::key::KeyHash;
+#use std_core::primitive::u64::u64;
+#use std_core::primitive::u32::u32;
+#use std_core::primitive::u8::u8;
+#use std_core::primitive::i64::i64;
+#struct Key : Type[0] { name : String, }
+#struct Value : Type[0] { text : String, }
+#impl KeyEq Key { #fn key_eq : (a : Key) -> (b : Key) -> (Key,Key,bool) {
+ #let Key { name = a } = a; #let Key { name = b } = b;
+ #let (a,b,equal) = string_eq a b; (Key {name = a},Key {name = b},equal)
+} }
+#impl KeyHash Key { #fn key_hash : (a : Key) -> (Key,u64) { (a,7u64) } }
+#impl Finish Key { #fn finish : (a : Key) -> () { #let Key {name = name} = a; string_free name } }
+#impl Finish Value { #fn finish : (a : Value) -> () { #let Value {text = text} = a; string_free text } }
+#fn dispose : (pair : Option (Key,Value)) -> () {
+ #match pair { Option::none _ => (), Option::some _ pair => { #let (k,v) = pair; Finish::finish Key k; Finish::finish Value v; }, }
+}
+// Typechecked even though unused: no hash/equality/Clone is needed for termination.
+#fn terminate : (k : Type[0]) -> (v : Type[0]) -> (m : HashMap k v) -> () #requires Finish k #requires Finish v { hash_map_free k v m }
+#entrypoint main;
+#fn main : () #with IO {
+ #let m = hash_map_new Key Value ();
+#let (m,p) = hash_map_insert Key Value m (Key {name = string_from_static "k0"}) (Value {text = string_from_static "v0"}); dispose p;
+#let (m,p) = hash_map_insert Key Value m (Key {name = string_from_static "k1"}) (Value {text = string_from_static "v1"}); dispose p;
+#let (m,p) = hash_map_insert Key Value m (Key {name = string_from_static "k2"}) (Value {text = string_from_static "v2"}); dispose p;
+#let (m,p) = hash_map_insert Key Value m (Key {name = string_from_static "k3"}) (Value {text = string_from_static "v3"}); dispose p;
+#let (m,p) = hash_map_insert Key Value m (Key {name = string_from_static "k4"}) (Value {text = string_from_static "v4"}); dispose p;
+#let (m,p) = hash_map_insert Key Value m (Key {name = string_from_static "k5"}) (Value {text = string_from_static "v5"}); dispose p;
+#let (m,q,p) = hash_map_remove Key Value m (Key {name = string_from_static "k0"}); Finish::finish Key q; dispose p;
+ #let (m,capacity) = hash_map_capacity Key Value m;
+ #let m = hash_map_clear Key Value m;
+ #let m = hash_map_clear Key Value m;
+ #let (m,n) = hash_map_len Key Value m;
+ #let (m,after) = hash_map_capacity Key Value m;
+ #let (m,p) = hash_map_insert Key Value m (Key {name = string_from_static "again"}) (Value {text = string_from_static "alive"}); dispose p;
+ terminate Key Value m;
+ #let m = hash_map_new Key i32 ();
+ #let (m,p) = hash_map_insert Key i32 m (Key {name = string_from_static "key"}) 37i32;
+ #match p {Option::none _ => (), Option::some _ pair => { #let (k,v) = pair; Finish::finish Key k; },};
+ #let (m,q,p) = hash_map_get_clone Key i32 m (Key {name = string_from_static "key"}); Finish::finish Key q;
+ #let key_ok = #match p {Option::none _ => false, Option::some _ v => i32_eq v 37i32,};
+ hash_map_free Key i32 m;
+ #let m = hash_map_new i32 i32 ();
+ #let (m,p) = hash_map_insert i32 i32 m 1i32 2i32;
+ #let (m,q,value) = hash_map_get_clone i32 i32 m 1i32;
+ #let good = #match value {Option::none _ => false, Option::some _ v => i32_eq v 2i32,};
+ hash_map_free i32 i32 m;
+ hash_map_free i32 i32 (hash_map_new i32 i32 ());
+ Finish::finish i64 1i64; Finish::finish u8 1u8; Finish::finish u32 1u32; Finish::finish u64 1u64; Finish::finish bool true;
+ #let _ <- IO::sys_exit (#if bool_and key_ok (bool_and good (bool_and (i32_eq n 0i32) (i32_eq after capacity))) {37i32} #else {99i32}); ()
+}

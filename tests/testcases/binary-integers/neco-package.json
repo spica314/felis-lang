@@ -1,0 +1,6 @@
+{
+    "name": "binary-integers",
+    "felis-bin-entrypoints": [
+        "src/binary-integers.fe"
+    ]
+}

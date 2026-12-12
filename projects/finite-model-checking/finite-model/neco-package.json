@@ -1,0 +1,4 @@
+{
+    "name": "finite_model",
+    "felis-lib-entrypoint": "src/lib.fe"
+}

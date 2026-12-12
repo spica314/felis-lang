@@ -1,0 +1,7 @@
+{
+  "name": "libraries-nul",
+  "native-link-mode": "libc-start",
+  "native-libraries": [
+    "m\u0000"
+  ]
+}

@@ -1,0 +1,404 @@
+#use #package::Action;
+#use #package::IncompleteReason;
+#use #package::Model;
+#use #package::Node;
+#use #package::Outcome;
+#use #package::Trace;
+#use #package::TraceStep;
+#use #package::Violation;
+#use #package::explore_reachable;
+#use #package::find_state;
+#use #package::free_copy_vec;
+#use #package::get_node;
+#use #package::invalid_state_limit;
+#use #package::node_fields;
+#use #package::prepend_tree_path;
+#use #package::read_copy_slot;
+#use #package::trace_free;
+#use std_core::Copy;
+#use std_core::option::Option;
+#use std_core::result::Result;
+#use std_core::owned_vec::OwnedVec;
+#use std_core::owned_vec::owned_vec_len;
+#use std_core::owned_vec::owned_vec_new;
+#use std_core::owned_vec::owned_vec_pop;
+#use std_core::owned_vec::owned_vec_push;
+#use std_core::owned_vec::owned_vec_replace;
+#use std_core::primitive::bool::bool;
+#use std_core::primitive::bool::bool_not;
+#use std_core::primitive::bool::false;
+#use std_core::primitive::bool::true;
+#use std_core::primitive::i32::i32;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_lt;
+#use std_core::primitive::i32::i32_sub;
+#use std_core::primitive::static_bytes::StaticBytes;
+#use std_core::primitive::u64::u64;
+#use std_core::primitive::u64::u64_add;
+#use std_core::primitive::u64::u64_eq;
+
+// A goal satisfies a request at the same state, so callers give it precedence.
+#pub #type ResponseState : Type[0] {
+    #pub goal : ResponseState,
+    #pub request : ResponseState,
+    #pub other : ResponseState,
+}
+
+#pub #trait Response : (s : Type[0]) -> Type[0] {
+    classify : s -> s -> Result ResponseState StaticBytes,
+}
+
+#pub #type Cycle : (s : Type[0]) -> Type[0] {
+    #pub transitions : (s : Type[0]) -> Trace s -> Cycle s,
+    #pub terminal_stutter : (s : Type[0]) -> Cycle s,
+}
+
+#pub #type Lasso : (s : Type[0]) -> Type[0] {
+    // Initial state, trace to request, trace from request to loop entry, loop.
+    #pub lasso : (s : Type[0]) -> s -> Trace s -> Trace s -> Cycle s -> Lasso s,
+}
+
+#pub #fn lasso_free : (s : Type[0]) -> (lasso : Lasso s) -> () #requires Copy s {
+    #match lasso {
+        Lasso::lasso _ _ to_request to_loop cycle =>
+            {
+                trace_free s to_request;
+                trace_free s to_loop;
+                #match cycle {
+                    Cycle::transitions _ loop_trace => trace_free s loop_trace,
+                    Cycle::terminal_stutter _ => (),
+                }
+            },
+    }
+}
+
+#pub #type ResponseOutcome : (s : Type[0]) -> Type[0] {
+    #pub holds : (s : Type[0]) -> ResponseOutcome s,
+    #pub safety_violation : (s : Type[0]) -> Violation -> s -> Trace s -> ResponseOutcome s,
+    #pub counterexample : (s : Type[0]) -> Lasso s -> ResponseOutcome s,
+    #pub incomplete : (s : Type[0]) -> IncompleteReason -> ResponseOutcome s,
+}
+
+#pub #type ResponseReport : (s : Type[0]) -> Type[0] {
+    #pub report : (s : Type[0]) -> s -> i32 -> i32 -> ResponseOutcome s -> ResponseReport s,
+}
+
+// Goals and fully explored vertices can both be skipped on later visits.
+#type Mark : Type[0] {
+    skip : Mark,
+    unseen : bool -> Mark,
+    active : i32 -> Mark,
+}
+
+#type Frame : (s : Type[0]) -> Type[0] {
+    frame : (s : Type[0]) -> i32 -> s -> u64 -> Option (TraceStep s) -> Frame s,
+}
+
+#fn read_frame : (s : Type[0]) ->
+    (stack : OwnedVec (Frame s)) ->
+    (index : i32) ->
+    (placeholder : s) ->
+    (OwnedVec (Frame s), Frame s)
+    #requires Copy s
+{
+    read_copy_slot
+        (Frame s)
+        stack
+        index
+        (Frame::frame s -1i32 placeholder 0u64 (Option::none (TraceStep s)))
+}
+
+#fn classify_states : (s : Type[0]) ->
+    (settings : s) ->
+    (nodes : OwnedVec (Node s)) ->
+    (count : i32) ->
+    (OwnedVec (Node s), OwnedVec Mark, Result () IncompleteReason)
+    #requires Response s
+    #requires Copy s
+{
+    #loop
+        (nodes : OwnedVec (Node s) = nodes)
+        (marks : OwnedVec Mark = owned_vec_new Mark count)
+        (index : i32 = 0i32)
+    {
+        #if i32_eq index count {
+            #break (nodes, marks, Result::ok () IncompleteReason ());
+        };
+        #let (nodes, node) = get_node s nodes index settings;
+        #let (state, _, _, _) = node_fields s node;
+        #let mark = #match Response::classify s settings state {
+            Result::err _ _ error =>
+                {
+                    #break
+                        (
+                            nodes,
+                            marks,
+                            Result::err
+                                ()
+                                IncompleteReason
+                                (IncompleteReason::evaluation_error error)
+                        );
+                },
+            Result::ok _ _ ResponseState::goal => Mark::skip,
+            Result::ok _ _ ResponseState::request => Mark::unseen true,
+            Result::ok _ _ ResponseState::other => Mark::unseen false,
+        };
+        #continue nodes (owned_vec_push Mark marks mark) (i32_add index 1i32);
+    }
+}
+
+#fn prepend_stack_path : (s : Type[0]) ->
+    (stack : OwnedVec (Frame s)) ->
+    (first : i32) ->
+    (last : i32) ->
+    (settings : s) ->
+    (steps : OwnedVec (TraceStep s)) ->
+    (OwnedVec (Frame s), OwnedVec (TraceStep s))
+    #requires Copy s
+{
+    #loop
+        (stack : OwnedVec (Frame s) = stack)
+        (steps : OwnedVec (TraceStep s) = steps)
+        (index : i32 = last)
+    {
+        #if i32_lt index first {
+            #break (stack, steps);
+        };
+        #let (stack, frame) = read_frame s stack index settings;
+        #match frame {
+            Frame::frame _ _ _ _ incoming =>
+                {
+                    #let steps = #match incoming {
+                        Option::some _ step => owned_vec_push (TraceStep s) steps step,
+                        Option::none _ => steps,
+                    };
+                    #continue stack steps (i32_add index -1i32);
+                },
+        };
+    }
+}
+
+#fn make_lasso : (s : Type[0]) ->
+    (settings : s) ->
+    (nodes : OwnedVec (Node s)) ->
+    (stack : OwnedVec (Frame s)) ->
+    (root : i32) ->
+    (entry : i32) ->
+    (last : i32) ->
+    (closing : Option (TraceStep s)) ->
+    (OwnedVec (Node s), OwnedVec (Frame s), ResponseOutcome s)
+    #requires Copy s
+{
+    #let (stack, cycle) = #match closing {
+        Option::none _ => (stack, Cycle::terminal_stutter s),
+        Option::some _ step =>
+            {
+                #let length = i32_add (i32_sub last entry) 1i32;
+                #let steps = owned_vec_push (TraceStep s) (owned_vec_new (TraceStep s) length) step;
+                #let (stack, steps) = prepend_stack_path
+                    s
+                    stack
+                    (i32_add entry 1i32)
+                    last
+                    settings
+                    steps;
+                (stack, Cycle::transitions s (Trace::trace s steps))
+            },
+    };
+    #let steps = owned_vec_new (TraceStep s) entry;
+    #let (stack, steps) = prepend_stack_path s stack 1i32 entry settings steps;
+    #let to_loop = Trace::trace s steps;
+    #let (nodes, node) = get_node s nodes root settings;
+    #let (_, _, depth, _) = node_fields s node;
+    #let (nodes, initial, to_request) = prepend_tree_path
+        s
+        settings
+        nodes
+        root
+        (owned_vec_new (TraceStep s) depth);
+    (
+        nodes,
+        stack,
+        ResponseOutcome::counterexample s (Lasso::lasso s initial to_request to_loop cycle)
+    )
+}
+
+// Search the subgraph without goals. Active vertices are exactly the DFS
+// stack. Each request starts a search unless an earlier request explored it.
+#fn find_lasso : (s : Type[0]) ->
+    (settings : s) ->
+    (nodes : OwnedVec (Node s)) ->
+    (marks : OwnedVec Mark) ->
+    (count : i32) ->
+    (OwnedVec (Node s), ResponseOutcome s)
+    #requires Model s
+    #requires Copy s
+{
+    #let (nodes, marks, stack, outcome) = #loop
+        (nodes : OwnedVec (Node s) = nodes)
+        (marks : OwnedVec Mark = marks)
+        (stack : OwnedVec (Frame s) = owned_vec_new (Frame s) 0i32)
+        (root : i32 = 0i32)
+    {
+        #let (stack, size) = owned_vec_len (Frame s) stack;
+        #if i32_eq size 0i32 {
+            #if i32_eq root count {
+                #break (nodes, marks, stack, ResponseOutcome::holds s);
+            };
+            #let (marks, mark) = read_copy_slot Mark marks root Mark::skip;
+            #match mark {
+                Mark::unseen request =>
+                    {
+                        #if bool_not request {
+                            #continue nodes marks stack (i32_add root 1i32);
+                        };
+                        #let (nodes, node) = get_node s nodes root settings;
+                        #let (state, _, _, _) = node_fields s node;
+                        #let frame = Frame::frame s root state 0u64 (Option::none (TraceStep s));
+                        #let (marks, _) = owned_vec_replace Mark marks root (Mark::active 0i32);
+                        #continue nodes marks (owned_vec_push (Frame s) stack frame) root;
+                    },
+                _ =>
+                    {
+                        #continue nodes marks stack (i32_add root 1i32);
+                    },
+            };
+        };
+        #let top = i32_add size -1i32;
+        #let (stack, frame) = read_frame s stack top settings;
+        #let (index, state, ordinal, incoming) = #match frame {
+            Frame::frame _ index state ordinal incoming => (index, state, ordinal, incoming),
+        };
+        #match Model::next_at s settings state ordinal {
+            Result::err _ _ error =>
+                {
+                    #break
+                        (
+                            nodes,
+                            marks,
+                            stack,
+                            ResponseOutcome::incomplete s (IncompleteReason::evaluation_error error)
+                        );
+                },
+            Result::ok _ _ (Option::none _) =>
+                {
+                    // Safety has already accepted every reachable leaf as terminal.
+                    #if u64_eq ordinal 0u64 {
+                        #let (nodes, stack, outcome) = make_lasso
+                            s
+                            settings
+                            nodes
+                            stack
+                            root
+                            top
+                            top
+                            (Option::none (TraceStep s));
+                        #break (nodes, marks, stack, outcome);
+                    };
+                    #let (marks, _) = owned_vec_replace Mark marks index Mark::skip;
+                    #let (stack, _) = owned_vec_pop (Frame s) stack;
+                    #continue nodes marks stack root;
+                },
+            Result::ok _ _ (Option::some _ (action, successor)) =>
+                {
+                    #let (nodes, target) = find_state s nodes count successor;
+                    #if i32_lt target 0i32 {
+                        #break
+                            (
+                                nodes,
+                                marks,
+                                stack,
+                                ResponseOutcome::incomplete
+                                    s
+                                    (
+                                        IncompleteReason::evaluation_error
+                                            "successor missing after safety exploration"
+                                    )
+                            );
+                    };
+                    #let (marks, mark) = read_copy_slot Mark marks target Mark::skip;
+                    #let step = TraceStep::step s action ordinal successor;
+                    #match mark {
+                        Mark::active entry =>
+                            {
+                                #let (nodes, stack, outcome) = make_lasso
+                                    s
+                                    settings
+                                    nodes
+                                    stack
+                                    root
+                                    entry
+                                    top
+                                    (Option::some (TraceStep s) step);
+                                #break (nodes, marks, stack, outcome);
+                            },
+                        _ => (),
+                    };
+                    // Successful safety enumeration guarantees the increment cannot wrap.
+                    #let frame = Frame::frame s index state (u64_add ordinal 1u64) incoming;
+                    #let (stack, _) = owned_vec_replace (Frame s) stack top frame;
+                    #match mark {
+                        Mark::unseen _ =>
+                            {
+                                #let frame = Frame::frame
+                                    s
+                                    target
+                                    successor
+                                    0u64
+                                    (Option::some (TraceStep s) step);
+                                #let (marks, _) = owned_vec_replace
+                                    Mark
+                                    marks
+                                    target
+                                    (Mark::active size);
+                                #continue nodes marks (owned_vec_push (Frame s) stack frame) root;
+                            },
+                        _ =>
+                            {
+                                #continue nodes marks stack root;
+                            },
+                    };
+                },
+        };
+    };
+    free_copy_vec Mark marks;
+    free_copy_vec (Frame s) stack;
+    (nodes, outcome)
+}
+
+#pub #fn check_response : (s : Type[0]) -> (settings : s) -> (max_states : i32) -> ResponseReport s
+    #requires Model s
+    #requires Response s
+    #requires Copy s
+{
+    #if invalid_state_limit max_states {
+        #return ResponseReport::report
+            s
+            settings
+            max_states
+            0i32
+            (ResponseOutcome::incomplete s IncompleteReason::invalid_limit);
+    };
+    #let (nodes, safety) = explore_reachable s settings max_states;
+    #let (nodes, visited) = owned_vec_len (Node s) nodes;
+    #let (nodes, outcome) = #match safety {
+        Outcome::complete _ =>
+            {
+                #let (nodes, marks, classified) = classify_states s settings nodes visited;
+                #match classified {
+                    Result::ok _ _ _ => find_lasso s settings nodes marks visited,
+                    Result::err _ _ reason =>
+                        {
+                            free_copy_vec Mark marks;
+                            (nodes, ResponseOutcome::incomplete s reason)
+                        },
+                }
+            },
+        Outcome::counterexample _ violation initial trace =>
+            (nodes, ResponseOutcome::safety_violation s violation initial trace),
+        Outcome::incomplete _ reason => (nodes, ResponseOutcome::incomplete s reason),
+    };
+    free_copy_vec (Node s) nodes;
+    ResponseReport::report s settings max_states visited outcome
+}

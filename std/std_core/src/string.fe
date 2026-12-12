@@ -1,3 +1,4 @@
+#use std_core::option::Option;
 #use std_core::primitive::static_bytes::StaticBytes;
 #use std_core::primitive::vec::Vec;
 #use std_core::primitive::vec::vec_new;
@@ -22,35 +23,44 @@
     String::string (std_core::primitive::vec::vec_new u8 capacity)
 }
 
-#fn string_from_vec : (bytes : Vec u8) -> String {
-    String::string bytes
-}
+#fn string_from_vec : (bytes : Vec u8) -> String { String::string bytes }
 
 #fn string_as_vec : (value : String) -> Vec u8 {
-    #match value { String::string bytes => bytes, }
+    #match value {
+        String::string bytes => bytes,
+    }
 }
 
 #fn string_len : (value : String) -> (String, i32) {
-    #let (bytes, len) = std_core::primitive::vec::vec_len u8 (std_core::string::string_as_vec value);
+    #let (bytes, len) = std_core::primitive::vec::vec_len
+        u8
+        (std_core::string::string_as_vec value);
     (String::string bytes, len)
 }
 
 #fn string_capacity : (value : String) -> (String, i32) {
-    #let (bytes, capacity) = std_core::primitive::vec::vec_capacity u8 (std_core::string::string_as_vec value);
+    #let (bytes, capacity) = std_core::primitive::vec::vec_capacity
+        u8
+        (std_core::string::string_as_vec value);
     (String::string bytes, capacity)
 }
 
 #fn string_get_u8 : (value : String) -> (index : i32) -> (String, u8) {
-    #let (bytes, element) = std_core::primitive::vec::vec_get u8 (std_core::string::string_as_vec value) index;
+    #let (bytes, element) = std_core::primitive::vec::vec_get
+        u8
+        (std_core::string::string_as_vec value)
+        index;
     (String::string bytes, element)
 }
 
 #fn string_set_u8 : (value : String) -> (index : i32) -> (element : u8) -> String {
-    String::string (std_core::primitive::vec::vec_set u8 (std_core::string::string_as_vec value) index element)
+    String::string
+        (std_core::primitive::vec::vec_set u8 (std_core::string::string_as_vec value) index element)
 }
 
 #fn string_push_u8 : (value : String) -> (element : u8) -> String {
-    String::string (std_core::primitive::vec::vec_push u8 (std_core::string::string_as_vec value) element)
+    String::string
+        (std_core::primitive::vec::vec_push u8 (std_core::string::string_as_vec value) element)
 }
 
 // This operation consumes the old view. A requested length outside the backing
@@ -66,11 +76,13 @@
         #let (array, _) = std_core::primitive::array::array_get array len;
         array
     } #else { array };
-    String::string (Vec::vec u8 array len)
+    String::string (std_core::primitive::vec::vec_from_arrayvl u8 array len)
 }
 
 #fn string_from_arrayvl : (array : ArrayVL u8) -> (len : i32) -> String {
-    std_core::string::string_with_len (String::string (Vec::vec u8 array 0i32)) len
+    std_core::string::string_with_len
+        (String::string (std_core::primitive::vec::vec_from_arrayvl u8 array 0i32))
+        len
 }
 
 #fn string_as_arrayvl : (value : String) -> ArrayVL u8 {
@@ -100,7 +112,9 @@
     #let len = std_core::primitive::static_bytes::static_bytes_len source;
     #let value = std_core::string::string_new len;
     #loop (value : String = value) (index : i32 = 0i32) {
-        #if std_core::primitive::i32::i32_gte index len { #break value; };
+        #if std_core::primitive::i32::i32_gte index len {
+            #break value;
+        };
         #let byte = std_core::primitive::static_bytes::static_bytes_get source index;
         #let value = std_core::string::string_push_u8 value byte;
         #continue value (std_core::primitive::i32::i32_add index 1i32);
@@ -111,46 +125,86 @@
 // Invalid ranges trap before any byte is copied, including empty ranges.
 #fn string_check_range : (source : String) -> (start : i32) -> (end : i32) -> String {
     #let (source, len) = std_core::string::string_len source;
-    #let valid = std_core::primitive::bool::bool_and (std_core::primitive::i32::i32_gte start 0i32) (std_core::primitive::bool::bool_and (std_core::primitive::i32::i32_gte end start) (std_core::primitive::i32::i32_gte len end));
+    #let valid = std_core::primitive::bool::bool_and
+        (std_core::primitive::i32::i32_gte start 0i32)
+        (
+            std_core::primitive::bool::bool_and
+                (std_core::primitive::i32::i32_gte end start)
+                (std_core::primitive::i32::i32_gte len end)
+        );
     #if valid { source } #else {
         #let (source, _) = std_core::string::string_get_u8 source len;
         source
     }
 }
 
-#fn string_copy_from_string_range_into : (source : String) -> (start : i32) -> (end : i32) -> (dest : String) -> (String, String) {
+#fn string_copy_from_string_range_into : (source : String) ->
+    (start : i32) ->
+    (end : i32) ->
+    (dest : String) ->
+    (String, String) {
     #let source = std_core::string::string_check_range source start end;
     #let len = std_core::primitive::i32::i32_sub end start;
     #let dest = std_core::string::string_with_len dest len;
     #loop (source : String = source) (dest : String = dest) (index : i32 = 0i32) {
-        #if std_core::primitive::i32::i32_gte index len { #break (source, dest); };
-        #let (source, byte) = std_core::string::string_get_u8 source (std_core::primitive::i32::i32_add start index);
+        #if std_core::primitive::i32::i32_gte index len {
+            #break (source, dest);
+        };
+        #let (source, byte) = std_core::string::string_get_u8
+            source
+            (std_core::primitive::i32::i32_add start index);
         #let dest = std_core::string::string_set_u8 dest index byte;
         #continue source dest (std_core::primitive::i32::i32_add index 1i32);
     }
 }
 
-#fn string_copy_from_vec_range_into : (source : Vec u8) -> (start : i32) -> (end : i32) -> (dest : String) -> (Vec u8, String) {
-    #let (source, dest) = std_core::string::string_copy_from_string_range_into (std_core::string::string_from_vec source) start end dest;
+#fn string_copy_from_vec_range_into : (source : Vec u8) ->
+    (start : i32) ->
+    (end : i32) ->
+    (dest : String) ->
+    (Vec u8, String) {
+    #let (source, dest) = std_core::string::string_copy_from_string_range_into
+        (std_core::string::string_from_vec source)
+        start
+        end
+        dest;
     (std_core::string::string_as_vec source, dest)
 }
 
 #fn string_substring : (source : String) -> (start : i32) -> (end : i32) -> (String, String) {
     #let source = std_core::string::string_check_range source start end;
-    std_core::string::string_copy_from_string_range_into source start end (std_core::string::string_new (std_core::primitive::i32::i32_sub end start))
+    std_core::string::string_copy_from_string_range_into
+        source
+        start
+        end
+        (std_core::string::string_new (std_core::primitive::i32::i32_sub end start))
 }
 
-#fn mark_string_starts_with_at : (source : String) -> (start : i32) -> (prefix : String) -> (String, String, i32) {
+#fn mark_string_starts_with_at : (source : String) ->
+    (start : i32) ->
+    (prefix : String) ->
+    (String, String, i32) {
     #let (source, len) = std_core::string::string_len source;
     #let (prefix, prefix_len) = std_core::string::string_len prefix;
-    #if std_core::primitive::bool::bool_and (std_core::primitive::i32::i32_gte start 0i32) (std_core::primitive::i32::i32_gte len start) {
-        #if std_core::primitive::i32::i32_gte (std_core::primitive::i32::i32_sub len start) prefix_len {
+    #if std_core::primitive::bool::bool_and
+        (std_core::primitive::i32::i32_gte start 0i32)
+        (std_core::primitive::i32::i32_gte len start) {
+        #if std_core::primitive::i32::i32_gte
+            (std_core::primitive::i32::i32_sub len start)
+            prefix_len {
             #loop (source : String = source) (prefix : String = prefix) (index : i32 = 0i32) {
-                #if std_core::primitive::i32::i32_gte index prefix_len { #break (source, prefix, 1i32); };
-                #let (source, a) = std_core::string::string_get_u8 source (std_core::primitive::i32::i32_add start index);
+                #if std_core::primitive::i32::i32_gte index prefix_len {
+                    #break (source, prefix, 1i32);
+                };
+                #let (source, a) = std_core::string::string_get_u8
+                    source
+                    (std_core::primitive::i32::i32_add start index);
                 #let (prefix, b) = std_core::string::string_get_u8 prefix index;
-                #if std_core::primitive::u8::u8_eq a b { #continue source prefix (std_core::primitive::i32::i32_add index 1i32); }
-                #else { #break (source, prefix, 0i32); };
+                #if std_core::primitive::u8::u8_eq a b {
+                    #continue source prefix (std_core::primitive::i32::i32_add index 1i32);
+                } #else {
+                    #break (source, prefix, 0i32);
+                };
             }
         } #else { (source, prefix, 0i32) }
     } #else { (source, prefix, 0i32) }
@@ -163,15 +217,26 @@
 #fn mark_string_eq : (left : String) -> (right : String) -> (String, String, i32) {
     #let (left, left_len) = std_core::string::string_len left;
     #let (right, right_len) = std_core::string::string_len right;
-    #if std_core::primitive::i32::i32_eq left_len right_len { std_core::string::mark_string_starts_with left right }
-    #else { (left, right, 0i32) }
+    #if std_core::primitive::i32::i32_eq left_len right_len {
+        std_core::string::mark_string_starts_with left right
+    } #else { (left, right, 0i32) }
 }
 
-#fn mark_string_span_eq : (value : String) -> (source : Vec u8) -> (start : i32) -> (end : i32) -> (String, Vec u8, i32) {
-    #let source = std_core::string::string_check_range (std_core::string::string_from_vec source) start end;
+#fn mark_string_span_eq : (value : String) ->
+    (source : Vec u8) ->
+    (start : i32) ->
+    (end : i32) ->
+    (String, Vec u8, i32) {
+    #let source = std_core::string::string_check_range
+        (std_core::string::string_from_vec source)
+        start
+        end;
     #let (value, len) = std_core::string::string_len value;
     #if std_core::primitive::i32::i32_eq len (std_core::primitive::i32::i32_sub end start) {
-        #let (source, value, result) = std_core::string::mark_string_starts_with_at source start value;
+        #let (source, value, result) = std_core::string::mark_string_starts_with_at
+            source
+            start
+            value;
         (value, std_core::string::string_as_vec source, result)
     } #else { (value, std_core::string::string_as_vec source, 0i32) }
 }
@@ -181,9 +246,13 @@
     #let (source, len) = std_core::string::string_len source;
     #let source = std_core::string::string_check_range source start len;
     #loop (source : String = source) (index : i32 = start) {
-        #if std_core::primitive::i32::i32_gte index len { #break (source, -1i32); };
+        #if std_core::primitive::i32::i32_gte index len {
+            #break (source, -1i32);
+        };
         #let (source, byte) = std_core::string::string_get_u8 source index;
-        #if std_core::primitive::u8::u8_eq byte needle { #break (source, index); };
+        #if std_core::primitive::u8::u8_eq byte needle {
+            #break (source, index);
+        };
         #continue source (std_core::primitive::i32::i32_add index 1i32);
     }
 }
@@ -196,3 +265,170 @@
 #pub #use mark_string_eq;
 #pub #use mark_string_span_eq;
 #pub #use string_scan_u8;
+
+// Boolean comparisons preserve both owners and inspect only logical bytes.
+#fn string_eq : (left : String) -> (right : String) -> (String, String, bool) {
+    #let (left, right, result) = std_core::string::mark_string_eq left right;
+    (left, right, std_core::primitive::i32::i32_eq result 1i32)
+}
+
+#fn string_starts_with : (source : String) -> (prefix : String) -> (String, String, bool) {
+    #let (source, prefix, result) = std_core::string::mark_string_starts_with source prefix;
+    (source, prefix, std_core::primitive::i32::i32_eq result 1i32)
+}
+
+#fn string_ends_with : (source : String) -> (suffix : String) -> (String, String, bool) {
+    #let (source, len) = std_core::string::string_len source;
+    #let (suffix, suffix_len) = std_core::string::string_len suffix;
+    #if std_core::primitive::i32::i32_gt suffix_len len {
+        (source, suffix, std_core::primitive::bool::false)
+    } #else {
+        #let (source, suffix, result) = std_core::string::mark_string_starts_with_at
+            source
+            (std_core::primitive::i32::i32_sub len suffix_len)
+            suffix;
+        (source, suffix, std_core::primitive::i32::i32_eq result 1i32)
+    }
+}
+
+// Invalid starts return none without a read, unlike string_scan_u8.
+#fn string_find_u8 : (source : String) -> (byte : u8) -> (start : i32) -> (String, Option i32) {
+    #let (source, len) = std_core::string::string_len source;
+    #if std_core::primitive::bool::bool_or
+        (std_core::primitive::i32::i32_lt start 0i32)
+        (std_core::primitive::i32::i32_gt start len) { (source, Option::none i32) } #else {
+        #let (source, index) = std_core::string::string_scan_u8 source start byte;
+        #if std_core::primitive::i32::i32_lt index 0i32 { (source, Option::none i32) } #else {
+            (source, Option::some i32 index)
+        }
+    }
+}
+
+#fn string_find : (source : String) ->
+    (needle : String) ->
+    (start : i32) ->
+    (String, String, Option i32) {
+    #let (source, len) = std_core::string::string_len source;
+    #let (needle, needle_len) = std_core::string::string_len needle;
+    #if std_core::primitive::bool::bool_or
+        (std_core::primitive::i32::i32_lt start 0i32)
+        (std_core::primitive::i32::i32_gt start len) { (source, needle, Option::none i32) } #else {
+        // Subtract only after validating start; never add needle_len to it.
+        #let remaining = std_core::primitive::i32::i32_sub len start;
+        #if std_core::primitive::i32::i32_gt needle_len remaining {
+            (source, needle, Option::none i32)
+        } #else {
+            #let last = std_core::primitive::i32::i32_sub len needle_len;
+            #loop (source : String = source) (needle : String = needle) (index : i32 = start) {
+                #let (source, needle, matched) = std_core::string::mark_string_starts_with_at
+                    source
+                    index
+                    needle;
+                #if std_core::primitive::i32::i32_eq matched 1i32 {
+                    #break (source, needle, Option::some i32 index);
+                };
+                #if std_core::primitive::i32::i32_eq index last {
+                    #break (source, needle, Option::none i32);
+                };
+                #continue source needle (std_core::primitive::i32::i32_add index 1i32);
+            }
+        }
+    }
+}
+
+#pub #use string_eq;
+#pub #use string_starts_with;
+#pub #use string_ends_with;
+#pub #use string_find_u8;
+#pub #use string_find;
+
+// -1 is the existing array resize trap request. Check arithmetic before copying.
+// This helper is internal; it does not add a public Vec reserve API.
+#fn string_append_capacity : (len : i32) -> (capacity : i32) -> (additional : i32) -> i32 {
+    #if std_core::primitive::bool::bool_or
+        (i32_lt additional 0i32)
+        (i32_gt additional (std_core::primitive::i32::i32_sub 2147483647i32 len)) { -1i32 } #else {
+        #let required = std_core::primitive::i32::i32_add len additional;
+        #loop (capacity : i32 = capacity) {
+            #if std_core::primitive::i32::i32_gte capacity required {
+                #break capacity;
+            };
+            #if i32_gt capacity 1073741823i32 {
+                #break -1i32;
+            };
+            #let next = #if i32_gt capacity 0i32 { std_core::primitive::i32::i32_mul capacity 2i32 }
+                #else { 1i32 };
+            #continue next;
+        }
+    }
+}
+
+// Consume a validated destination and decide capacity once, before any copy.
+#fn string_append_storage : (dest : String) -> (additional : i32) -> (ArrayVL u8, i32) {
+    #let (dest, len) = std_core::string::string_len dest;
+    #let array = std_core::string::string_as_arrayvl dest;
+    #let (array, capacity) = std_core::primitive::array::array_len array;
+    #let next = std_core::string::string_append_capacity len capacity additional;
+    #let array = #if std_core::primitive::i32::i32_eq next capacity { array } #else {
+        std_core::primitive::array::arrayvl_resize array next
+    };
+    (array, len)
+}
+
+#fn string_append_static : (dest : String) -> (suffix : StaticBytes) -> String {
+    #let count = std_core::primitive::static_bytes::static_bytes_len suffix;
+    #let (array, len) = std_core::string::string_append_storage dest count;
+    #let array = #loop (array : ArrayVL u8 = array) (index : i32 = 0i32) {
+        #if std_core::primitive::i32::i32_gte index count {
+            #break array;
+        };
+        #let byte = std_core::primitive::static_bytes::static_bytes_get suffix index;
+        #let array = std_core::primitive::array::array_set
+            array
+            (std_core::primitive::i32::i32_add len index)
+            byte;
+        #continue array (std_core::primitive::i32::i32_add index 1i32);
+    };
+    String::string
+        (
+            std_core::primitive::vec::vec_from_arrayvl
+                u8
+                array
+                (std_core::primitive::i32::i32_add len count)
+        )
+}
+
+#fn string_append_string : (dest : String) -> (source : String) -> (String, String) {
+    // Validate both inputs even for an empty suffix; keep the source capacity.
+    #let (source, count) = std_core::string::string_len source;
+    #let source = std_core::string::string_as_arrayvl source;
+    #let (array, len) = std_core::string::string_append_storage dest count;
+    #let (array, source) = #loop
+        (array : ArrayVL u8 = array)
+        (source : ArrayVL u8 = source)
+        (index : i32 = 0i32)
+    {
+        #if std_core::primitive::i32::i32_gte index count {
+            #break (array, source);
+        };
+        #let (source, byte) = std_core::primitive::array::array_get source index;
+        #let array = std_core::primitive::array::array_set
+            array
+            (std_core::primitive::i32::i32_add len index)
+            byte;
+        #continue array source (std_core::primitive::i32::i32_add index 1i32);
+    };
+    (
+        String::string
+            (
+                std_core::primitive::vec::vec_from_arrayvl
+                    u8
+                    array
+                    (std_core::primitive::i32::i32_add len count)
+            ),
+        String::string (std_core::primitive::vec::vec_from_arrayvl u8 source count)
+    )
+}
+
+#pub #use string_append_static;
+#pub #use string_append_string;

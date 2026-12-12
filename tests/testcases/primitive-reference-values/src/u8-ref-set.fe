@@ -4,9 +4,7 @@
 
 #entrypoint main;
 
-#fn replace_value : (old : u8) -> u8 {
-    42u8
-}
+#fn replace_value : (old : u8) -> u8 { 42u8 }
 
 #fn main : () #with IO {
     #let code = replace_value 1u8;

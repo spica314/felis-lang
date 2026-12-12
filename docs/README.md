@@ -1,45 +1,53 @@
 # Documentation
 
-The current ownership, IO, and CUDA/PTX contracts are documented in
-[Migrating to owned values](migrate-to-owned-values.md),
-[Owned values](owned-values.md), and [Owned IO and CUDA/PTX](owned-io-ptx.md).
+## The Felis Programming Language
 
-This directory contains project documentation.
+Start with the [book's table of contents](the-felis-programming-language/src/SUMMARY.md).
+It includes tutorials, executable practices, and a reference for syntax,
+packages, ownership, IO, PTX, proof checking, and the standard library.
 
-## User Guide
+The [official site source](../website/README.md) provides a short introduction
+and links to the guides. Its README describes static delivery and local preview.
 
-- The Felis Programming Language: [`docs/the-felis-programming-language/`](./the-felis-programming-language/)
+## Compiler and conformance
 
-## Design Notes
+- [Compiler IR](compiler-ir.md) describes the IR, its verification boundary,
+  and target-specific numerical behavior.
+- [Language conformance](language-conformance.md) connects public contracts
+  with compiler entry points and executable evidence.
+- [Proof and declaration evidence](proof-declaration-contracts.md) records
+  what the proof and metadata checks establish.
+- [Source provenance](source-provenance.md) describes retained UTF-8 ranges,
+  origin dumps, and versioned CPU code-segment sidecars.
 
-- Compiler IR model, verification boundary, and numerical contracts:
-  [`docs/compiler-ir.md`](./compiler-ir.md).
+## Model projects
 
-- Language design rationale: [`docs/language-design.md`](./language-design.md)
-- Builtin types and functions are documented as explicit source-level bindings
-  in [`docs/language-design.md`](./language-design.md).
-- Declaration forms used by the standard library are documented in
-  [`docs/declaration-forms.md`](./declaration-forms.md).
-- Module visibility and public re-exports are documented in
-  [`docs/module-visibility.md`](./module-visibility.md).
-- The documented standard-library surface is summarized in
-  [`docs/standard-library.md`](./standard-library.md).
-- Package manifest structure is documented in
-  [`docs/package-manifest.md`](./package-manifest.md).
+- [Local model data across workspaces](local-model-data.md) covers the verified
+  shared source cache, workspace symlinks, and local generation.
+- [PLaMo translation over HTTP](../projects/plamo-3-translate-0.8b/OPENAI.md) documents the Chat Completions endpoint.
 
-## Repository Conventions
+## Repository conventions
 
 - Compiler implementation and bootstrap in this repository follow a strict
   dependency policy:
   building neco should not require anything beyond a Rust compiler, and the
   repository should not depend on external Rust crates or other non-Rust build
   tooling.
+  The independent [website](../website/README.md) uses plain HTML/CSS and needs
+  no build tooling or external dependencies.
+  Independent [Lean ownership verification](../verification/lean/README.md) is
+  another limited exception: developers running formal verification use a pinned
+  Lean/Lake toolchain and its bundled libraries. No external Lean packages are
+  used, and ordinary Rust build/test paths never invoke Lean, Lake, or elan or
+  consume their generated outputs.
   This policy exists to keep behavior under project control as much as
   possible and to reduce supply-chain and security risk. The current compiler
   implementation is the Rust bootstrap in [`neco-rs/`](../neco-rs/); a
   self-hosted Felis compiler is a future direction. Build and test the
   bootstrap workspace from the repository root (`felis-lang/`) with
   `cargo build --offline --workspace` and `cargo test --offline --workspace`.
+  The [root build guide](../README.md#build-and-test) explains the declared
+  Rust minimum and root versus subdirectory toolchain selection.
 - [`std/`](../std/) is reserved for the Felis standard library.
 - [`tests/`](../tests/) is reserved for compiler test cases.
 - Documentation about how `std/` is organized should live in
@@ -48,5 +56,3 @@ This directory contains project documentation.
 - Documentation about how tests are organized should live in
   [`tests/README.md`](../tests/README.md) when repository-level guidance is
   needed.
-
-- [Owned values](owned-values.md): whole-unit ownership checking and IO-free array memory.

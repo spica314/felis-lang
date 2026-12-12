@@ -1,0 +1,6 @@
+{
+    "name": "owned-allocation-tracing",
+    "felis-bin-entrypoints": [
+        "src/main.fe"
+    ]
+}

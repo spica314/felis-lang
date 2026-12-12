@@ -1,0 +1,6 @@
+{
+    "name": "rc-array-reject-mutable-payload",
+    "felis-bin-entrypoints": [
+        "src/rc-array-reject-mutable-payload.fe"
+    ]
+}

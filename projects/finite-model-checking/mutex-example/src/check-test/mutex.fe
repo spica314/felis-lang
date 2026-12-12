@@ -1,0 +1,302 @@
+#use #package::test_support::bytes_equal;
+#use #package::test_support::expect;
+#use #package::model::Phase;
+#use #package::model::State;
+#use #package::model::initial;
+#use finite_model::Action;
+#use finite_model::response::Cycle;
+#use finite_model::response::Lasso;
+#use finite_model::response::ResponseOutcome;
+#use finite_model::response::ResponseReport;
+#use finite_model::response::check_response;
+#use finite_model::response::lasso_free;
+#use finite_model::Model;
+#use finite_model::Outcome;
+#use finite_model::Report;
+#use finite_model::Trace;
+#use finite_model::TraceStep;
+#use finite_model::Violation;
+#use finite_model::check;
+#use finite_model::trace_free;
+#use finite_model::trace_len;
+#use finite_model::trace_next;
+#use std_core::io::IO;
+#use std_core::option::Option;
+#use std_core::primitive::bool::bool;
+#use std_core::primitive::bool::bool_and;
+#use std_core::primitive::bool::false;
+#use std_core::primitive::bool::true;
+#use std_core::primitive::i32::i32;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::static_bytes::StaticBytes;
+#use std_core::primitive::u64::u64;
+#use std_core::primitive::u64::u64_eq;
+#use std_core::result::Result;
+
+#fn action_matches : (action : Action) -> (name : StaticBytes) -> (process : i32) -> bool {
+    #match action.argument {
+        Option::some _ actual => bool_and (i32_eq process actual) (bytes_equal action.name name),
+        Option::none _ => false,
+    }
+}
+
+#fn expected_step : (index : i32) -> (StaticBytes, i32, u64, State) {
+    #if i32_eq index 0i32 {
+        (
+            "check",
+            0i32,
+            0u64,
+            State {
+                split = true,
+                held = false,
+                p0 = Phase::checked,
+                p1 = Phase::idle
+            }
+        )
+    } #else #if i32_eq index 1i32 {
+        (
+            "check",
+            1i32,
+            1u64,
+            State {
+                split = true,
+                held = false,
+                p0 = Phase::checked,
+                p1 = Phase::checked
+            }
+        )
+    } #else #if i32_eq index 2i32 {
+        (
+            "acquire",
+            0i32,
+            0u64,
+            State {
+                split = true,
+                held = true,
+                p0 = Phase::critical,
+                p1 = Phase::checked
+            }
+        )
+    } #else {
+        (
+            "acquire",
+            1i32,
+            1u64,
+            State {
+                split = true,
+                held = true,
+                p0 = Phase::critical,
+                p1 = Phase::critical
+            }
+        )
+    }
+}
+
+#fn replay : (settings : State) -> (initial_state : State) -> (trace : Trace State) -> bool {
+    #let (trace, length) = trace_len State trace;
+    #let initial_ok = #match Model::initial_at State settings 0u64 {
+        Result::ok _ _ (Option::some _ state) => Model::same_state State initial_state state,
+        _ => false,
+    };
+    #let (trace, ok) = #loop
+        (trace : Trace State = trace)
+        (previous : State = initial_state)
+        (index : i32 = 0i32)
+        (ok : bool = bool_and initial_ok (i32_eq length 4i32))
+    {
+        #if ok {} #else {
+            #break (trace, false);
+        };
+        #let (trace, step) = trace_next State trace;
+        #match step {
+            Option::none _ =>
+                {
+                    #let violation = #match Model::invariant_failure State settings previous {
+                        Result::ok _ _ (Option::some _ name) => bytes_equal name "mutual_exclusion",
+                        _ => false,
+                    };
+                    #break (trace, bool_and (i32_eq index 4i32) violation);
+                },
+            Option::some _ (TraceStep::step _ action ordinal state) =>
+                {
+                    #let (name, process, expected_ordinal, expected_state) = expected_step index;
+                    #let observed = bool_and
+                        (Model::same_state State expected_state state)
+                        (
+                            bool_and
+                                (action_matches action name process)
+                                (u64_eq ordinal expected_ordinal)
+                        );
+                    #let replayed = #match Model::next_at State settings previous ordinal {
+                        Result::ok _ _ (Option::some _ (actual_action, actual_state)) =>
+                            bool_and
+                                (action_matches actual_action name process)
+                                (Model::same_state State actual_state state),
+                        _ => false,
+                    };
+                    #continue trace state (i32_add index 1i32) (bool_and observed replayed);
+                },
+        };
+    };
+    trace_free State trace;
+    ok
+}
+
+#fn atomic_ok : (unit : ()) -> bool {
+    #let seed = initial false;
+    #match check State seed 3i32 {
+        Report::report _ settings limit visited outcome =>
+            {
+                #match outcome {
+                    Outcome::complete _ =>
+                        bool_and
+                            (Model::same_state State settings seed)
+                            (bool_and (i32_eq limit 3i32) (i32_eq visited 3i32)),
+                    Outcome::counterexample _ _ _ trace =>
+                        {
+                            trace_free State trace;
+                            false
+                        },
+                    Outcome::incomplete _ _ => false,
+                }
+            },
+    }
+}
+
+#fn split_ok : (unit : ()) -> bool {
+    #let seed = initial true;
+    #match check State seed 32i32 {
+        Report::report _ settings limit visited outcome =>
+            {
+                #match outcome {
+                    Outcome::counterexample _ violation start trace =>
+                        {
+                            #let replayed = replay settings start trace;
+                            #let named = #match violation {
+                                Violation::invariant name => bytes_equal name "mutual_exclusion",
+                                Violation::deadlock => false,
+                            };
+                            bool_and
+                                (Model::same_state State settings seed)
+                                (
+                                    bool_and
+                                        (i32_eq limit 32i32)
+                                        (bool_and (i32_eq visited 9i32) (bool_and named replayed))
+                                )
+                        },
+                    Outcome::incomplete _ _ => false,
+                    Outcome::complete _ => false,
+                }
+            },
+    }
+}
+
+#fn starvation_ok : (unit : ()) -> bool {
+    #let seed = initial false;
+    #match check_response State seed 3i32 {
+        ResponseReport::report _ _ _ visited outcome =>
+            {
+                #match outcome {
+                    ResponseOutcome::counterexample _
+                        (Lasso::lasso _ start to_request to_loop (Cycle::transitions _ cycle)) =>
+                        {
+                            #let (to_request, prefix_length) = trace_len State to_request;
+                            #let (to_loop, stem_length) = trace_len State to_loop;
+                            #let (cycle, cycle_length) = trace_len State cycle;
+                            #let (cycle, acquire) = trace_next State cycle;
+                            #let (cycle, release) = trace_next State cycle;
+                            lasso_free
+                                State
+                                (
+                                    Lasso::lasso
+                                        State
+                                        start
+                                        to_request
+                                        to_loop
+                                        (Cycle::transitions State cycle)
+                                );
+                            #if bool_and (i32_eq visited 3i32) (Model::same_state State start seed) {}
+                                #else {
+                                #return false;
+                            };
+                            #if bool_and (i32_eq prefix_length 0i32) (i32_eq stem_length 0i32) {}
+                                #else {
+                                #return false;
+                            };
+                            #match (acquire, release) {
+                                (
+                                    Option::some _ (TraceStep::step _ enter enter_ordinal middle),
+                                    Option::some _ (TraceStep::step _ leave leave_ordinal end)
+                                ) =>
+                                    {
+                                        #let expected = State {
+                                            split = false,
+                                            held = true,
+                                            p0 = Phase::idle,
+                                            p1 = Phase::critical
+                                        };
+                                        bool_and
+                                            (i32_eq cycle_length 2i32)
+                                            (
+                                                bool_and
+                                                    (action_matches enter "check_and_acquire" 1i32)
+                                                    (
+                                                        bool_and
+                                                            (action_matches leave "release" 1i32)
+                                                            (
+                                                                bool_and
+                                                                    (u64_eq enter_ordinal 1u64)
+                                                                    (
+                                                                        bool_and
+                                                                            (
+                                                                                u64_eq
+                                                                                    leave_ordinal
+                                                                                    0u64
+                                                                            )
+                                                                            (
+                                                                                bool_and
+                                                                                    (
+                                                                                        Model::same_state
+                                                                                            State
+                                                                                            middle
+                                                                                            expected
+                                                                                    )
+                                                                                    (
+                                                                                        Model::same_state
+                                                                                            State
+                                                                                            end
+                                                                                            start
+                                                                                    )
+                                                                            )
+                                                                    )
+                                                            )
+                                                    )
+                                            )
+                                    },
+                                _ => false,
+                            }
+                        },
+                    ResponseOutcome::counterexample _ lasso =>
+                        {
+                            lasso_free State lasso;
+                            false
+                        },
+                    ResponseOutcome::safety_violation _ _ _ trace =>
+                        {
+                            trace_free State trace;
+                            false
+                        },
+                    ResponseOutcome::holds _ => false,
+                    ResponseOutcome::incomplete _ _ => false,
+                }
+            },
+    }
+}
+
+#pub #fn verify : (unit : ()) -> () #with IO {
+    #let _ <- expect (atomic_ok ()) 21i32;
+    #let _ <- expect (split_ok ()) 22i32;
+    #let _ <- expect (starvation_ok ()) 23i32;
+    ()
+}

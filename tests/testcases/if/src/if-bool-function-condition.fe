@@ -7,9 +7,7 @@
 
 #entrypoint main;
 
-#fn is_answer : (value : i32) -> bool {
-    i32_eq value 42i32
-}
+#fn is_answer : (value : i32) -> bool { i32_eq value 42i32 }
 
 #fn main : () #with IO {
     #if bool_and (is_answer 42i32) true {

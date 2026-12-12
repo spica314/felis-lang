@@ -1,0 +1,59 @@
+#use std_core::io::IO;
+#use std_core::primitive::array::ArrayVL;
+#use std_core::primitive::array::arrayvl_new;
+#use std_core::primitive::array::array_get;
+#use std_core::primitive::array::array_set;
+#use std_core::primitive::array::array_free;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_sub;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_lt;
+#use std_core::primitive::i32::i32_gte;
+#use std_core::primitive::rc::Rc;
+#use std_core::primitive::rc::rc_new;
+#use std_core::primitive::rc::rc_share;
+#use std_core::primitive::rc::rc_read;
+#use std_core::primitive::rc::rc_release;
+#use std_core::primitive::leak_box::leak_box_new;
+#use std_core::primitive::leak_box::leak_box_read;
+#struct Parent : Type[0] {
+    child : Rc i32,
+}
+#bind_builtin "rc_read:Parent" #as parent_read;
+#type List : Type[0] {
+    nil : List,
+    cons : i32 -> List -> List,
+}
+#fn sum : (list : List) -> i32 {
+    #match list {
+        List::nil => 0i32,
+        List::cons x xs => i32_add x (sum xs),
+    }
+}
+#entrypoint main;
+#fn main : () #with IO {
+    #let folded = sum (List::cons 20i32 (List::cons 22i32 List::nil));
+    #let child = rc_new i32 folded;
+    #let (child, shared) = rc_share i32 child;
+    #let parent = rc_new
+        Parent
+        (
+            Parent {
+                child = shared
+            }
+        );
+    #let (parent, payload) = parent_read parent;
+    #let Parent {
+        child = retained
+    }
+    = payload;
+    rc_release Parent parent;
+    #let (retained, value) = rc_read i32 retained;
+    rc_release i32 retained;
+    rc_release i32 child;
+    #let leaked = leak_box_new i32 value;
+    #let copied = leaked;
+    #let code = i32_sub (leak_box_read i32 copied) 42i32;
+    #let _ <- IO::sys_exit code;
+    ()
+}

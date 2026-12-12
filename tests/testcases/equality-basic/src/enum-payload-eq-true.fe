@@ -12,14 +12,16 @@
 
 #fn token_eq : (left : Token) -> (right : Token) -> bool {
     #match left {
-        Token::eof => #match right {
-            Token::eof => true,
-            _ => false,
-        },
-        Token::int x => #match right {
-            Token::int y => i32_eq x y,
-            _ => false,
-        },
+        Token::eof =>
+            #match right {
+                Token::eof => true,
+                _ => false,
+            },
+        Token::int x =>
+            #match right {
+                Token::int y => i32_eq x y,
+                _ => false,
+            },
     }
 }
 

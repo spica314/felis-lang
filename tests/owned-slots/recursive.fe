@@ -1,0 +1,35 @@
+#use std_core::owned_slots::OwnedSlots;
+#use std_core::owned_slots::owned_slots_new;
+#use std_core::owned_slots::owned_slots_take;
+#use std_core::owned_slots::owned_slots_put;
+#use std_core::owned_slots::owned_slots_len;
+#use std_core::owned_slots::owned_slots_free_empty;
+#use std_core::option::Option;
+#use std_core::primitive::i32::i32;
+#use std_core::primitive::i32::i32_add;
+#use std_core::io::IO;
+#use std_core::primitive::rc::Rc;
+#use std_core::primitive::rc::rc_new;
+#use std_core::primitive::rc::rc_read_shared;
+#use std_core::primitive::rc::rc_release;
+#type Chain : Type[0] { end : Chain, link : i32 -> Rc Chain -> Chain, }
+#fn consume : (value : Chain) -> i32 {
+    #match value { Chain::end => 0i32, Chain::link n child => { rc_release Chain child; n }, }
+}
+#entrypoint main;
+#fn main : () #with IO {
+    #let child = rc_new Chain Chain::end;
+    #let root = rc_new Chain (Chain::link 37i32 child);
+    #let slots = owned_slots_new (Rc Chain) 2i32;
+    #let (slots, old) = owned_slots_put (Rc Chain) slots 0i32 root;
+    #let _ = #match old { Option::none _ => (), Option::some _ r => rc_release Chain r, };
+    #let (slots, result) = owned_slots_take (Rc Chain) slots 0i32;
+    #let n = #match result { Option::none _ => 99i32, Option::some _ r => {
+        #let (r, payload) = rc_read_shared Chain r;
+        rc_release Chain r;
+        consume payload
+    }, };
+    owned_slots_free_empty slots;
+    #let _ : () <- IO::sys_exit n;
+    ()
+}

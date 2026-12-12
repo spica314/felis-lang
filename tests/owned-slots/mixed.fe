@@ -1,0 +1,39 @@
+#use std_core::owned_slots::OwnedSlots;
+#use std_core::owned_slots::owned_slots_new;
+#use std_core::owned_slots::owned_slots_take;
+#use std_core::owned_slots::owned_slots_put;
+#use std_core::owned_slots::owned_slots_len;
+#use std_core::owned_slots::owned_slots_free_empty;
+#use std_core::option::Option;
+#use std_core::primitive::i32::i32;
+#use std_core::primitive::i32::i32_add;
+#use std_core::io::IO;
+
+#use std_core::string::String;
+#use std_core::string::string_new;
+#use std_core::string::string_free;
+#use std_core::primitive::rc::Rc;
+#use std_core::primitive::rc::rc_new;
+#use std_core::primitive::rc::rc_read;
+#use std_core::primitive::rc::rc_release;
+#struct Mixed : Type[0] { text : String, number : i32, child : Rc i32, }
+#fn finish_mixed : (value : Mixed) -> i32 {
+    #let Mixed { text = text, number = number, child = child } = value;
+    string_free text;
+    #let (child, n) = rc_read i32 child;
+    rc_release i32 child;
+    i32_add number n
+}
+#entrypoint main;
+#fn main : () #with IO {
+    #let slots = owned_slots_new Mixed 3i32;
+    #let (slots, old) = owned_slots_put Mixed slots 2i32 (Mixed { text = string_new 3i32, number = 13i32, child = rc_new i32 24i32 });
+    #let zero = #match old { Option::none _ => 0i32, Option::some _ value => finish_mixed value, };
+    #let (slots, previous) = owned_slots_put Mixed slots 2i32 (Mixed { text = string_new 1i32, number = 0i32, child = rc_new i32 0i32 });
+    #let first = #match previous { Option::none _ => 99i32, Option::some _ value => finish_mixed value, };
+    #let (slots, value) = owned_slots_take Mixed slots 2i32;
+    #let n = #match value { Option::none _ => 99i32, Option::some _ value => finish_mixed value, };
+    owned_slots_free_empty slots;
+    #let _ : () <- IO::sys_exit (i32_add first (i32_add n zero));
+    ()
+}

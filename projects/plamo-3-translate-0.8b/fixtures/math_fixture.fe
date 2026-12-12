@@ -1,0 +1,56 @@
+// Test-only regular-file input and independent numerical comparison helpers.
+#use std_core::io::IO;
+#use std_core::primitive::array::ArrayVL;
+#use std_core::primitive::array::ArrayVLPTX;
+#use std_core::primitive::array::arrayvl_new;
+#use std_core::primitive::array::array_get;
+#use std_core::primitive::array::array_set;
+#use std_core::primitive::array::array_free;
+#use std_core::primitive::u8::u8;
+#use std_core::primitive::f32::f32;
+#use std_core::primitive::f32::f32_add;
+#use std_core::primitive::f32::f32_sub;
+#use std_core::primitive::f32::f32_mul;
+#use std_core::primitive::f32::f32_lt;
+#use std_core::primitive::f32::f32_gte;
+#use std_core::primitive::f32_bytes::f32_from_le_bytes;
+#use std_core::primitive::f32_bytes::F32DecodeError;
+#use std_core::result::Result;
+#use std_core::primitive::i32::i32;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_lt;
+#use std_core::primitive::bool::bool_not;
+#use std_core::ptx::PTX;
+#use std_core::ptx::DeviceView;
+#fn check : (s : i32) -> () #with IO {
+    #if bool_not (i32_eq s 0i32) { #let _ <- IO::panic "CUDA fixture status"; }; ()
+}
+#fn close : (actual : f32) -> (expected : f32) -> () #with IO {
+    #let d = f32_sub actual expected;
+    #let d = #if f32_lt d 0.0f32 { f32_sub 0.0f32 d } #else { d };
+    #let a = #if f32_lt expected 0.0f32 { f32_sub 0.0f32 expected } #else { expected };
+    #if f32_gte (f32_add 0.000003f32 (f32_mul 0.00002f32 a)) d { }
+    #else { #let _ <- IO::panic "numeric mismatch or nonfinite"; }; ()
+}
+// Test protocol: regular-file stdin, exactly n little-endian F32 words.
+#fn read_array : (n : i32) -> ArrayVL f32 #with IO {
+    #let fd <- IO::stdin;
+    #let (out,word) <- #loop (out : ArrayVL f32 = arrayvl_new f32 n) (word : ArrayVL u8 = arrayvl_new u8 4i32) (i : i32 = 0i32) {
+        #if i32_lt i n {
+            #let (word,k) <- IO::sys_read fd word 4i32;
+            #if bool_not (i32_eq k 4i32) { #let _ <- IO::panic "fixture input missing or short"; };
+            #let (word,decoded) = f32_from_le_bytes word 0i32;
+            #let v <- #match decoded { Result::ok _ _ v => v, Result::err _ _ F32DecodeError::invalid_offset => { #let _ <- IO::panic "fixture decode failed"; 0.0f32 }, };
+            #continue (array_set out i v) word (i32_add i 1i32);
+        } #else { #break (out,word); };
+    }; array_free word; out
+}
+#fn compare_host : (host : ArrayVL f32) -> (n : i32) -> () #with IO {
+ #let expected <- read_array n;
+ #let (host,expected) <- #loop (host : ArrayVL f32 = host) (expected : ArrayVL f32 = expected) (i : i32 = 0i32) {
+ #if i32_lt i n { #let (host,a) = array_get host i; #let (expected,e) = array_get expected i;
+ #let _ <- close a e; #continue host expected (i32_add i 1i32);
+ } #else { #break (host,expected); }; };
+ array_free host; array_free expected; ()
+}

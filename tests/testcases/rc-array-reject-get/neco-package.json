@@ -1,0 +1,6 @@
+{
+    "name": "rc-array-reject-get",
+    "felis-bin-entrypoints": [
+        "src/rc-array-reject-get.fe"
+    ]
+}

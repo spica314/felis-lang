@@ -1,0 +1,19 @@
+#pub #mod boundary;
+#pub #mod mutex;
+#pub #mod response;
+#pub #mod response_graph;
+#pub #mod response_oracle;
+#pub #mod test_support;
+#pub #mod tiny_model;
+#use #package::boundary::verify #as verify_boundary;
+#use #package::mutex::verify #as verify_mutex;
+#use #package::response::verify_graph_response #as verify_response;
+#use std_core::io::IO;
+#entrypoint main;
+
+#fn main : () #with IO {
+    #let _ <- verify_boundary ();
+    #let _ <- verify_mutex ();
+    #let _ <- verify_response ();
+    ()
+}

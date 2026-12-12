@@ -1,0 +1,3611 @@
+#use std_core::result::Result;
+#use std_core::random::ptx::xorshift32;
+#use std_core::io::IO;
+#use std_core::io::FileDescriptor;
+#use std_core::io::StandardDescriptor;
+#use std_core::ptx::PTX;
+#use std_core::ptx::ctaid_x;
+#use std_core::ptx::ctaid_y;
+#use std_core::ptx::ntid_x;
+#use std_core::ptx::ntid_y;
+#use std_core::ptx::tid_x;
+#use std_core::ptx::tid_y;
+#use std_core::primitive::array::ArrayVL;
+#use std_core::ptx::DeviceView;
+#use std_core::ptx::device_set;
+#use std_core::ptx::device_get;
+#use std_core::primitive::array::arrayvl_new;
+#use std_core::primitive::array::array_free;
+#use std_core::primitive::array::array_get;
+#use std_core::primitive::array::array_set;
+#use std_core::primitive::bool::bool;
+#use std_core::primitive::bool::true;
+#use std_core::primitive::bool::false;
+#use std_core::primitive::f32::f32;
+#use std_core::primitive::f32::f32_add;
+#use std_core::primitive::f32::f32_div;
+#use std_core::primitive::f32::f32_from_i32;
+#use std_core::primitive::f32::f32_from_bits_i32;
+#use std_core::primitive::f32::f32_gte;
+#use std_core::primitive::f32::f32_eq;
+#use std_core::primitive::f32::f32_lt;
+#use std_core::primitive::f32::f32_mul;
+#use std_core::primitive::f32::f32_sqrt;
+#use std_core::primitive::f32::f32_sub;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_div;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_from_f32;
+#use std_core::primitive::i32::i32_gte;
+#use std_core::primitive::i32::i32_lt;
+#use std_core::primitive::i32::i32_mod;
+#use std_core::primitive::i32::i32_mul;
+#use std_core::primitive::i32::i32_shl;
+#use std_core::primitive::i32::i32_shr;
+#use std_core::primitive::i32::i32_sub;
+#use std_core::primitive::i32::i32_xor;
+#use std_core::primitive::i64::i64;
+#use std_core::primitive::u8::u8_from_i32;
+#use std_core::primitive::i32::i32_from_u8;
+#use std_core::path::pathbuf_new;
+#use std_core::path::pathbuf_push;
+#use std_core::path::pathbuf_free;
+#use std_core::string::string_from_static;
+#use std_core::string::string_free;
+#use std_core::string::mark_string_eq;
+#use std_core::io::file_descriptor_code;
+
+#struct Vec3 : Type[0] {
+    x : f32,
+    y : f32,
+    z : f32,
+}
+
+#struct Ray : Type[0] {
+    origin : Vec3,
+    direction : Vec3,
+    time : f32,
+}
+
+#fn vec3 : (x : f32) -> (y : f32) -> (z : f32) -> Vec3 #with PTX {
+    Vec3 {
+        x = x,
+        y = y,
+        z = z
+    }
+}
+
+#fn vec3_add : (a : Vec3) -> (b : Vec3) -> Vec3 #with PTX {
+    vec3 (f32_add a.x b.x) (f32_add a.y b.y) (f32_add a.z b.z)
+}
+
+#fn vec3_sub : (a : Vec3) -> (b : Vec3) -> Vec3 #with PTX {
+    vec3 (f32_sub a.x b.x) (f32_sub a.y b.y) (f32_sub a.z b.z)
+}
+
+#fn vec3_mul : (t : f32) -> (v : Vec3) -> Vec3 #with PTX {
+    vec3 (f32_mul t v.x) (f32_mul t v.y) (f32_mul t v.z)
+}
+
+#fn vec3_neg : (v : Vec3) -> Vec3 #with PTX {
+    vec3 (f32_sub 0.0f32 v.x) (f32_sub 0.0f32 v.y) (f32_sub 0.0f32 v.z)
+}
+
+#fn vec3_div : (v : Vec3) -> (t : f32) -> Vec3 #with PTX { vec3_mul (f32_div 1.0f32 t) v }
+
+#fn vec3_dot : (a : Vec3) -> (b : Vec3) -> f32 #with PTX {
+    f32_add (f32_add (f32_mul a.x b.x) (f32_mul a.y b.y)) (f32_mul a.z b.z)
+}
+
+#fn vec3_cross : (a : Vec3) -> (b : Vec3) -> Vec3 #with PTX {
+    vec3
+        (f32_sub (f32_mul a.y b.z) (f32_mul a.z b.y))
+        (f32_sub (f32_mul a.z b.x) (f32_mul a.x b.z))
+        (f32_sub (f32_mul a.x b.y) (f32_mul a.y b.x))
+}
+
+#fn vec3_length : (v : Vec3) -> f32 #with PTX { f32_sqrt (vec3_dot v v) }
+
+#fn vec3_length_squared : (v : Vec3) -> f32 #with PTX { vec3_dot v v }
+
+#fn unit_vector : (v : Vec3) -> Vec3 #with PTX { vec3_div v (vec3_length v) }
+
+#fn ray_at : (ray : Ray) -> (t : f32) -> Vec3 #with PTX {
+    vec3_add ray.origin (vec3_mul t ray.direction)
+}
+
+#fn sphere_center : (center0 : Vec3) -> (center1 : Vec3) -> (time : f32) -> Vec3 #with PTX {
+    vec3_add center0 (vec3_mul time (vec3_sub center1 center0))
+}
+
+#fn sphere_discriminant : (center : Vec3) -> (radius : f32) -> (ray : Ray) -> f32 #with PTX {
+    #let oc : Vec3 = vec3_sub center ray.origin;
+    #let a : f32 = vec3_dot ray.direction ray.direction;
+    #let h : f32 = vec3_dot ray.direction oc;
+    #let c : f32 = f32_sub (vec3_dot oc oc) (f32_mul radius radius);
+    f32_sub (f32_mul h h) (f32_mul a c)
+}
+
+#fn sphere_root : (center : Vec3) -> (radius : f32) -> (ray : Ray) -> (discriminant : f32) -> f32
+    #with PTX
+{
+    #let oc : Vec3 = vec3_sub center ray.origin;
+    #let a : f32 = vec3_dot ray.direction ray.direction;
+    #let h : f32 = vec3_dot ray.direction oc;
+    f32_div (f32_sub h (f32_sqrt discriminant)) a
+}
+
+#fn sphere_root_far : (center : Vec3) ->
+    (radius : f32) ->
+    (ray : Ray) ->
+    (discriminant : f32) ->
+    f32
+    #with PTX
+{
+    #let oc : Vec3 = vec3_sub center ray.origin;
+    #let a : f32 = vec3_dot ray.direction ray.direction;
+    #let h : f32 = vec3_dot ray.direction oc;
+    f32_div (f32_add h (f32_sqrt discriminant)) a
+}
+
+#fn sphere_normal : (center : Vec3) -> (radius : f32) -> (ray : Ray) -> (t : f32) -> Vec3
+    #with PTX
+{
+    #let hit_point : Vec3 = ray_at ray t;
+    vec3_div (vec3_sub hit_point center) radius
+}
+
+#fn ray_color : (ray : Ray) -> Vec3 #with PTX {
+    #let unit_direction : Vec3 = unit_vector ray.direction;
+    #let a : f32 = f32_mul 0.5f32 (f32_add unit_direction.y 1.0f32);
+    #let white_weight : f32 = f32_sub 1.0f32 a;
+    #let red : f32 = f32_add white_weight (f32_mul a 0.5f32);
+    #let green : f32 = f32_add white_weight (f32_mul a 0.7f32);
+    vec3 red green 1.0f32
+}
+
+#fn random_unit : (state : i32) -> f32 #with PTX {
+    #let next : i32 = xorshift32 state;
+    #let mantissa : i32 = i32_shr next 9i32;
+    f32_div (f32_from_i32 mantissa) 8388608.0f32
+}
+
+#fn random_unit_from_state : (state : i32) -> f32 #with PTX {
+    #let mantissa : i32 = i32_shr state 9i32;
+    f32_div (f32_from_i32 mantissa) 8388608.0f32
+}
+
+// The xorshift mantissa gives u in (0,1], including when the state is zero.
+// Normalize to [0.5,1] and use the rapidly converging atanh series.
+#fn negative_log_unit : (state : i32) -> f32 #with PTX {
+    #let value : f32 = f32_div (f32_from_i32 (i32_add (i32_shr state 9i32) 1i32)) 8388608.0f32;
+    #let (scaled, exponent) = #loop (scaled : f32 = value) (exponent : i32 = 0i32) {
+        #if f32_gte scaled 0.5f32 {
+            #break (scaled, exponent);
+        };
+        #continue (f32_mul scaled 2.0f32) (i32_add exponent 1i32);
+    };
+    #let y : f32 = f32_div (f32_sub scaled 1.0f32) (f32_add scaled 1.0f32);
+    #let y2 : f32 = f32_mul y y;
+    #let sum : f32 = #loop (term : f32 = y) (denominator : i32 = 1i32) (sum : f32 = 0.0f32) {
+        #if i32_gte denominator 17i32 {
+            #break sum;
+        };
+        #continue
+            (f32_mul term y2)
+            (i32_add denominator 2i32)
+            (f32_add sum (f32_div term (f32_from_i32 denominator)));
+    };
+    f32_sub (f32_mul (f32_from_i32 exponent) 0.69314718056f32) (f32_mul 2.0f32 sum)
+}
+
+#fn random_signed_unit_from_state : (state : i32) -> f32 #with PTX {
+    f32_sub (f32_mul 2.0f32 (random_unit_from_state state)) 1.0f32
+}
+
+#struct RandomVec3 : Type[0] {
+    value : Vec3,
+    state : i32,
+}
+
+#fn random_in_unit_disk : (state : i32) -> RandomVec3 #with PTX {
+    #loop (current_state : i32 = state) {
+        #let state_x : i32 = xorshift32 current_state;
+        #let state_y : i32 = xorshift32 state_x;
+        #let p : Vec3 = vec3
+            (random_signed_unit_from_state state_x)
+            (random_signed_unit_from_state state_y)
+            0.0f32;
+        #let lensq : f32 = vec3_length_squared p;
+        #if f32_lt lensq 1.0f32 {
+            #break RandomVec3 {
+                value = p,
+                state = state_y
+            };
+        } #else {
+            #continue state_y;
+        };
+    }
+}
+
+#fn random_unit_vector : (state : i32) -> RandomVec3 #with PTX {
+    #loop (current_state : i32 = state) {
+        #let state_x : i32 = xorshift32 current_state;
+        #let state_y : i32 = xorshift32 state_x;
+        #let state_z : i32 = xorshift32 state_y;
+        #let p : Vec3 = vec3
+            (random_signed_unit_from_state state_x)
+            (random_signed_unit_from_state state_y)
+            (random_signed_unit_from_state state_z);
+        #let lensq : f32 = vec3_length_squared p;
+        #if f32_lt 0.000001f32 lensq {
+            #if f32_gte 1.0f32 lensq {
+                #let unit : Vec3 = vec3_div p (f32_sqrt lensq);
+                #break RandomVec3 {
+                    value = unit,
+                    state = state_z
+                };
+            } #else {
+                #continue state_z;
+            };
+        } #else {
+            #continue state_z;
+        };
+    }
+}
+
+#fn random_on_hemisphere : (normal : Vec3) -> (state : i32) -> RandomVec3 #with PTX {
+    #let random : RandomVec3 = random_unit_vector state;
+    #let value : Vec3 = #if f32_lt (vec3_dot random.value normal) 0.0f32 { vec3_neg random.value }
+        #else { random.value };
+    RandomVec3 {
+        value = value,
+        state = random.state
+    }
+}
+
+#fn random_lambertian_direction : (normal : Vec3) -> (state : i32) -> RandomVec3 #with PTX {
+    #let random : RandomVec3 = random_unit_vector state;
+    RandomVec3 {
+        value = vec3_add normal random.value,
+        state = random.state
+    }
+}
+
+#fn reflect : (v : Vec3) -> (normal : Vec3) -> Vec3 #with PTX {
+    vec3_sub v (vec3_mul (f32_mul 2.0f32 (vec3_dot v normal)) normal)
+}
+
+#fn f32_min : (a : f32) -> (b : f32) -> f32 #with PTX { #if f32_lt a b { a } #else { b } }
+
+#fn f32_max : (a : f32) -> (b : f32) -> f32 #with PTX { #if f32_lt b a { a } #else { b } }
+
+#fn refract : (uv : Vec3) -> (normal : Vec3) -> (etai_over_etat : f32) -> Vec3 #with PTX {
+    #let cos_theta : f32 = f32_min (vec3_dot (vec3_neg uv) normal) 1.0f32;
+    #let r_out_perp : Vec3 = vec3_mul etai_over_etat (vec3_add uv (vec3_mul cos_theta normal));
+    #let parallel_len_squared : f32 = f32_max
+        (f32_sub 1.0f32 (vec3_length_squared r_out_perp))
+        0.0f32;
+    #let r_out_parallel : Vec3 = vec3_mul (f32_sub 0.0f32 (f32_sqrt parallel_len_squared)) normal;
+    vec3_add r_out_perp r_out_parallel
+}
+
+#fn reflectance : (cosine : f32) -> (refraction_index : f32) -> f32 #with PTX {
+    #let r0_base : f32 = f32_div
+        (f32_sub 1.0f32 refraction_index)
+        (f32_add 1.0f32 refraction_index);
+    #let r0 : f32 = f32_mul r0_base r0_base;
+    #let one_minus_cosine : f32 = f32_sub 1.0f32 cosine;
+    #let one_minus_cosine2 : f32 = f32_mul one_minus_cosine one_minus_cosine;
+    #let one_minus_cosine5 : f32 = f32_mul
+        (f32_mul one_minus_cosine2 one_minus_cosine2)
+        one_minus_cosine;
+    f32_add r0 (f32_mul (f32_sub 1.0f32 r0) one_minus_cosine5)
+}
+
+#fn sample_seed : (x : i32) -> (y : i32) -> (sample_index : i32) -> i32 #with PTX {
+    #let x_part : i32 = i32_mul x 1973i32;
+    #let y_part : i32 = i32_mul y 9277i32;
+    #let sample_part : i32 = i32_mul sample_index 26699i32;
+    i32_add (i32_add (i32_add x_part y_part) sample_part) 89173i32
+}
+
+#fn color_byte : (value : f32) -> i32 #with PTX {
+    i32_from_f32 (f32_mul 255.999f32 (f32_min 0.999f32 (f32_max 0.0f32 value)))
+}
+
+#fn linear_to_gamma : (linear_component : f32) -> f32 #with PTX { f32_sqrt linear_component }
+
+#fn color_byte_host : (value : f32) -> i32 { i32_from_f32 (f32_mul 255.999f32 value) }
+
+#fn pixel_base_ptx : (x : i32) -> (y : i32) -> i32 #with PTX {
+    i32_mul (i32_add (i32_mul y 256i32) x) 3i32
+}
+
+#fn pixel_base : (x : i32) -> (y : i32) -> i32 { i32_mul (i32_add (i32_mul y 256i32) x) 3i32 }
+
+#fn camera_ray : (sample_x : f32) ->
+    (sample_y : f32) ->
+    (seed : i32) ->
+    (mode : i32) ->
+    (image_width : f32) ->
+    (image_height : f32) ->
+    Ray
+    #with PTX
+{
+    #let lookfrom : Vec3 = #if i32_eq mode 8i32 { vec3 478.0f32 278.0f32 -600.0f32 } #else #if
+        i32_gte mode 4i32 { vec3 278.0f32 278.0f32 -800.0f32 } #else { vec3 13.0f32 2.0f32 3.0f32 };
+    #let lookat : Vec3 = #if i32_gte mode 4i32 { vec3 278.0f32 278.0f32 0.0f32 } #else {
+        vec3 0.0f32 0.0f32 0.0f32
+    };
+    #let vup : Vec3 = vec3 0.0f32 1.0f32 0.0f32;
+    #let center : Vec3 = lookfrom;
+    #let focus_dist : f32 = #if i32_eq mode 8i32 { 632.4555f32 } #else #if i32_gte mode 4i32 {
+        800.0f32
+    } #else { 10.0f32 };
+    #let h : f32 = #if i32_gte mode 4i32 { 0.36397023f32 } #else { 0.17632698f32 };
+    #let defocus_radius : f32 = #if i32_gte mode 4i32 { 0.0f32 } #else { 0.05236191f32 };
+    #let viewport_height : f32 = f32_mul (f32_mul 2.0f32 h) focus_dist;
+    #let viewport_width : f32 = f32_mul viewport_height (f32_div image_width image_height);
+    #let w : Vec3 = unit_vector (vec3_sub lookfrom lookat);
+    #let u : Vec3 = unit_vector (vec3_cross vup w);
+    #let v : Vec3 = vec3_cross w u;
+    #let viewport_u : Vec3 = vec3_mul viewport_width u;
+    #let viewport_v : Vec3 = vec3_mul viewport_height (vec3_neg v);
+    #let pixel_delta_u : Vec3 = vec3_div viewport_u image_width;
+    #let pixel_delta_v : Vec3 = vec3_div viewport_v image_height;
+    #let viewport_upper_left : Vec3 = vec3_sub
+        (vec3_sub (vec3_sub center (vec3_mul focus_dist w)) (vec3_div viewport_u 2.0f32))
+        (vec3_div viewport_v 2.0f32);
+    #let pixel00_loc : Vec3 = vec3_add
+        viewport_upper_left
+        (vec3_mul 0.5f32 (vec3_add pixel_delta_u pixel_delta_v));
+    #let pixel_sample : Vec3 = vec3_add
+        pixel00_loc
+        (vec3_add (vec3_mul sample_x pixel_delta_u) (vec3_mul sample_y pixel_delta_v));
+    #let disk_sample : RandomVec3 = random_in_unit_disk seed;
+    #let defocus_disk_u : Vec3 = vec3_mul defocus_radius u;
+    #let defocus_disk_v : Vec3 = vec3_mul defocus_radius v;
+    #let ray_origin : Vec3 = vec3_add
+        center
+        (
+            vec3_add
+                (vec3_mul disk_sample.value.x defocus_disk_u)
+                (vec3_mul disk_sample.value.y defocus_disk_v)
+        );
+    Ray {
+        origin = ray_origin,
+        direction = vec3_sub pixel_sample ray_origin,
+        time = random_unit_from_state (xorshift32 disk_sample.state)
+    }
+}
+
+// Polynomial atan approximation on [0,1], with quadrant reconstruction.
+// Error is about 0.005 radians; pole coordinates are fixed at u=0.5.
+#fn atan_unit : (z : f32) -> f32 #with PTX {
+    f32_mul z (f32_add 0.78539816f32 (f32_mul 0.273f32 (f32_sub 1.0f32 z)))
+}
+#fn atan_positive : (y : f32) -> (x : f32) -> f32 #with PTX {
+    #if f32_lt x y { f32_sub 1.57079633f32 (atan_unit (f32_div x y)) } #else {
+        #if f32_eq x 0.0f32 { 0.0f32 } #else { atan_unit (f32_div y x) }
+    }
+}
+#fn atan2_approx : (y : f32) -> (x : f32) -> f32 #with PTX {
+    #let ay : f32 = #if f32_lt y 0.0f32 { f32_sub 0.0f32 y } #else { y };
+    #let ax : f32 = #if f32_lt x 0.0f32 { f32_sub 0.0f32 x } #else { x };
+    #let a : f32 = atan_positive ay ax;
+    #if f32_lt x 0.0f32 {
+        #if f32_lt y 0.0f32 { f32_sub a 3.14159265f32 } #else { f32_sub 3.14159265f32 a }
+    } #else { #if f32_lt y 0.0f32 { f32_sub 0.0f32 a } #else { a } }
+}
+#struct SphereUV : Type[0] {
+    u : f32,
+    v : f32,
+}
+#fn sphere_uv : (normal : Vec3) -> SphereUV #with PTX {
+    // Book convention: theta=acos(-y), phi=atan2(-z,x)+pi.
+    #let horizontal : f32 = f32_sqrt
+        (f32_add (f32_mul normal.x normal.x) (f32_mul normal.z normal.z));
+    #let theta : f32 = atan2_approx horizontal (f32_sub 0.0f32 normal.y);
+    #let phi : f32 = atan2_approx (f32_sub 0.0f32 normal.z) normal.x;
+    SphereUV {
+        u = f32_div (f32_add phi 3.14159265f32) 6.28318530f32,
+        v = f32_div theta 3.14159265f32
+    }
+}
+
+#struct HitRecord : Type[0] {
+    hit_anything : i32,
+    hit_t : f32,
+    hit_normal : Vec3,
+    hit_material : i32,
+    hit_albedo : Vec3,
+    hit_fuzz : f32,
+    hit_front_face : i32,
+    hit_refraction_index : f32,
+    hit_point : Vec3,
+    hit_outward_normal : Vec3,
+    hit_texture : i32,
+    hit_u : f32,
+    hit_v : f32,
+}
+
+#fn hit_moving_sphere_record : (center0 : Vec3) ->
+    (center1 : Vec3) ->
+    (radius : f32) ->
+    (material : i32) ->
+    (albedo : Vec3) ->
+    (fuzz : f32) ->
+    (refraction_index : f32) ->
+    (ray : Ray) ->
+    (record : HitRecord) ->
+    HitRecord
+    #with PTX
+{
+    #let center : Vec3 = sphere_center center0 center1 ray.time;
+    #let discriminant : f32 = sphere_discriminant center radius ray;
+    #if f32_gte discriminant 0.0f32 {
+        #let root_near : f32 = sphere_root center radius ray discriminant;
+        #let t : f32 = #if f32_lt root_near 0.001f32 {
+            sphere_root_far center radius ray discriminant
+        } #else { root_near };
+        #if f32_lt 0.001f32 t {
+            #if f32_lt t record.hit_t {
+                #let outward_normal : Vec3 = sphere_normal center radius ray t;
+                #let front : bool = f32_lt (vec3_dot ray.direction outward_normal) 0.0f32;
+                #let normal : Vec3 = #if front { outward_normal } #else { vec3_neg outward_normal };
+                #let front_face : i32 = #if front { 1i32 } #else { 0i32 };
+                HitRecord {
+                    hit_anything = 1i32,
+                    hit_t = t,
+                    hit_normal = normal,
+                    hit_material = material,
+                    hit_albedo = albedo,
+                    hit_fuzz = fuzz,
+                    hit_front_face = front_face,
+                    hit_refraction_index = refraction_index,
+                    hit_point = ray_at ray t,
+                    hit_outward_normal = outward_normal,
+                    hit_texture = 0i32,
+                    hit_u = (sphere_uv outward_normal).u,
+                    hit_v = (sphere_uv outward_normal).v,
+                }
+            } #else { record }
+        } #else { record }
+    } #else { record }
+}
+
+#fn hit_sphere_record : (center : Vec3) ->
+    (radius : f32) ->
+    (material : i32) ->
+    (albedo : Vec3) ->
+    (fuzz : f32) ->
+    (refraction_index : f32) ->
+    (ray : Ray) ->
+    (record : HitRecord) ->
+    HitRecord
+    #with PTX
+{ hit_moving_sphere_record center center radius material albedo fuzz refraction_index ray record }
+
+// The single launch owner contains RGB output, 512 spheres and a complete
+// 1023-node binary BVH. All offsets are in f32 elements, never byte offsets.
+#fn sphere_offset : (index : i32) -> i32 #with PTX { i32_add 110592i32 (i32_mul index 16i32) }
+#fn node_offset : (index : i32) -> i32 #with PTX { i32_add 118784i32 (i32_mul index 8i32) }
+#fn sphere_offset_host : (index : i32) -> i32 { i32_add 110592i32 (i32_mul index 16i32) }
+#fn node_offset_host : (index : i32) -> i32 { i32_add 118784i32 (i32_mul index 8i32) }
+
+#struct AxisInterval : Type[0] {
+    valid : bool,
+    low : f32,
+    high : f32,
+}
+
+#fn slab_axis : (origin : f32) ->
+    (direction : f32) ->
+    (minimum : f32) ->
+    (maximum : f32) ->
+    (low : f32) ->
+    (high : f32) ->
+    AxisInterval
+    #with PTX
+{
+    #if f32_eq direction 0.0f32 {
+        #if f32_lt origin minimum {
+            AxisInterval {
+                valid = false,
+                low = low,
+                high = high
+            }
+        } #else #if f32_lt maximum origin {
+            AxisInterval {
+                valid = false,
+                low = low,
+                high = high
+            }
+        } #else {
+            AxisInterval {
+                valid = true,
+                low = low,
+                high = high
+            }
+        }
+    } #else {
+        #let a : f32 = f32_div (f32_sub minimum origin) direction;
+        #let b : f32 = f32_div (f32_sub maximum origin) direction;
+        #let next_low : f32 = f32_max low (f32_min a b);
+        #let next_high : f32 = f32_min high (f32_max a b);
+        AxisInterval {
+            valid = #if f32_lt next_high next_low { false } #else { true },
+            low = next_low,
+            high = next_high
+        }
+    }
+}
+
+#fn node_hit : (data : DeviceView f32) ->
+    (index : i32) ->
+    (ray : Ray) ->
+    (nearest : f32) ->
+    (DeviceView f32, bool)
+    #with PTX
+{
+    #let base : i32 = node_offset index;
+    #let (data, xmin) <- device_get data base;
+    #let (data, xmax) <- device_get data (i32_add base 1i32);
+    #let (data, ymin) <- device_get data (i32_add base 2i32);
+    #let (data, ymax) <- device_get data (i32_add base 3i32);
+    #let (data, zmin) <- device_get data (i32_add base 4i32);
+    #let (data, zmax) <- device_get data (i32_add base 5i32);
+    #let x : AxisInterval = slab_axis ray.origin.x ray.direction.x xmin xmax 0.001f32 nearest;
+    #let y : AxisInterval = slab_axis ray.origin.y ray.direction.y ymin ymax x.low x.high;
+    #let z : AxisInterval = slab_axis ray.origin.z ray.direction.z zmin zmax y.low y.high;
+    (
+        data,
+        #if f32_lt xmax xmin { false } #else #if f32_lt ymax ymin { false } #else #if f32_lt
+            zmax
+            zmin { false } #else #if x.valid { #if y.valid { z.valid } #else { false } } #else {
+            false
+        }
+    )
+}
+
+// Row 15 distinguishes a quad from a sphere. Quad rows store Q, U, V,
+// material, RGB, texture, and the tag in the existing 16-f32 leaf slot.
+#fn quad_record : (q : Vec3) ->
+    (u : Vec3) ->
+    (v : Vec3) ->
+    (material : i32) ->
+    (color : Vec3) ->
+    (ray : Ray) ->
+    (record : HitRecord) ->
+    HitRecord
+    #with PTX
+{
+    #let cross : Vec3 = vec3_cross u v;
+    #let length2 : f32 = vec3_dot cross cross;
+    #if f32_lt length2 0.000001f32 { record } #else {
+        #let outward : Vec3 = unit_vector cross;
+        #let denominator : f32 = vec3_dot outward ray.direction;
+        #if f32_lt (f32_abs denominator) 0.000001f32 { record } #else {
+            #let t : f32 = f32_div (vec3_dot outward (vec3_sub q ray.origin)) denominator;
+            #if f32_lt t 0.001f32 { record } #else #if f32_gte t record.hit_t { record } #else {
+                #let point : Vec3 = ray_at ray t;
+                #let planar : Vec3 = vec3_sub point q;
+                #let alpha : f32 = f32_div (vec3_dot (vec3_cross planar v) cross) length2;
+                #let beta : f32 = f32_div (vec3_dot (vec3_cross u planar) cross) length2;
+                #if f32_lt alpha 0.0f32 { record } #else #if f32_lt beta 0.0f32 { record } #else #if
+                    f32_lt 1.0f32 alpha { record } #else #if f32_lt 1.0f32 beta { record } #else {
+                    #let front : bool = f32_lt denominator 0.0f32;
+                    HitRecord {
+                        hit_anything = 1i32,
+                        hit_t = t,
+                        hit_normal = #if front { outward } #else { vec3_neg outward },
+                        hit_material = material,
+                        hit_albedo = color,
+                        hit_fuzz = 0.0f32,
+                        hit_front_face = #if front { 1i32 } #else { 0i32 },
+                        hit_refraction_index = 1.0f32,
+                        hit_point = point,
+                        hit_outward_normal = outward,
+                        hit_texture = 0i32,
+                        hit_u = alpha,
+                        hit_v = beta
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Instance table starts after the optional image and Perlin storage.  Row 14
+// contains a table index; zero is the identity transform.  Each entry stores
+// cos(theta), sin(theta), and translation in world coordinates.
+#fn instance_base : (data : DeviceView f32) -> (DeviceView f32, i32) #with PTX {
+    #let (data, width) <- device_get data 126968i32;
+    #let (data, height) <- device_get data 126969i32;
+    (data, i32_add 128506i32 (i32_mul 3i32 (i32_mul (i32_from_f32 width) (i32_from_f32 height))))
+}
+#fn rotate_y : (p : Vec3) -> (c : f32) -> (s : f32) -> Vec3 #with PTX {
+    vec3 (f32_add (f32_mul c p.x) (f32_mul s p.z)) p.y (f32_sub (f32_mul c p.z) (f32_mul s p.x))
+}
+#fn inverse_y : (p : Vec3) -> (c : f32) -> (s : f32) -> Vec3 #with PTX {
+    vec3 (f32_sub (f32_mul c p.x) (f32_mul s p.z)) p.y (f32_add (f32_mul s p.x) (f32_mul c p.z))
+}
+// A medium row describes a sphere (tag 2) or an axis-aligned box (tag 3).
+// Entry/exit are measured in ray parameters, then converted to world distance.
+#fn medium_hit_local : (data : DeviceView f32) ->
+    (index : i32) ->
+    (ray : Ray) ->
+    (record : HitRecord) ->
+    (seed : i32) ->
+    (DeviceView f32, HitRecord)
+    #with PTX
+{
+    #let base : i32 = sphere_offset index;
+    #let (data, tag) <- device_get data (i32_add base 15i32);
+    #let (data, x0) <- device_get data base;
+    #let (data, y0) <- device_get data (i32_add base 1i32);
+    #let (data, z0) <- device_get data (i32_add base 2i32);
+    #let (data, x1) <- device_get data (i32_add base 3i32);
+    #let (data, y1) <- device_get data (i32_add base 4i32);
+    #let (data, z1) <- device_get data (i32_add base 5i32);
+    #let (data, radius) <- device_get data (i32_add base 6i32);
+    #let (data, density) <- device_get data (i32_add base 11i32);
+    #let (data, red) <- device_get data (i32_add base 8i32);
+    #let (data, green) <- device_get data (i32_add base 9i32);
+    #let (data, blue) <- device_get data (i32_add base 10i32);
+    #let (data, texture) <- device_get data (i32_add base 13i32);
+    #let (entry, exit, valid) = #if f32_eq tag 2.0f32 {
+        #let center : Vec3 = sphere_center (vec3 x0 y0 z0) (vec3 x1 y1 z1) ray.time;
+        #let discriminant : f32 = sphere_discriminant center radius ray;
+        #if f32_lt discriminant 0.0f32 { (0.0f32, 0.0f32, false) } #else {
+            (
+                sphere_root center radius ray discriminant,
+                sphere_root_far center radius ray discriminant,
+                true
+            )
+        }
+    } #else {
+        #let x : AxisInterval = slab_axis
+            ray.origin.x
+            ray.direction.x
+            x0
+            x1
+            -1000000.0f32
+            1000000.0f32;
+        #let y : AxisInterval = slab_axis ray.origin.y ray.direction.y y0 y1 x.low x.high;
+        #let z : AxisInterval = slab_axis ray.origin.z ray.direction.z z0 z1 y.low y.high;
+        (z.low, z.high, #if x.valid { #if y.valid { z.valid } #else { false } } #else { false })
+    };
+    #let start : f32 = f32_max entry 0.001f32;
+    #let finish : f32 = f32_min exit record.hit_t;
+    #if valid {
+        #if f32_lt start finish {
+            #let ray_length : f32 = vec3_length ray.direction;
+            #let sampled : f32 = f32_div
+                (negative_log_unit (xorshift32 (i32_add seed (i32_mul index 7919i32))))
+                density;
+            #let t : f32 = f32_add start (f32_div sampled ray_length);
+            #if f32_lt t finish {
+                #let point : Vec3 = ray_at ray t;
+                (
+                    data,
+                    HitRecord {
+                        hit_anything = 1i32,
+                        hit_t = t,
+                        hit_normal = vec3 1.0f32 0.0f32 0.0f32,
+                        hit_material = 4i32,
+                        hit_albedo = vec3 red green blue,
+                        hit_fuzz = 0.0f32,
+                        hit_front_face = 1i32,
+                        hit_refraction_index = 1.0f32,
+                        hit_point = point,
+                        hit_outward_normal = vec3 1.0f32 0.0f32 0.0f32,
+                        hit_texture = i32_from_f32 texture,
+                        hit_u = 0.0f32,
+                        hit_v = 0.0f32
+                    }
+                )
+            } #else { (data, record) }
+        } #else { (data, record) }
+    } #else { (data, record) }
+}
+
+#fn sphere_hit_local : (data : DeviceView f32) ->
+    (index : i32) ->
+    (ray : Ray) ->
+    (record : HitRecord) ->
+    (seed : i32) ->
+    (DeviceView f32, HitRecord)
+    #with PTX
+{
+    #let base : i32 = sphere_offset index;
+    #let (data, tag) <- device_get data (i32_add base 15i32);
+    #if f32_gte tag 2.0f32 { medium_hit_local data index ray record seed } #else #if f32_eq
+        tag
+        1.0f32 {
+        #let (data, qx) <- device_get data base;
+        #let (data, qy) <- device_get data (i32_add base 1i32);
+        #let (data, qz) <- device_get data (i32_add base 2i32);
+        #let (data, ux) <- device_get data (i32_add base 3i32);
+        #let (data, uy) <- device_get data (i32_add base 4i32);
+        #let (data, uz) <- device_get data (i32_add base 5i32);
+        #let (data, vx) <- device_get data (i32_add base 6i32);
+        #let (data, vy) <- device_get data (i32_add base 7i32);
+        #let (data, vz) <- device_get data (i32_add base 8i32);
+        #let (data, material) <- device_get data (i32_add base 9i32);
+        #let (data, red) <- device_get data (i32_add base 10i32);
+        #let (data, green) <- device_get data (i32_add base 11i32);
+        #let (data, blue) <- device_get data (i32_add base 12i32);
+        (
+            data,
+            quad_record
+                (vec3 qx qy qz)
+                (vec3 ux uy uz)
+                (vec3 vx vy vz)
+                (i32_from_f32 material)
+                (vec3 red green blue)
+                ray
+                record
+        )
+    } #else {
+        #let (data, x0) <- device_get data base;
+        #let (data, y0) <- device_get data (i32_add base 1i32);
+        #let (data, z0) <- device_get data (i32_add base 2i32);
+        #let (data, x1) <- device_get data (i32_add base 3i32);
+        #let (data, y1) <- device_get data (i32_add base 4i32);
+        #let (data, z1) <- device_get data (i32_add base 5i32);
+        #let (data, radius) <- device_get data (i32_add base 6i32);
+        #let (data, material_value) <- device_get data (i32_add base 7i32);
+        #let (data, red) <- device_get data (i32_add base 8i32);
+        #let (data, green) <- device_get data (i32_add base 9i32);
+        #let (data, blue) <- device_get data (i32_add base 10i32);
+        #let (data, fuzz) <- device_get data (i32_add base 11i32);
+        #let (data, refraction) <- device_get data (i32_add base 12i32);
+        #let (data, texture_value) <- device_get data (i32_add base 13i32);
+        #let hit : HitRecord = hit_moving_sphere_record
+            (vec3 x0 y0 z0)
+            (vec3 x1 y1 z1)
+            radius
+            (i32_from_f32 material_value)
+            (vec3 red green blue)
+            fuzz
+            refraction
+            ray
+            record;
+        #if f32_lt hit.hit_t record.hit_t {
+            (
+                data,
+                HitRecord {
+                    hit_anything = hit.hit_anything,
+                    hit_t = hit.hit_t,
+                    hit_normal = hit.hit_normal,
+                    hit_material = hit.hit_material,
+                    hit_albedo = hit.hit_albedo,
+                    hit_fuzz = hit.hit_fuzz,
+                    hit_front_face = hit.hit_front_face,
+                    hit_refraction_index = hit.hit_refraction_index,
+                    hit_point = hit.hit_point,
+                    hit_outward_normal = hit.hit_outward_normal,
+                    hit_texture = i32_from_f32 texture_value,
+                    hit_u = hit.hit_u,
+                    hit_v = hit.hit_v,
+                }
+            )
+        } #else { (data, hit) }
+    }
+}
+
+#fn instance_hit : (data : DeviceView f32) ->
+    (index : i32) ->
+    (ray : Ray) ->
+    (record : HitRecord) ->
+    (seed : i32) ->
+    (DeviceView f32, HitRecord)
+    #with PTX
+{
+    #let base : i32 = sphere_offset index;
+    #let (data, id_value) <- device_get data (i32_add base 14i32);
+    #let id : i32 = i32_from_f32 id_value;
+    #let (data, table) <- instance_base data;
+    #let entry : i32 = i32_add table (i32_mul id 5i32);
+    #let (data, c) <- device_get data entry;
+    #let (data, s) <- device_get data (i32_add entry 1i32);
+    #let (data, tx) <- device_get data (i32_add entry 2i32);
+    #let (data, ty) <- device_get data (i32_add entry 3i32);
+    #let (data, tz) <- device_get data (i32_add entry 4i32);
+    #let offset : Vec3 = vec3 tx ty tz;
+    #let local_ray : Ray = Ray {
+        origin = inverse_y (vec3_sub ray.origin offset) c s,
+        direction = inverse_y ray.direction c s,
+        time = ray.time
+    };
+    #let (data, hit) <- sphere_hit_local data index local_ray record seed;
+    #if f32_lt hit.hit_t record.hit_t {
+        #let outward : Vec3 = rotate_y hit.hit_outward_normal c s;
+        #let front : bool = f32_lt (vec3_dot ray.direction outward) 0.0f32;
+        (
+            data,
+            HitRecord {
+                hit_anything = hit.hit_anything,
+                hit_t = hit.hit_t,
+                hit_normal = #if front { outward } #else { vec3_neg outward },
+                hit_material = hit.hit_material,
+                hit_albedo = hit.hit_albedo,
+                hit_fuzz = hit.hit_fuzz,
+                hit_front_face = #if front { 1i32 } #else { 0i32 },
+                hit_refraction_index = hit.hit_refraction_index,
+                hit_point = vec3_add (rotate_y hit.hit_point c s) offset,
+                hit_outward_normal = outward,
+                hit_texture = hit.hit_texture,
+                hit_u = hit.hit_u,
+                hit_v = hit.hit_v
+            }
+        )
+    } #else { (data, hit) }
+}
+
+// Depth-first left-first traversal. An exhausted subtree climbs to its first
+// right sibling. Complete-tree indices make a GPU stack unnecessary.
+#fn next_node : (index : i32) -> i32 #with PTX {
+    #loop (current : i32 = index) {
+        #if i32_eq current 0i32 {
+            #break 1023i32;
+        };
+        #if i32_eq (i32_mod current 2i32) 1i32 {
+            #break (i32_add current 1i32);
+        };
+        #continue (i32_div (i32_sub current 1i32) 2i32);
+    }
+}
+
+#fn scene_hit : (data : DeviceView f32) ->
+    (ray : Ray) ->
+    (seed : i32) ->
+    (DeviceView f32, HitRecord)
+    #with PTX
+{
+    #let empty : HitRecord = HitRecord {
+        hit_anything = 0i32,
+        hit_t = 1000000.0f32,
+        hit_normal = vec3 0.0f32 0.0f32 0.0f32,
+        hit_material = 0i32,
+        hit_albedo = vec3 0.0f32 0.0f32 0.0f32,
+        hit_fuzz = 0.0f32,
+        hit_front_face = 1i32,
+        hit_refraction_index = 1.0f32,
+        hit_point = vec3 0.0f32 0.0f32 0.0f32,
+        hit_outward_normal = vec3 0.0f32 0.0f32 0.0f32,
+        hit_texture = 0i32,
+        hit_u = 0.0f32,
+        hit_v = 0.0f32,
+    };
+    #loop (index : i32 = 0i32) (data : DeviceView f32 = data) (record : HitRecord = empty) {
+        #if i32_gte index 1023i32 {
+            #break (data, record);
+        };
+        #let (data, intersects) <- node_hit data index ray record.hit_t;
+        #if intersects {
+            #if i32_gte index 511i32 {
+                #let (data, updated) <- instance_hit data (i32_sub index 511i32) ray record seed;
+                #continue (next_node index) data updated;
+            } #else {
+                #continue (i32_add (i32_mul index 2i32) 1i32) data record;
+            };
+        } #else {
+            #continue (next_node index) data record;
+        };
+    }
+}
+
+#struct Scatter : Type[0] {
+    value : Vec3,
+    state : i32,
+    ok : bool,
+}
+
+#fn scatter_ray : (incoming : Ray) -> (origin : Vec3) -> (direction : Vec3) -> Ray #with PTX {
+    Ray {
+        origin = origin,
+        direction = direction,
+        time = incoming.time
+    }
+}
+
+// ID 0 is the sphere's constant RGB. ID 1 is a world-space checker.
+// Correct the truncating f32-to-i32 conversion for negative coordinates.
+#fn checker_cell : (coordinate : f32) -> i32 #with PTX {
+    #let scaled : f32 = f32_mul coordinate 2.0f32;
+    #let truncated : i32 = i32_from_f32 scaled;
+    #if f32_lt scaled (f32_from_i32 truncated) { i32_sub truncated 1i32 } #else { truncated }
+}
+
+#fn perlin_floor : (coordinate : f32) -> i32 #with PTX {
+    #let truncated : i32 = i32_from_f32 coordinate;
+    #if f32_lt coordinate (f32_from_i32 truncated) { i32_sub truncated 1i32 } #else { truncated }
+}
+
+#fn perlin_index : (coordinate : i32) -> i32 #with PTX {
+    #let remainder : i32 = i32_mod coordinate 256i32;
+    #if i32_lt remainder 0i32 { i32_add remainder 256i32 } #else { remainder }
+}
+
+// Header occupies f32 offsets 126968/126969; RGB8 is expanded to f32
+// at 126970. PPM top row corresponds to v=1. RGB8 is treated as linear.
+#fn image_sample : (data : DeviceView f32) -> (u : f32) -> (v : f32) -> (DeviceView f32, Vec3)
+    #with PTX
+{
+    #let (data, width_value) <- device_get data 126968i32;
+    #let (data, height_value) <- device_get data 126969i32;
+    #let width : i32 = i32_from_f32 width_value;
+    #let height : i32 = i32_from_f32 height_value;
+    #let cu : f32 = f32_max 0.0f32 (f32_min 1.0f32 u);
+    #let cv : f32 = f32_max 0.0f32 (f32_min 1.0f32 v);
+    #let x : i32 = i32_from_f32 (f32_mul cu width_value);
+    #let y : i32 = i32_from_f32 (f32_mul (f32_sub 1.0f32 cv) height_value);
+    #let x : i32 = #if i32_gte x width { i32_sub width 1i32 } #else { x };
+    #let y : i32 = #if i32_gte y height { i32_sub height 1i32 } #else { y };
+    #let base : i32 = i32_add 126970i32 (i32_mul 3i32 (i32_add (i32_mul y width) x));
+    #let (data, r) <- device_get data base;
+    #let (data, g) <- device_get data (i32_add base 1i32);
+    #let (data, b) <- device_get data (i32_add base 2i32);
+    (data, vec3 (f32_div r 255.0f32) (f32_div g 255.0f32) (f32_div b 255.0f32))
+}
+// The 256 gradients and three 256-element permutations follow the image payload.
+// Permutation values are stored as exactly representable f32 integers.
+#fn perlin_base : (data : DeviceView f32) -> (DeviceView f32, i32) #with PTX {
+    #let (data, width) <- device_get data 126968i32;
+    #let (data, height) <- device_get data 126969i32;
+    (data, i32_add 126970i32 (i32_mul 3i32 (i32_mul (i32_from_f32 width) (i32_from_f32 height))))
+}
+
+#fn perlin_corner : (data : DeviceView f32) ->
+    (base : i32) ->
+    (i : i32) ->
+    (j : i32) ->
+    (k : i32) ->
+    (u : f32) ->
+    (v : f32) ->
+    (w : f32) ->
+    (DeviceView f32, f32)
+    #with PTX
+{
+    #let (data, px) <- device_get data (i32_add (i32_add base 768i32) (perlin_index i));
+    #let (data, py) <- device_get data (i32_add (i32_add base 1024i32) (perlin_index j));
+    #let (data, pz) <- device_get data (i32_add (i32_add base 1280i32) (perlin_index k));
+    #let gradient : i32 = i32_xor (i32_xor (i32_from_f32 px) (i32_from_f32 py)) (i32_from_f32 pz);
+    #let offset : i32 = i32_add base (i32_mul 3i32 gradient);
+    #let (data, gx) <- device_get data offset;
+    #let (data, gy) <- device_get data (i32_add offset 1i32);
+    #let (data, gz) <- device_get data (i32_add offset 2i32);
+    (data, f32_add (f32_add (f32_mul gx u) (f32_mul gy v)) (f32_mul gz w))
+}
+
+#fn perlin_noise : (data : DeviceView f32) -> (point : Vec3) -> (DeviceView f32, f32) #with PTX {
+    #let ix : i32 = perlin_floor point.x;
+    #let iy : i32 = perlin_floor point.y;
+    #let iz : i32 = perlin_floor point.z;
+    #let u : f32 = f32_sub point.x (f32_from_i32 ix);
+    #let v : f32 = f32_sub point.y (f32_from_i32 iy);
+    #let w : f32 = f32_sub point.z (f32_from_i32 iz);
+    #let uu : f32 = f32_mul (f32_mul u u) (f32_sub 3.0f32 (f32_mul 2.0f32 u));
+    #let vv : f32 = f32_mul (f32_mul v v) (f32_sub 3.0f32 (f32_mul 2.0f32 v));
+    #let ww : f32 = f32_mul (f32_mul w w) (f32_sub 3.0f32 (f32_mul 2.0f32 w));
+    #let (data, base) <- perlin_base data;
+    #loop (a : i32 = 0i32) (data : DeviceView f32 = data) (sum : f32 = 0.0f32) {
+        #if i32_gte a 2i32 {
+            #break (data, sum);
+        };
+        #let (data, sum) <- #loop
+            (b : i32 = 0i32)
+            (data : DeviceView f32 = data)
+            (sum : f32 = sum)
+        {
+            #if i32_gte b 2i32 {
+                #break (data, sum);
+            };
+            #let (data, sum) <- #loop
+                (c : i32 = 0i32)
+                (data : DeviceView f32 = data)
+                (sum : f32 = sum)
+            {
+                #if i32_gte c 2i32 {
+                    #break (data, sum);
+                };
+                #let (data, dot) <- perlin_corner
+                    data
+                    base
+                    (i32_add ix a)
+                    (i32_add iy b)
+                    (i32_add iz c)
+                    (f32_sub u (f32_from_i32 a))
+                    (f32_sub v (f32_from_i32 b))
+                    (f32_sub w (f32_from_i32 c));
+                #let wx : f32 = #if i32_eq a 1i32 { uu } #else { f32_sub 1.0f32 uu };
+                #let wy : f32 = #if i32_eq b 1i32 { vv } #else { f32_sub 1.0f32 vv };
+                #let wz : f32 = #if i32_eq c 1i32 { ww } #else { f32_sub 1.0f32 ww };
+                #continue
+                    (i32_add c 1i32)
+                    data
+                    (f32_add sum (f32_mul (f32_mul (f32_mul wx wy) wz) dot));
+            };
+            #continue (i32_add b 1i32) data sum;
+        };
+        #continue (i32_add a 1i32) data sum;
+    }
+}
+
+#fn perlin_turbulence : (data : DeviceView f32) -> (point : Vec3) -> (DeviceView f32, f32)
+    #with PTX
+{
+    #loop
+        (depth : i32 = 0i32)
+        (data : DeviceView f32 = data)
+        (p : Vec3 = point)
+        (weight : f32 = 1.0f32)
+        (sum : f32 = 0.0f32)
+    {
+        #if i32_gte depth 7i32 {
+            #break (data, f32_abs sum);
+        };
+        #let (data, value) <- perlin_noise data p;
+        #continue
+            (i32_add depth 1i32)
+            data
+            (vec3_mul 2.0f32 p)
+            (f32_mul 0.5f32 weight)
+            (f32_add sum (f32_mul weight value));
+    }
+}
+
+// Reduce to [-pi,pi], then use a seven-term odd Taylor series.
+#fn marble_sin : (x : f32) -> f32 #with PTX {
+    #let cycles : i32 = perlin_floor (f32_div (f32_add x 3.14159265f32) 6.28318530f32);
+    #let y : f32 = f32_sub x (f32_mul 6.28318530f32 (f32_from_i32 cycles));
+    #let y2 : f32 = f32_mul y y;
+    f32_mul
+        y
+        (
+            f32_add
+                1.0f32
+                (
+                    f32_mul
+                        y2
+                        (
+                            f32_add
+                                -0.166666667f32
+                                (
+                                    f32_mul
+                                        y2
+                                        (
+                                            f32_add
+                                                0.008333333f32
+                                                (
+                                                    f32_mul
+                                                        y2
+                                                        (
+                                                            f32_add
+                                                                -0.000198413f32
+                                                                (
+                                                                    f32_mul
+                                                                        y2
+                                                                        (
+                                                                            f32_add
+                                                                                0.000002756f32
+                                                                                (
+                                                                                    f32_mul
+                                                                                        y2
+                                                                                        (
+                                                                                            f32_add
+                                                                                                -0.000000025f32
+                                                                                                (
+                                                                                                    f32_mul
+                                                                                                        y2
+                                                                                                        0.00000000016f32
+                                                                                                )
+                                                                                        )
+                                                                                )
+                                                                        )
+                                                                )
+                                                        )
+                                                )
+                                        )
+                                )
+                        )
+                )
+        )
+}
+
+#fn f32_abs : (value : f32) -> f32 #with PTX {
+    #if f32_lt value 0.0f32 { f32_sub 0.0f32 value } #else { value }
+}
+
+#fn marble_value : (data : DeviceView f32) -> (point : Vec3) -> (DeviceView f32, Vec3) #with PTX {
+    #let (data, turbulence) <- perlin_turbulence data (vec3_mul 4.0f32 point);
+    #let shade : f32 = f32_mul
+        0.5f32
+        (
+            f32_add
+                1.0f32
+                (marble_sin (f32_add (f32_mul 4.0f32 point.z) (f32_mul 10.0f32 turbulence)))
+        );
+    (data, vec3 shade shade shade)
+}
+#fn turbulence_value : (data : DeviceView f32) -> (point : Vec3) -> (DeviceView f32, Vec3)
+    #with PTX
+{
+    #let (data, shade) <- perlin_turbulence data (vec3_mul 4.0f32 point);
+    (data, vec3 shade shade shade)
+}
+#fn texture_value : (data : DeviceView f32) ->
+    (texture : i32) ->
+    (constant : Vec3) ->
+    (point : Vec3) ->
+    (u : f32) ->
+    (v : f32) ->
+    (DeviceView f32, Vec3)
+    #with PTX
+{
+    #if i32_eq texture 4i32 { turbulence_value data point } #else #if i32_eq texture 3i32 {
+        marble_value data point
+    } #else #if i32_eq texture 2i32 { image_sample data u v } #else #if i32_eq texture 1i32 {
+        #let parity : i32 = i32_mod
+            (i32_add (i32_add (checker_cell point.x) (checker_cell point.y)) (checker_cell point.z))
+            2i32;
+        #if i32_eq parity 0i32 { (data, vec3 0.2f32 0.3f32 0.1f32) } #else {
+            (data, vec3 0.9f32 0.9f32 0.9f32)
+        }
+    } #else { (data, constant) }
+}
+
+#fn ray_color_diffuse : (data : DeviceView f32) ->
+    (ray : Ray) ->
+    (seed : i32) ->
+    (max_depth : i32) ->
+    (DeviceView f32, Vec3)
+    #with PTX
+{
+    #loop
+        (current_ray : Ray = ray)
+        (data : DeviceView f32 = data)
+        (attenuation : Vec3 = vec3 1.0f32 1.0f32 1.0f32)
+        (current_seed : i32 = seed)
+        (current_depth : i32 = 0i32)
+    {
+        #if i32_gte current_depth max_depth {
+            #break (data, vec3 0.0f32 0.0f32 0.0f32);
+        };
+        #let (data, record) <- scene_hit data current_ray current_seed;
+        #let (data, mode_value) <- device_get data 126966i32;
+        #let mode : i32 = i32_from_f32 mode_value;
+        #if i32_eq record.hit_anything 1i32 {
+            #let hit_point : Vec3 = ray_at current_ray record.hit_t;
+            #if i32_eq record.hit_material 3i32 {
+                #let emitted : Vec3 = #if i32_eq record.hit_front_face 1i32 { record.hit_albedo }
+                    #else { vec3 0.0f32 0.0f32 0.0f32 };
+                #break
+                    (
+                        data,
+                        vec3
+                            (f32_mul attenuation.x emitted.x)
+                            (f32_mul attenuation.y emitted.y)
+                            (f32_mul attenuation.z emitted.z)
+                    );
+            };
+            #let hit_normal : Vec3 = record.hit_normal;
+            #let scatter : Scatter = #if i32_eq record.hit_material 0i32 {
+                #let random : RandomVec3 = random_lambertian_direction hit_normal current_seed;
+                Scatter {
+                    value = random.value,
+                    state = random.state,
+                    ok = true
+                }
+            } #else #if i32_eq record.hit_material 4i32 {
+                #let random : RandomVec3 = random_unit_vector current_seed;
+                Scatter {
+                    value = random.value,
+                    state = random.state,
+                    ok = true
+                }
+            } #else #if i32_eq record.hit_material 1i32 {
+                #let reflected : Vec3 = unit_vector (reflect current_ray.direction hit_normal);
+                #let fuzz_random : RandomVec3 = random_unit_vector current_seed;
+                #let fuzzed : Vec3 = vec3_add
+                    reflected
+                    (vec3_mul record.hit_fuzz fuzz_random.value);
+                #if f32_lt 0.0f32 (vec3_dot fuzzed hit_normal) {
+                    Scatter {
+                        value = fuzzed,
+                        state = fuzz_random.state,
+                        ok = true
+                    }
+                } #else {
+                    Scatter {
+                        value = vec3 0.0f32 0.0f32 0.0f32,
+                        state = fuzz_random.state,
+                        ok = false
+                    }
+                }
+            } #else {
+                #let ri_value : f32 = #if i32_eq record.hit_front_face 1i32 {
+                    f32_div 1.0f32 record.hit_refraction_index
+                } #else { record.hit_refraction_index };
+                #let unit_direction : Vec3 = unit_vector current_ray.direction;
+                #let cos_theta : f32 = f32_min
+                    (vec3_dot (vec3_neg unit_direction) hit_normal)
+                    1.0f32;
+                #let sin_theta : f32 = f32_sqrt (f32_sub 1.0f32 (f32_mul cos_theta cos_theta));
+                #let cannot_refract : i32 = #if f32_lt 1.0f32 (f32_mul ri_value sin_theta) { 1i32 }
+                    #else { 0i32 };
+                #let reflect_seed : i32 = xorshift32 current_seed;
+                #let reflect_random : f32 = random_unit reflect_seed;
+                #let should_reflect_value : i32 = #if f32_lt
+                    reflect_random
+                    (reflectance cos_theta ri_value) { 1i32 } #else { cannot_refract };
+                #let direction : Vec3 = #if i32_eq should_reflect_value 1i32 {
+                    reflect unit_direction hit_normal
+                } #else { refract unit_direction hit_normal ri_value };
+                Scatter {
+                    value = direction,
+                    state = reflect_seed,
+                    ok = true
+                }
+            };
+            #if scatter.ok {
+                #let (data, albedo) <- texture_value
+                    data
+                    record.hit_texture
+                    record.hit_albedo
+                    record.hit_point
+                    record.hit_u
+                    record.hit_v;
+                #continue
+                    (scatter_ray current_ray hit_point scatter.value)
+                    data
+                    (
+                        vec3
+                            (f32_mul attenuation.x albedo.x)
+                            (f32_mul attenuation.y albedo.y)
+                            (f32_mul attenuation.z albedo.z)
+                    )
+                    scatter.state
+                    (i32_add current_depth 1i32);
+            } #else {
+                #break (data, vec3 0.0f32 0.0f32 0.0f32);
+            };
+        } #else {
+            #let sky : Vec3 = #if i32_gte mode 4i32 { vec3 0.0f32 0.0f32 0.0f32 } #else {
+                ray_color current_ray
+            };
+            #break
+                (
+                    data,
+                    vec3
+                        (f32_mul attenuation.x sky.x)
+                        (f32_mul attenuation.y sky.y)
+                        (f32_mul attenuation.z sky.z)
+                );
+        };
+    }
+}
+
+#fn render_kernel : (framebuffer : DeviceView f32) -> DeviceView f32 #with PTX {
+    #let x : i32 = i32_add (i32_mul ctaid_x ntid_x) tid_x;
+    #let local_y : i32 = i32_add (i32_mul ctaid_y ntid_y) tid_y;
+    #let (framebuffer, tile_start_value) <- device_get framebuffer 126967i32;
+    #let y : i32 = i32_add local_y (i32_from_f32 tile_start_value);
+    #let (framebuffer, width_value) <- device_get framebuffer 126962i32;
+    #let (framebuffer, height_value) <- device_get framebuffer 126963i32;
+    #let (framebuffer, samples_value) <- device_get framebuffer 126964i32;
+    #let (framebuffer, depth_value) <- device_get framebuffer 126965i32;
+    #let width : i32 = i32_from_f32 width_value;
+    #let height : i32 = i32_from_f32 height_value;
+    #let samples_per_pixel : i32 = i32_from_f32 samples_value;
+    #let max_depth : i32 = i32_from_f32 depth_value;
+    #if i32_gte x width { framebuffer } #else #if i32_gte y height { framebuffer } #else {
+        #let base : i32 = i32_mul (i32_add (i32_mul local_y width) x) 3i32;
+        #let (framebuffer, mode_value) <- device_get framebuffer 126966i32;
+        #let mode : i32 = i32_from_f32 mode_value;
+        #let (framebuffer, accumulated) <- #loop
+            (current_sample : i32 = 0i32)
+            (framebuffer : DeviceView f32 = framebuffer)
+            (rgb : Vec3 = vec3 0.0f32 0.0f32 0.0f32)
+        {
+            #if i32_gte current_sample samples_per_pixel {
+                #break (framebuffer, rgb);
+            };
+
+            #let seed : i32 = sample_seed x y current_sample;
+            #let random_x : f32 = random_unit seed;
+            #let random_y : f32 = random_unit (xorshift32 seed);
+            #let sample_x : f32 = f32_add (f32_from_i32 x) random_x;
+            #let sample_y : f32 = f32_add (f32_from_i32 y) random_y;
+            #let defocus_seed : i32 = xorshift32 (xorshift32 seed);
+            #let scatter_seed : i32 = xorshift32 (xorshift32 (xorshift32 defocus_seed));
+            #let ray : Ray = camera_ray
+                sample_x
+                sample_y
+                defocus_seed
+                mode
+                width_value
+                height_value;
+            #let (framebuffer, color) <- ray_color_diffuse framebuffer ray scatter_seed max_depth;
+            #continue
+                (i32_add current_sample 1i32)
+                framebuffer
+                (vec3 (f32_add rgb.x color.x) (f32_add rgb.y color.y) (f32_add rgb.z color.z));
+        };
+
+        #let scale : f32 = f32_div 1.0f32 samples_value;
+        #let framebuffer <- device_set
+            framebuffer
+            base
+            (f32_from_i32 (color_byte (linear_to_gamma (f32_mul scale accumulated.x))));
+        #let framebuffer <- device_set
+            framebuffer
+            (i32_add base 1i32)
+            (f32_from_i32 (color_byte (linear_to_gamma (f32_mul scale accumulated.y))));
+        #let framebuffer <- device_set
+            framebuffer
+            (i32_add base 2i32)
+            (f32_from_i32 (color_byte (linear_to_gamma (f32_mul scale accumulated.z))));
+        framebuffer
+    }
+}
+
+// Compare the same rays against the BVH and the input-order linear reference.
+// The first f32 is the sphere count and is overwritten only after it is read.
+#fn bvh_probe_kernel : (data : DeviceView f32) -> DeviceView f32 #with PTX {
+    #let (data, count_value) <- device_get data 0i32;
+    #let count : i32 = i32_from_f32 count_value;
+    #loop (case : i32 = 0i32) (data : DeviceView f32 = data) {
+        #if i32_gte case 10i32 {
+            #break data;
+        };
+        #let origin : Vec3 = #if i32_eq case 1i32 { vec3 0.0f32 1.0f32 0.0f32 } #else #if i32_eq
+            case
+            2i32 { vec3 1.0f32 0.0f32 0.0f32 } #else #if i32_eq case 3i32 {
+            vec3 0.0f32 0.5f32 0.0f32
+        } #else { vec3 0.0f32 0.0f32 0.0f32 };
+        #let direction : Vec3 = #if i32_eq case 4i32 { vec3 1.0f32 0.0f32 0.0f32 } #else #if i32_eq
+            case
+            5i32 { vec3 0.0f32 1.0f32 0.0f32 } #else #if i32_eq case 6i32 {
+            vec3 0.0f32 0.0f32 1.0f32
+        } #else { vec3 0.0f32 0.0f32 -1.0f32 };
+        #let time : f32 = #if i32_gte case 7i32 { 1.0f32 } #else { 0.0f32 };
+        #let ray : Ray = Ray {
+            origin = origin,
+            direction = direction,
+            time = time
+        };
+        #let (data, bvh) <- scene_hit data ray 12345i32;
+        #let empty : HitRecord = HitRecord {
+            hit_anything = 0i32,
+            hit_t = 1000000.0f32,
+            hit_normal = vec3 0.0f32 0.0f32 0.0f32,
+            hit_material = 0i32,
+            hit_albedo = vec3 0.0f32 0.0f32 0.0f32,
+            hit_fuzz = 0.0f32,
+            hit_front_face = 1i32,
+            hit_refraction_index = 1.0f32,
+            hit_point = vec3 0.0f32 0.0f32 0.0f32,
+            hit_outward_normal = vec3 0.0f32 0.0f32 0.0f32,
+            hit_texture = 0i32,
+            hit_u = 0.0f32,
+            hit_v = 0.0f32,
+        };
+        #let (data, linear) <- #loop
+            (index : i32 = 0i32)
+            (data : DeviceView f32 = data)
+            (record : HitRecord = empty)
+        {
+            #if i32_gte index count {
+                #break (data, record);
+            };
+            #let (data, record) <- instance_hit data index ray record 12345i32;
+            #continue (i32_add index 1i32) data record;
+        };
+        #let mismatch : f32 = #if i32_eq bvh.hit_anything linear.hit_anything {
+            #if f32_eq bvh.hit_t linear.hit_t {
+                #if i32_eq bvh.hit_material linear.hit_material { 0.0f32 } #else { 1.0f32 }
+            } #else { 1.0f32 }
+        } #else { 1.0f32 };
+        #let data <- device_set data case mismatch;
+        #continue (i32_add case 1i32) data;
+    }
+}
+#compile_ptx bvh_probe_kernel #to bvh_probe_kernel_ptx;
+
+#fn texture_probe_kernel : (result : DeviceView f32) -> DeviceView f32 #with PTX {
+    #let constant : Vec3 = vec3 0.4f32 0.5f32 0.6f32;
+    #let (result, a) <- texture_value
+        result
+        0i32
+        constant
+        (vec3 0.25f32 0.25f32 0.25f32)
+        0.0f32
+        0.0f32;
+    #let (result, b) <- texture_value
+        result
+        1i32
+        constant
+        (vec3 0.25f32 0.25f32 0.25f32)
+        0.0f32
+        0.0f32;
+    #let (result, c) <- texture_value
+        result
+        1i32
+        constant
+        (vec3 -0.25f32 0.25f32 0.25f32)
+        0.0f32
+        0.0f32;
+    #let (result, d) <- texture_value
+        result
+        1i32
+        constant
+        (vec3 -0.75f32 0.25f32 0.25f32)
+        0.0f32
+        0.0f32;
+    #let (result, e) <- texture_value
+        result
+        1i32
+        constant
+        (vec3 0.5f32 0.25f32 0.25f32)
+        0.0f32
+        0.0f32;
+    #let result <- device_set result 0i32 (f32_mul a.x 1000.0f32);
+    #let result <- device_set result 1i32 (f32_mul b.x 1000.0f32);
+    #let result <- device_set result 2i32 (f32_mul c.x 1000.0f32);
+    #let result <- device_set result 3i32 (f32_mul d.x 1000.0f32);
+    device_set result 4i32 (f32_mul e.x 1000.0f32)
+}
+#compile_ptx texture_probe_kernel #to texture_probe_kernel_ptx;
+
+// Probe expects a 2x2 image in the normal owner layout. UV anchors use
+// outward normals, so the same convention is exercised as sphere hits.
+#fn image_probe_kernel : (data : DeviceView f32) -> DeviceView f32 #with PTX {
+    #let a : SphereUV = sphere_uv (vec3 1.0f32 0.0f32 0.0f32);
+    #let b : SphereUV = sphere_uv (vec3 0.0f32 -1.0f32 0.0f32);
+    #let c : SphereUV = sphere_uv (vec3 0.0f32 1.0f32 0.0f32);
+    #let d : SphereUV = sphere_uv (vec3 -1.0f32 0.0f32 0.0f32);
+    #let (data, tl) <- image_sample data 0.25f32 0.75f32;
+    #let (data, tr) <- image_sample data 0.75f32 0.75f32;
+    #let (data, bl) <- image_sample data 0.25f32 0.25f32;
+    #let (data, br) <- image_sample data 0.75f32 0.25f32;
+    #let (data, clamp) <- image_sample data -0.5f32 1.5f32;
+    #let data <- device_set data 0i32 a.u;
+    #let data <- device_set data 1i32 a.v;
+    #let data <- device_set data 2i32 b.v;
+    #let data <- device_set data 3i32 c.v;
+    #let data <- device_set data 4i32 d.u;
+    #let data <- device_set data 5i32 tl.x;
+    #let data <- device_set data 6i32 tr.y;
+    #let data <- device_set data 7i32 bl.z;
+    #let data <- device_set data 8i32 br.x;
+    device_set data 9i32 clamp.x
+}
+#compile_ptx image_probe_kernel #to image_probe_kernel_ptx;
+
+#fn perlin_probe_kernel : (data : DeviceView f32) -> DeviceView f32 #with PTX {
+    #let (data, a) <- perlin_noise data (vec3 0.0f32 0.0f32 0.0f32);
+    #let (data, b) <- perlin_noise data (vec3 -1.0f32 2.0f32 -3.0f32);
+    #let (data, c) <- perlin_noise data (vec3 0.25f32 0.5f32 -0.75f32);
+    #let (data, d) <- perlin_noise data (vec3 0.2501f32 0.5f32 -0.75f32);
+    #let (data, e) <- perlin_turbulence data (vec3 0.25f32 0.5f32 -0.75f32);
+    #let (data, f) <- marble_value data (vec3 0.25f32 0.5f32 -0.75f32);
+    #let (data, g) <- perlin_noise data (vec3 -0.25f32 0.5f32 -0.75f32);
+    #let data <- device_set data 0i32 a;
+    #let data <- device_set data 1i32 b;
+    #let data <- device_set data 2i32 c;
+    #let data <- device_set data 3i32 d;
+    #let data <- device_set data 4i32 e;
+    #let data <- device_set data 5i32 f.x;
+    device_set data 6i32 g
+}
+#compile_ptx perlin_probe_kernel #to perlin_probe_kernel_ptx;
+
+#fn quad_probe_kernel : (data : DeviceView f32) -> DeviceView f32 #with PTX {
+    #let empty : HitRecord = HitRecord {
+        hit_anything = 0i32,
+        hit_t = 1000000.0f32,
+        hit_normal = vec3 0.0f32 0.0f32 0.0f32,
+        hit_material = 0i32,
+        hit_albedo = vec3 0.0f32 0.0f32 0.0f32,
+        hit_fuzz = 0.0f32,
+        hit_front_face = 1i32,
+        hit_refraction_index = 1.0f32,
+        hit_point = vec3 0.0f32 0.0f32 0.0f32,
+        hit_outward_normal = vec3 0.0f32 0.0f32 0.0f32,
+        hit_texture = 0i32,
+        hit_u = 0.0f32,
+        hit_v = 0.0f32
+    };
+    #let q : Vec3 = vec3 0.0f32 0.0f32 -2.0f32;
+    #let u : Vec3 = vec3 2.0f32 0.0f32 0.0f32;
+    #let v : Vec3 = vec3 0.0f32 2.0f32 0.0f32;
+    #let front : Ray = Ray {
+        origin = vec3 1.0f32 1.0f32 0.0f32,
+        direction = vec3 0.0f32 0.0f32 -1.0f32,
+        time = 0.0f32
+    };
+    #let back : Ray = Ray {
+        origin = vec3 1.0f32 1.0f32 -4.0f32,
+        direction = vec3 0.0f32 0.0f32 1.0f32,
+        time = 0.0f32
+    };
+    #let edge : Ray = Ray {
+        origin = vec3 2.0f32 1.0f32 0.0f32,
+        direction = vec3 0.0f32 0.0f32 -1.0f32,
+        time = 0.0f32
+    };
+    #let outside : Ray = Ray {
+        origin = vec3 2.1f32 1.0f32 0.0f32,
+        direction = vec3 0.0f32 0.0f32 -1.0f32,
+        time = 0.0f32
+    };
+    #let a : HitRecord = quad_record q u v 3i32 (vec3 4.0f32 5.0f32 6.0f32) front empty;
+    #let b : HitRecord = quad_record q u v 3i32 (vec3 4.0f32 5.0f32 6.0f32) back empty;
+    #let c : HitRecord = quad_record q u v 3i32 (vec3 4.0f32 5.0f32 6.0f32) edge empty;
+    #let d : HitRecord = quad_record q u v 3i32 (vec3 4.0f32 5.0f32 6.0f32) outside empty;
+    #let data <- device_set data 0i32 a.hit_t;
+    #let data <- device_set data 1i32 a.hit_u;
+    #let data <- device_set data 2i32 a.hit_v;
+    #let data <- device_set data 3i32 (f32_from_i32 a.hit_front_face);
+    #let data <- device_set data 4i32 (f32_from_i32 b.hit_front_face);
+    #let data <- device_set data 5i32 (f32_from_i32 c.hit_anything);
+    #let data <- device_set data 6i32 (f32_from_i32 d.hit_anything);
+    device_set data 7i32 a.hit_albedo.x
+}
+#compile_ptx quad_probe_kernel #to quad_probe_kernel_ptx;
+
+#fn instance_probe_kernel : (data : DeviceView f32) -> DeviceView f32 #with PTX {
+    #let (data, px) <- device_get data 32i32;
+    #let (data, py) <- device_get data 33i32;
+    #let (data, pz) <- device_get data 34i32;
+    #let (data, nx) <- device_get data 35i32;
+    #let (data, ny) <- device_get data 36i32;
+    #let (data, nz) <- device_get data 37i32;
+    #let point : Vec3 = vec3 px py pz;
+    #let outward : Vec3 = vec3 nx ny nz;
+    #let empty : HitRecord = HitRecord {
+        hit_anything = 0i32,
+        hit_t = 1000000.0f32,
+        hit_normal = vec3 0.0f32 0.0f32 0.0f32,
+        hit_material = 0i32,
+        hit_albedo = vec3 0.0f32 0.0f32 0.0f32,
+        hit_fuzz = 0.0f32,
+        hit_front_face = 1i32,
+        hit_refraction_index = 1.0f32,
+        hit_point = vec3 0.0f32 0.0f32 0.0f32,
+        hit_outward_normal = vec3 0.0f32 0.0f32 0.0f32,
+        hit_texture = 0i32,
+        hit_u = 0.0f32,
+        hit_v = 0.0f32
+    };
+    #let front : Ray = Ray {
+        origin = vec3_add point (vec3_mul 2.0f32 outward),
+        direction = vec3_neg outward,
+        time = 0.0f32
+    };
+    #let back : Ray = Ray {
+        origin = vec3_sub point (vec3_mul 2.0f32 outward),
+        direction = outward,
+        time = 0.0f32
+    };
+    #let miss : Ray = Ray {
+        origin = vec3_add front.origin (vec3 4.0f32 0.0f32 0.0f32),
+        direction = front.direction,
+        time = 0.0f32
+    };
+    #let (data, a) <- instance_hit data 0i32 front empty 12345i32;
+    #let (data, b) <- instance_hit data 0i32 back empty 12345i32;
+    #let (data, c) <- instance_hit data 0i32 miss empty 12345i32;
+    #let data <- device_set data 0i32 a.hit_t;
+    #let data <- device_set data 1i32 a.hit_u;
+    #let data <- device_set data 2i32 a.hit_v;
+    #let data <- device_set data 3i32 (f32_from_i32 a.hit_front_face);
+    #let data <- device_set data 4i32 (f32_from_i32 b.hit_front_face);
+    #let data <- device_set data 5i32 (f32_from_i32 c.hit_anything);
+    #let data <- device_set data 6i32 a.hit_point.x;
+    #let data <- device_set data 7i32 a.hit_point.y;
+    #let data <- device_set data 8i32 a.hit_point.z;
+    #let data <- device_set data 9i32 a.hit_normal.x;
+    #let data <- device_set data 10i32 a.hit_normal.y;
+    device_set data 11i32 a.hit_normal.z
+}
+#compile_ptx instance_probe_kernel #to instance_probe_kernel_ptx;
+
+#fn medium_probe_kernel : (data : DeviceView f32) -> DeviceView f32 #with PTX {
+    #let empty : HitRecord = HitRecord {
+        hit_anything = 0i32,
+        hit_t = 1000000.0f32,
+        hit_normal = vec3 0.0f32 0.0f32 0.0f32,
+        hit_material = 0i32,
+        hit_albedo = vec3 0.0f32 0.0f32 0.0f32,
+        hit_fuzz = 0.0f32,
+        hit_front_face = 1i32,
+        hit_refraction_index = 1.0f32,
+        hit_point = vec3 0.0f32 0.0f32 0.0f32,
+        hit_outward_normal = vec3 0.0f32 0.0f32 0.0f32,
+        hit_texture = 0i32,
+        hit_u = 0.0f32,
+        hit_v = 0.0f32
+    };
+    #let outside : Ray = Ray {
+        origin = vec3 0.0f32 0.0f32 -3.0f32,
+        direction = vec3 0.0f32 0.0f32 1.0f32,
+        time = 0.25f32
+    };
+    #let inside : Ray = Ray {
+        origin = vec3 0.0f32 0.0f32 0.0f32,
+        direction = vec3 0.0f32 0.0f32 1.0f32,
+        time = 0.75f32
+    };
+    #let miss : Ray = Ray {
+        origin = vec3 3.0f32 0.0f32 -3.0f32,
+        direction = vec3 0.0f32 0.0f32 1.0f32,
+        time = 0.25f32
+    };
+    #let (data, a) <- medium_hit_local data 0i32 outside empty 12345i32;
+    #let (data, b) <- medium_hit_local data 0i32 inside empty 12345i32;
+    #let (data, c) <- medium_hit_local data 0i32 miss empty 12345i32;
+    #let scattered : Ray = scatter_ray inside b.hit_point (vec3 1.0f32 0.0f32 0.0f32);
+    #let data <- device_set data 0i32 a.hit_t;
+    #let data <- device_set data 1i32 b.hit_t;
+    #let data <- device_set data 2i32 (f32_from_i32 c.hit_anything);
+    #let data <- device_set data 3i32 (f32_from_i32 a.hit_material);
+    #let data <- device_set data 4i32 scattered.time;
+    device_set data 5i32 a.hit_albedo.x
+}
+
+#compile_ptx medium_probe_kernel #to medium_probe_kernel_ptx;
+
+// Six deterministic values: static t at shutter 0/1, moving t at shutter 0,
+// moving miss at shutter 1, moving t from its new position, scattered time.
+#fn motion_probe_kernel : (result : DeviceView i32) -> DeviceView i32 #with PTX {
+    #let empty : HitRecord = HitRecord {
+        hit_anything = 0i32,
+        hit_t = 1000000.0f32,
+        hit_normal = vec3 0.0f32 0.0f32 0.0f32,
+        hit_material = 0i32,
+        hit_albedo = vec3 0.0f32 0.0f32 0.0f32,
+        hit_fuzz = 0.0f32,
+        hit_front_face = 1i32,
+        hit_refraction_index = 1.0f32,
+        hit_point = vec3 0.0f32 0.0f32 0.0f32,
+        hit_outward_normal = vec3 0.0f32 0.0f32 0.0f32,
+        hit_texture = 0i32,
+        hit_u = 0.0f32,
+        hit_v = 0.0f32,
+    };
+    #let ray0 : Ray = Ray {
+        origin = vec3 0.0f32 0.0f32 0.0f32,
+        direction = vec3 0.0f32 0.0f32 -1.0f32,
+        time = 0.0f32
+    };
+    #let ray1 : Ray = Ray {
+        origin = vec3 0.0f32 0.0f32 0.0f32,
+        direction = vec3 0.0f32 0.0f32 -1.0f32,
+        time = 1.0f32
+    };
+    #let ray1_follow : Ray = Ray {
+        origin = vec3 0.0f32 1.0f32 0.0f32,
+        direction = vec3 0.0f32 0.0f32 -1.0f32,
+        time = 1.0f32
+    };
+    #let center0 : Vec3 = vec3 0.0f32 0.0f32 -2.0f32;
+    #let center1 : Vec3 = vec3 0.0f32 1.0f32 -2.0f32;
+    #let static0 : HitRecord = hit_sphere_record
+        center0
+        0.5f32
+        0i32
+        center0
+        0.0f32
+        1.0f32
+        ray0
+        empty;
+    #let static1 : HitRecord = hit_sphere_record
+        center0
+        0.5f32
+        0i32
+        center0
+        0.0f32
+        1.0f32
+        ray1
+        empty;
+    #let moving0 : HitRecord = hit_moving_sphere_record
+        center0
+        center1
+        0.5f32
+        0i32
+        center0
+        0.0f32
+        1.0f32
+        ray0
+        empty;
+    #let moving1 : HitRecord = hit_moving_sphere_record
+        center0
+        center1
+        0.5f32
+        0i32
+        center0
+        0.0f32
+        1.0f32
+        ray1
+        empty;
+    #let moving1_follow : HitRecord = hit_moving_sphere_record
+        center0
+        center1
+        0.5f32
+        0i32
+        center0
+        0.0f32
+        1.0f32
+        ray1_follow
+        empty;
+    #let scattered : Ray = scatter_ray ray1 center0 center1;
+    #let result <- device_set result 0i32 (i32_from_f32 (f32_mul 1000.0f32 static0.hit_t));
+    #let result <- device_set result 1i32 (i32_from_f32 (f32_mul 1000.0f32 static1.hit_t));
+    #let result <- device_set result 2i32 (i32_from_f32 (f32_mul 1000.0f32 moving0.hit_t));
+    #let result <- device_set result 3i32 moving1.hit_anything;
+    #let result <- device_set result 4i32 (i32_from_f32 (f32_mul 1000.0f32 moving1_follow.hit_t));
+    #let result <- device_set result 5i32 (i32_from_f32 (f32_mul 1000.0f32 scattered.time));
+    result
+}
+
+#compile_ptx motion_probe_kernel #to motion_probe_kernel_ptx;
+
+#compile_ptx render_kernel #to render_kernel_ptx;
+
+#entrypoint main;
+
+#fn append_byte : (buffer : ArrayVL u8) -> (len : i32) -> (byte : u8) -> (ArrayVL u8, i32) {
+    (array_set buffer len byte, i32_add len 1i32)
+}
+
+#fn append_digit : (buffer : ArrayVL u8) -> (len : i32) -> (digit : i32) -> (ArrayVL u8, i32) {
+    append_byte buffer len (u8_from_i32 (i32_add 48i32 digit))
+}
+
+#fn append_i32_decimal : (buffer : ArrayVL u8) ->
+    (len : i32) ->
+    (value : i32) ->
+    (ArrayVL u8, i32) {
+    #if i32_gte value 100i32 {
+        #let (buffer, len) = append_digit buffer len (i32_div value 100i32);
+        #let (buffer, len) = append_digit buffer len (i32_div (i32_mod value 100i32) 10i32);
+        append_digit buffer len (i32_mod value 10i32)
+    } #else #if i32_gte value 10i32 {
+        #let (buffer, len) = append_digit buffer len (i32_div value 10i32);
+        append_digit buffer len (i32_mod value 10i32)
+    } #else { append_digit buffer len value }
+}
+
+#fn write_pixel : (stdout : StandardDescriptor) ->
+    (buffer : ArrayVL u8) ->
+    (red : i32) ->
+    (green : i32) ->
+    (blue : i32) ->
+    ArrayVL u8
+    #with IO
+{
+    #let (buffer, len) = append_i32_decimal buffer 0i32 red;
+    #let (buffer, len) = append_byte buffer len ' ';
+    #let (buffer, len) = append_i32_decimal buffer len green;
+    #let (buffer, len) = append_byte buffer len ' ';
+    #let (buffer, len) = append_i32_decimal buffer len blue;
+    #let (buffer, len) = append_byte buffer len '\n';
+    #let (buffer, written) <- IO::sys_write stdout buffer len;
+    #if i32_eq written len { buffer } #else {
+        array_free buffer;
+        #let _ <- IO::panic "short or failed pixel write";
+    }
+}
+
+#fn check_cuda : (status : i32) -> () #with IO {
+    #let _ <- #if i32_eq status 0i32 { () } #else {
+        #let _ <- IO::panic "CUDA failed";
+    };
+    ()
+}
+
+#fn min_host : (a : f32) -> (b : f32) -> f32 { #if f32_lt a b { a } #else { b } }
+#fn max_host : (a : f32) -> (b : f32) -> f32 { #if f32_lt a b { b } #else { a } }
+
+#fn scene_unit : (index : i32) -> (multiplier : i32) -> (offset : i32) -> f32 {
+    f32_div (f32_from_i32 (i32_mod (i32_add (i32_mul index multiplier) offset) 997i32)) 997.0f32
+}
+
+#fn random_unit_host : (state : i32) -> f32 {
+    f32_div (f32_from_i32 (i32_shr (std_core::random::xorshift32 state) 9i32)) 8388608.0f32
+}
+
+#fn scene_seed_host : (a : i32) -> (b : i32) -> i32 {
+    std_core::random::xorshift32
+        (i32_add (i32_add (i32_mul a 1973i32) (i32_mul b 9277i32)) 89173i32)
+}
+
+// Fixed seed; gradients and independent Fisher-Yates permutations are built once.
+#fn init_perlin : (data : ArrayVL f32) -> (base : i32) -> ArrayVL f32 {
+    #let (data, state) = #loop
+        (i : i32 = 0i32)
+        (data : ArrayVL f32 = data)
+        (state : i32 = 17321i32)
+    {
+        #if i32_gte i 256i32 {
+            #break (data, state);
+        };
+        #let s1 : i32 = std_core::random::xorshift32 state;
+        #let s2 : i32 = std_core::random::xorshift32 s1;
+        #let s3 : i32 = std_core::random::xorshift32 s2;
+        #let x : f32 = f32_sub (f32_mul 2.0f32 (random_unit_host s1)) 1.0f32;
+        #let y : f32 = f32_sub (f32_mul 2.0f32 (random_unit_host s2)) 1.0f32;
+        #let z : f32 = f32_sub (f32_mul 2.0f32 (random_unit_host s3)) 1.0f32;
+        #let length : f32 = f32_sqrt (f32_add (f32_add (f32_mul x x) (f32_mul y y)) (f32_mul z z));
+        #let offset : i32 = i32_add base (i32_mul 3i32 i);
+        #let data = array_set data offset (f32_div x length);
+        #let data = array_set data (i32_add offset 1i32) (f32_div y length);
+        #let data = array_set data (i32_add offset 2i32) (f32_div z length);
+        #let data = array_set data (i32_add (i32_add base 768i32) i) (f32_from_i32 i);
+        #let data = array_set data (i32_add (i32_add base 1024i32) i) (f32_from_i32 i);
+        #let data = array_set data (i32_add (i32_add base 1280i32) i) (f32_from_i32 i);
+        #continue (i32_add i 1i32) data s3;
+    };
+    #loop (axis : i32 = 0i32) (data : ArrayVL f32 = data) (state : i32 = state) {
+        #if i32_gte axis 3i32 {
+            #break data;
+        };
+        #let (data, state) = #loop
+            (i : i32 = 255i32)
+            (data : ArrayVL f32 = data)
+            (state : i32 = state)
+        {
+            #if i32_lt i 1i32 {
+                #break (data, state);
+            };
+            #let state : i32 = std_core::random::xorshift32 state;
+            #let j : i32 = i32_mod (i32_shr state 1i32) (i32_add i 1i32);
+            #let start : i32 = i32_add (i32_add base 768i32) (i32_mul axis 256i32);
+            #let (data, a) = array_get data (i32_add start i);
+            #let (data, b) = array_get data (i32_add start j);
+            #let data = array_set data (i32_add start i) b;
+            #continue (i32_sub i 1i32) (array_set data (i32_add start j) a) state;
+        };
+        #continue (i32_add axis 1i32) data state;
+    }
+}
+
+// A host sphere is typed before packing into the contiguous device owner.
+#struct SceneSphere : Type[0] {
+    center0 : Vec3,
+    center1 : Vec3,
+    radius : f32,
+    material : i32,
+    albedo : Vec3,
+    fuzz : f32,
+    refraction_index : f32,
+    texture : i32,
+}
+
+#fn put_sphere : (data : ArrayVL f32) ->
+    (index : i32) ->
+    (x : f32) ->
+    (y : f32) ->
+    (z : f32) ->
+    (dy : f32) ->
+    (radius : f32) ->
+    (material : f32) ->
+    (red : f32) ->
+    (green : f32) ->
+    (blue : f32) ->
+    (fuzz : f32) ->
+    (ri : f32) ->
+    ArrayVL f32 {
+    #let sphere : SceneSphere = SceneSphere {
+        center0 =
+            Vec3 {
+                x = x,
+                y = y,
+                z = z
+            },
+        center1 =
+            Vec3 {
+                x = x,
+                y = f32_add y dy,
+                z = z
+            },
+        radius = radius,
+        material = i32_from_f32 material,
+        albedo =
+            Vec3 {
+                x = red,
+                y = green,
+                z = blue
+            },
+        fuzz = fuzz,
+        refraction_index = ri,
+        texture = 0i32,
+    };
+    #let base : i32 = sphere_offset_host index;
+    #let data = array_set data base sphere.center0.x;
+    #let data = array_set data (i32_add base 1i32) sphere.center0.y;
+    #let data = array_set data (i32_add base 2i32) sphere.center0.z;
+    #let data = array_set data (i32_add base 3i32) sphere.center1.x;
+    #let data = array_set data (i32_add base 4i32) sphere.center1.y;
+    #let data = array_set data (i32_add base 5i32) sphere.center1.z;
+    #let data = array_set data (i32_add base 6i32) sphere.radius;
+    #let data = array_set data (i32_add base 7i32) (f32_from_i32 sphere.material);
+    #let data = array_set data (i32_add base 8i32) sphere.albedo.x;
+    #let data = array_set data (i32_add base 9i32) sphere.albedo.y;
+    #let data = array_set data (i32_add base 10i32) sphere.albedo.z;
+    #let data = array_set data (i32_add base 11i32) sphere.fuzz;
+    #let data = array_set data (i32_add base 12i32) sphere.refraction_index;
+    #let data = array_set data (i32_add base 13i32) (f32_from_i32 sphere.texture);
+    array_set data (i32_add base 15i32) 0.0f32
+}
+
+#fn put_quad : (data : ArrayVL f32) ->
+    (index : i32) ->
+    (q : Vec3) ->
+    (u : Vec3) ->
+    (v : Vec3) ->
+    (material : f32) ->
+    (color : Vec3) ->
+    ArrayVL f32 {
+    #let base : i32 = sphere_offset_host index;
+    #let data = array_set data base q.x;
+    #let data = array_set data (i32_add base 1i32) q.y;
+    #let data = array_set data (i32_add base 2i32) q.z;
+    #let data = array_set data (i32_add base 3i32) u.x;
+    #let data = array_set data (i32_add base 4i32) u.y;
+    #let data = array_set data (i32_add base 5i32) u.z;
+    #let data = array_set data (i32_add base 6i32) v.x;
+    #let data = array_set data (i32_add base 7i32) v.y;
+    #let data = array_set data (i32_add base 8i32) v.z;
+    #let data = array_set data (i32_add base 9i32) material;
+    #let data = array_set data (i32_add base 10i32) color.x;
+    #let data = array_set data (i32_add base 11i32) color.y;
+    #let data = array_set data (i32_add base 12i32) color.z;
+    #let data = array_set data (i32_add base 13i32) 0.0f32;
+    array_set data (i32_add base 15i32) 1.0f32
+}
+
+#fn put_medium_box : (data : ArrayVL f32) ->
+    (index : i32) ->
+    (low : Vec3) ->
+    (high : Vec3) ->
+    (density : f32) ->
+    (color : Vec3) ->
+    (instance : i32) ->
+    ArrayVL f32 {
+    #let base : i32 = sphere_offset_host index;
+    #let data = array_set data base low.x;
+    #let data = array_set data (i32_add base 1i32) low.y;
+    #let data = array_set data (i32_add base 2i32) low.z;
+    #let data = array_set data (i32_add base 3i32) high.x;
+    #let data = array_set data (i32_add base 4i32) high.y;
+    #let data = array_set data (i32_add base 5i32) high.z;
+    #let data = array_set data (i32_add base 8i32) color.x;
+    #let data = array_set data (i32_add base 9i32) color.y;
+    #let data = array_set data (i32_add base 10i32) color.z;
+    #let data = array_set data (i32_add base 11i32) density;
+    #let data = instance_row data index instance;
+    array_set data (i32_add base 15i32) 3.0f32
+}
+
+#fn put_medium_sphere : (data : ArrayVL f32) ->
+    (index : i32) ->
+    (center : Vec3) ->
+    (radius : f32) ->
+    (density : f32) ->
+    (color : Vec3) ->
+    ArrayVL f32 {
+    #let data = put_sphere
+        data
+        index
+        center.x
+        center.y
+        center.z
+        0.0f32
+        radius
+        4.0f32
+        color.x
+        color.y
+        color.z
+        density
+        1.0f32;
+    array_set data (i32_add (sphere_offset_host index) 15i32) 2.0f32
+}
+
+#fn instance_table_host : (image_pixels : i32) -> i32 { i32_add 128506i32 image_pixels }
+#fn put_instance : (data : ArrayVL f32) ->
+    (id : i32) ->
+    (c : f32) ->
+    (s : f32) ->
+    (tx : f32) ->
+    (ty : f32) ->
+    (tz : f32) ->
+    ArrayVL f32 {
+    #let base : i32 = i32_add (instance_table_host 0i32) (i32_mul id 5i32);
+    #let data = array_set data base c;
+    #let data = array_set data (i32_add base 1i32) s;
+    #let data = array_set data (i32_add base 2i32) tx;
+    #let data = array_set data (i32_add base 3i32) ty;
+    array_set data (i32_add base 4i32) tz
+}
+#fn put_instance_after_image : (data : ArrayVL f32) ->
+    (pixels : i32) ->
+    (id : i32) ->
+    (c : f32) ->
+    (s : f32) ->
+    (tx : f32) ->
+    (ty : f32) ->
+    (tz : f32) ->
+    ArrayVL f32 {
+    #let base : i32 = i32_add (instance_table_host pixels) (i32_mul id 5i32);
+    #let data = array_set data base c;
+    #let data = array_set data (i32_add base 1i32) s;
+    #let data = array_set data (i32_add base 2i32) tx;
+    #let data = array_set data (i32_add base 3i32) ty;
+    array_set data (i32_add base 4i32) tz
+}
+// Compose a child Y rotation/translation into one table entry before upload.
+// This flattens nesting; device rows never follow instance references.
+#fn compose_instance : (data : ArrayVL f32) ->
+    (parent : i32) ->
+    (id : i32) ->
+    (c : f32) ->
+    (sn : f32) ->
+    (tx : f32) ->
+    (ty : f32) ->
+    (tz : f32) ->
+    ArrayVL f32 {
+    #let base : i32 = i32_add (instance_table_host 0i32) (i32_mul parent 5i32);
+    #let (data, pc) = array_get data base;
+    #let (data, ps) = array_get data (i32_add base 1i32);
+    #let (data, px) = array_get data (i32_add base 2i32);
+    #let (data, py) = array_get data (i32_add base 3i32);
+    #let (data, pz) = array_get data (i32_add base 4i32);
+    put_instance
+        data
+        id
+        (f32_sub (f32_mul pc c) (f32_mul ps sn))
+        (f32_add (f32_mul ps c) (f32_mul pc sn))
+        (f32_add (f32_add (f32_mul pc tx) (f32_mul ps tz)) px)
+        (f32_add py ty)
+        (f32_add (f32_sub (f32_mul pc tz) (f32_mul ps tx)) pz)
+}
+#fn instance_row : (data : ArrayVL f32) -> (index : i32) -> (id : i32) -> ArrayVL f32 {
+    array_set data (i32_add (sphere_offset_host index) 14i32) (f32_from_i32 id)
+}
+// Face winding points outward.  The six rows form one axis-aligned box.
+#fn host_vec3 : (x : f32) -> (y : f32) -> (z : f32) -> Vec3 {
+    Vec3 {
+        x = x,
+        y = y,
+        z = z
+    }
+}
+#fn put_box_quads : (data : ArrayVL f32) ->
+    (first : i32) ->
+    (a : Vec3) ->
+    (b : Vec3) ->
+    (color : Vec3) ->
+    (id : i32) ->
+    ArrayVL f32 {
+    #let dx : f32 = f32_sub b.x a.x;
+    #let dy : f32 = f32_sub b.y a.y;
+    #let dz : f32 = f32_sub b.z a.z;
+    #let data = put_quad
+        data
+        first
+        (host_vec3 a.x a.y b.z)
+        (host_vec3 dx 0.0f32 0.0f32)
+        (host_vec3 0.0f32 dy 0.0f32)
+        0.0f32
+        color;
+    #let data = put_quad
+        data
+        (i32_add first 1i32)
+        (host_vec3 b.x a.y a.z)
+        (host_vec3 (f32_sub 0.0f32 dx) 0.0f32 0.0f32)
+        (host_vec3 0.0f32 dy 0.0f32)
+        0.0f32
+        color;
+    #let data = put_quad
+        data
+        (i32_add first 2i32)
+        (host_vec3 a.x b.y b.z)
+        (host_vec3 dx 0.0f32 0.0f32)
+        (host_vec3 0.0f32 0.0f32 (f32_sub 0.0f32 dz))
+        0.0f32
+        color;
+    #let data = put_quad
+        data
+        (i32_add first 3i32)
+        (host_vec3 a.x a.y a.z)
+        (host_vec3 dx 0.0f32 0.0f32)
+        (host_vec3 0.0f32 0.0f32 dz)
+        0.0f32
+        color;
+    #let data = put_quad
+        data
+        (i32_add first 4i32)
+        (host_vec3 b.x a.y b.z)
+        (host_vec3 0.0f32 0.0f32 (f32_sub 0.0f32 dz))
+        (host_vec3 0.0f32 dy 0.0f32)
+        0.0f32
+        color;
+    #let data = put_quad
+        data
+        (i32_add first 5i32)
+        (host_vec3 a.x a.y a.z)
+        (host_vec3 0.0f32 0.0f32 dz)
+        (host_vec3 0.0f32 dy 0.0f32)
+        0.0f32
+        color;
+    #loop (i : i32 = 0i32) (data : ArrayVL f32 = data) {
+        #if i32_gte i 6i32 {
+            #break data;
+        };
+        #continue (i32_add i 1i32) (instance_row data (i32_add first i) id);
+    }
+}
+
+#fn put_box : (data : ArrayVL f32) ->
+    (index : i32) ->
+    (xmin : f32) ->
+    (xmax : f32) ->
+    (ymin : f32) ->
+    (ymax : f32) ->
+    (zmin : f32) ->
+    (zmax : f32) ->
+    ArrayVL f32 {
+    #let base : i32 = node_offset_host index;
+    #let data = array_set data base xmin;
+    #let data = array_set data (i32_add base 1i32) xmax;
+    #let data = array_set data (i32_add base 2i32) ymin;
+    #let data = array_set data (i32_add base 3i32) ymax;
+    #let data = array_set data (i32_add base 4i32) zmin;
+    array_set data (i32_add base 5i32) zmax
+}
+
+// Stable row-major sphere indices determine the median at every tree level.
+// Unused leaves are empty boxes. Every internal bound encloses both children.
+#fn build_scene : (data : ArrayVL f32) -> (mode : i32) -> ArrayVL f32 {
+    #let data = array_set data 126966i32 (f32_from_i32 mode);
+    #let data = array_set data 126968i32 0.0f32;
+    #let data = array_set data 126969i32 0.0f32;
+    #let data = put_instance data 0i32 1.0f32 0.0f32 0.0f32 0.0f32 0.0f32;
+    // Local Cornell boxes rotate about their lower corner, then translate.
+    #let data = put_instance data 1i32 0.8660254f32 0.5f32 265.0f32 0.0f32 295.0f32;
+    #let data = put_instance data 2i32 1.0f32 0.0f32 100.0f32 0.0f32 40.0f32;
+    #let data = compose_instance data 2i32 3i32 0.9659258f32 -0.25881905f32 30.0f32 0.0f32 25.0f32;
+    #let data = #if i32_eq mode 4i32 {
+        #let data = put_quad
+            data
+            0i32
+            (
+                Vec3 {
+                    x = 555.0f32,
+                    y = 0.0f32,
+                    z = 0.0f32
+                }
+            )
+            (
+                Vec3 {
+                    x = 0.0f32,
+                    y = 555.0f32,
+                    z = 0.0f32
+                }
+            )
+            (
+                Vec3 {
+                    x = 0.0f32,
+                    y = 0.0f32,
+                    z = 555.0f32
+                }
+            )
+            0.0f32
+            (
+                Vec3 {
+                    x = 0.12f32,
+                    y = 0.45f32,
+                    z = 0.15f32
+                }
+            );
+        #let data = put_quad
+            data
+            1i32
+            (
+                Vec3 {
+                    x = 0.0f32,
+                    y = 0.0f32,
+                    z = 555.0f32
+                }
+            )
+            (
+                Vec3 {
+                    x = 0.0f32,
+                    y = 555.0f32,
+                    z = 0.0f32
+                }
+            )
+            (
+                Vec3 {
+                    x = 0.0f32,
+                    y = 0.0f32,
+                    z = -555.0f32
+                }
+            )
+            0.0f32
+            (
+                Vec3 {
+                    x = 0.65f32,
+                    y = 0.05f32,
+                    z = 0.05f32
+                }
+            );
+        #let data = put_quad
+            data
+            2i32
+            (
+                Vec3 {
+                    x = 0.0f32,
+                    y = 0.0f32,
+                    z = 0.0f32
+                }
+            )
+            (
+                Vec3 {
+                    x = 555.0f32,
+                    y = 0.0f32,
+                    z = 0.0f32
+                }
+            )
+            (
+                Vec3 {
+                    x = 0.0f32,
+                    y = 0.0f32,
+                    z = 555.0f32
+                }
+            )
+            0.0f32
+            (
+                Vec3 {
+                    x = 0.73f32,
+                    y = 0.73f32,
+                    z = 0.73f32
+                }
+            );
+        #let data = put_quad
+            data
+            3i32
+            (
+                Vec3 {
+                    x = 555.0f32,
+                    y = 555.0f32,
+                    z = 555.0f32
+                }
+            )
+            (
+                Vec3 {
+                    x = -555.0f32,
+                    y = 0.0f32,
+                    z = 0.0f32
+                }
+            )
+            (
+                Vec3 {
+                    x = 0.0f32,
+                    y = 0.0f32,
+                    z = -555.0f32
+                }
+            )
+            0.0f32
+            (
+                Vec3 {
+                    x = 0.73f32,
+                    y = 0.73f32,
+                    z = 0.73f32
+                }
+            );
+        #let data = put_quad
+            data
+            4i32
+            (
+                Vec3 {
+                    x = 0.0f32,
+                    y = 0.0f32,
+                    z = 555.0f32
+                }
+            )
+            (
+                Vec3 {
+                    x = 555.0f32,
+                    y = 0.0f32,
+                    z = 0.0f32
+                }
+            )
+            (
+                Vec3 {
+                    x = 0.0f32,
+                    y = 555.0f32,
+                    z = 0.0f32
+                }
+            )
+            0.0f32
+            (
+                Vec3 {
+                    x = 0.73f32,
+                    y = 0.73f32,
+                    z = 0.73f32
+                }
+            );
+        put_quad
+            data
+            5i32
+            (
+                Vec3 {
+                    x = 213.0f32,
+                    y = 554.0f32,
+                    z = 227.0f32
+                }
+            )
+            (
+                Vec3 {
+                    x = 130.0f32,
+                    y = 0.0f32,
+                    z = 0.0f32
+                }
+            )
+            (
+                Vec3 {
+                    x = 0.0f32,
+                    y = 0.0f32,
+                    z = 105.0f32
+                }
+            )
+            3.0f32
+            (
+                Vec3 {
+                    x = 15.0f32,
+                    y = 15.0f32,
+                    z = 15.0f32
+                }
+            )
+    } #else #if i32_eq mode 6i32 {
+        #let data = put_quad
+            data
+            0i32
+            (host_vec3 555.0f32 0.0f32 0.0f32)
+            (host_vec3 0.0f32 555.0f32 0.0f32)
+            (host_vec3 0.0f32 0.0f32 555.0f32)
+            0.0f32
+            (host_vec3 0.12f32 0.45f32 0.15f32);
+        #let data = put_quad
+            data
+            1i32
+            (host_vec3 0.0f32 0.0f32 555.0f32)
+            (host_vec3 0.0f32 555.0f32 0.0f32)
+            (host_vec3 0.0f32 0.0f32 (f32_sub 0.0f32 555.0f32))
+            0.0f32
+            (host_vec3 0.65f32 0.05f32 0.05f32);
+        #let data = put_quad
+            data
+            2i32
+            (host_vec3 0.0f32 0.0f32 0.0f32)
+            (host_vec3 555.0f32 0.0f32 0.0f32)
+            (host_vec3 0.0f32 0.0f32 555.0f32)
+            0.0f32
+            (host_vec3 0.73f32 0.73f32 0.73f32);
+        #let data = put_quad
+            data
+            3i32
+            (host_vec3 555.0f32 555.0f32 555.0f32)
+            (host_vec3 (f32_sub 0.0f32 555.0f32) 0.0f32 0.0f32)
+            (host_vec3 0.0f32 0.0f32 (f32_sub 0.0f32 555.0f32))
+            0.0f32
+            (host_vec3 0.73f32 0.73f32 0.73f32);
+        #let data = put_quad
+            data
+            4i32
+            (host_vec3 0.0f32 0.0f32 555.0f32)
+            (host_vec3 555.0f32 0.0f32 0.0f32)
+            (host_vec3 0.0f32 555.0f32 0.0f32)
+            0.0f32
+            (host_vec3 0.73f32 0.73f32 0.73f32);
+        #let data = put_quad
+            data
+            5i32
+            (host_vec3 213.0f32 554.0f32 227.0f32)
+            (host_vec3 130.0f32 0.0f32 0.0f32)
+            (host_vec3 0.0f32 0.0f32 105.0f32)
+            3.0f32
+            (host_vec3 15.0f32 15.0f32 15.0f32);
+        #let data = put_box_quads
+            data
+            6i32
+            (host_vec3 0.0f32 0.0f32 0.0f32)
+            (host_vec3 165.0f32 330.0f32 165.0f32)
+            (host_vec3 0.73f32 0.73f32 0.73f32)
+            1i32;
+        put_box_quads
+            data
+            12i32
+            (host_vec3 0.0f32 0.0f32 0.0f32)
+            (host_vec3 165.0f32 165.0f32 165.0f32)
+            (host_vec3 0.73f32 0.73f32 0.73f32)
+            3i32
+    } #else #if i32_eq mode 8i32 {
+        #let data = put_instance data 1i32 0.9659258f32 0.25881905f32 -100.0f32 270.0f32 395.0f32;
+        #let data = #loop (a : i32 = 0i32) (data : ArrayVL f32 = data) {
+            #if i32_gte a 4i32 {
+                #break data;
+            };
+            #let data = #loop (b : i32 = 0i32) (data : ArrayVL f32 = data) {
+                #if i32_gte b 4i32 {
+                    #break data;
+                };
+                #let first : i32 = i32_mul 6i32 (i32_add (i32_mul a 4i32) b);
+                #let x : f32 = f32_mul 100.0f32 (f32_from_i32 a);
+                #let z : f32 = f32_mul 100.0f32 (f32_from_i32 b);
+                #let height : f32 = f32_add
+                    20.0f32
+                    (f32_mul 80.0f32 (scene_unit first 37i32 101i32));
+                #continue
+                    (i32_add b 1i32)
+                    (
+                        put_box_quads
+                            data
+                            first
+                            (host_vec3 x 0.0f32 z)
+                            (host_vec3 (f32_add x 100.0f32) height (f32_add z 100.0f32))
+                            (host_vec3 0.48f32 0.83f32 0.53f32)
+                            0i32
+                    );
+            };
+            #continue (i32_add a 1i32) data;
+        };
+        #let data = put_quad
+            data
+            96i32
+            (host_vec3 123.0f32 554.0f32 147.0f32)
+            (host_vec3 300.0f32 0.0f32 0.0f32)
+            (host_vec3 0.0f32 0.0f32 265.0f32)
+            3.0f32
+            (host_vec3 7.0f32 7.0f32 7.0f32);
+        #let data = put_sphere
+            data
+            97i32
+            400.0f32
+            400.0f32
+            200.0f32
+            30.0f32
+            50.0f32
+            0.0f32
+            0.7f32
+            0.3f32
+            0.1f32
+            0.0f32
+            1.0f32;
+        #let data = put_sphere
+            data
+            98i32
+            260.0f32
+            150.0f32
+            45.0f32
+            0.0f32
+            50.0f32
+            2.0f32
+            1.0f32
+            1.0f32
+            1.0f32
+            0.0f32
+            1.5f32;
+        #let data = put_sphere
+            data
+            99i32
+            0.0f32
+            150.0f32
+            145.0f32
+            0.0f32
+            50.0f32
+            1.0f32
+            0.8f32
+            0.8f32
+            0.9f32
+            0.0f32
+            1.0f32;
+        #let data = put_sphere
+            data
+            100i32
+            360.0f32
+            150.0f32
+            145.0f32
+            0.0f32
+            70.0f32
+            2.0f32
+            1.0f32
+            1.0f32
+            1.0f32
+            0.0f32
+            1.5f32;
+        #let data = put_medium_sphere
+            data
+            101i32
+            (host_vec3 360.0f32 150.0f32 145.0f32)
+            70.0f32
+            0.2f32
+            (host_vec3 0.2f32 0.4f32 0.9f32);
+        #let data = put_sphere
+            data
+            102i32
+            400.0f32
+            200.0f32
+            400.0f32
+            0.0f32
+            100.0f32
+            0.0f32
+            1.0f32
+            1.0f32
+            1.0f32
+            0.0f32
+            1.0f32;
+        #let data = array_set data (i32_add (sphere_offset_host 102i32) 13i32) 2.0f32;
+        #let data = put_sphere
+            data
+            103i32
+            220.0f32
+            280.0f32
+            300.0f32
+            0.0f32
+            80.0f32
+            0.0f32
+            1.0f32
+            1.0f32
+            1.0f32
+            0.0f32
+            1.0f32;
+        #let data = array_set data (i32_add (sphere_offset_host 103i32) 13i32) 3.0f32;
+        #let data = put_medium_sphere
+            data
+            104i32
+            (host_vec3 0.0f32 0.0f32 0.0f32)
+            5000.0f32
+            0.0001f32
+            (host_vec3 1.0f32 1.0f32 1.0f32);
+        #loop (i : i32 = 0i32) (data : ArrayVL f32 = data) {
+            #if i32_gte i 100i32 {
+                #break data;
+            };
+            #let x : f32 = f32_mul 20.0f32 (f32_from_i32 (i32_mod i 10i32));
+            #let z : f32 = f32_mul 20.0f32 (f32_from_i32 (i32_div i 10i32));
+            #let y : f32 = f32_mul 100.0f32 (scene_unit i 137i32 53i32);
+            #let data = put_sphere
+                data
+                (i32_add 105i32 i)
+                x
+                y
+                z
+                0.0f32
+                10.0f32
+                0.0f32
+                0.73f32
+                0.73f32
+                0.73f32
+                0.0f32
+                1.0f32;
+            #continue (i32_add i 1i32) (instance_row data (i32_add 105i32 i) 1i32);
+        }
+    } #else #if i32_eq mode 7i32 {
+        #let data = put_quad
+            data
+            0i32
+            (host_vec3 555.0f32 0.0f32 0.0f32)
+            (host_vec3 0.0f32 555.0f32 0.0f32)
+            (host_vec3 0.0f32 0.0f32 555.0f32)
+            0.0f32
+            (host_vec3 0.12f32 0.45f32 0.15f32);
+        #let data = put_quad
+            data
+            1i32
+            (host_vec3 0.0f32 0.0f32 555.0f32)
+            (host_vec3 0.0f32 555.0f32 0.0f32)
+            (host_vec3 0.0f32 0.0f32 (f32_sub 0.0f32 555.0f32))
+            0.0f32
+            (host_vec3 0.65f32 0.05f32 0.05f32);
+        #let data = put_quad
+            data
+            2i32
+            (host_vec3 0.0f32 0.0f32 0.0f32)
+            (host_vec3 555.0f32 0.0f32 0.0f32)
+            (host_vec3 0.0f32 0.0f32 555.0f32)
+            0.0f32
+            (host_vec3 0.73f32 0.73f32 0.73f32);
+        #let data = put_quad
+            data
+            3i32
+            (host_vec3 555.0f32 555.0f32 555.0f32)
+            (host_vec3 (f32_sub 0.0f32 555.0f32) 0.0f32 0.0f32)
+            (host_vec3 0.0f32 0.0f32 (f32_sub 0.0f32 555.0f32))
+            0.0f32
+            (host_vec3 0.73f32 0.73f32 0.73f32);
+        #let data = put_quad
+            data
+            4i32
+            (host_vec3 0.0f32 0.0f32 555.0f32)
+            (host_vec3 555.0f32 0.0f32 0.0f32)
+            (host_vec3 0.0f32 555.0f32 0.0f32)
+            0.0f32
+            (host_vec3 0.73f32 0.73f32 0.73f32);
+        #let data = put_quad
+            data
+            5i32
+            (host_vec3 213.0f32 554.0f32 227.0f32)
+            (host_vec3 130.0f32 0.0f32 0.0f32)
+            (host_vec3 0.0f32 0.0f32 105.0f32)
+            3.0f32
+            (host_vec3 15.0f32 15.0f32 15.0f32);
+        #let data = put_medium_box
+            data
+            6i32
+            (host_vec3 0.0f32 0.0f32 0.0f32)
+            (host_vec3 165.0f32 330.0f32 165.0f32)
+            0.01f32
+            (host_vec3 0.0f32 0.0f32 0.0f32)
+            1i32;
+        put_medium_box
+            data
+            7i32
+            (host_vec3 0.0f32 0.0f32 0.0f32)
+            (host_vec3 165.0f32 165.0f32 165.0f32)
+            0.01f32
+            (host_vec3 1.0f32 1.0f32 1.0f32)
+            3i32
+    } #else #if i32_eq mode 5i32 {
+        #let data = put_sphere
+            data
+            0i32
+            278.0f32
+            0.0f32
+            200.0f32
+            0.0f32
+            100.0f32
+            0.0f32
+            0.7f32
+            0.7f32
+            0.7f32
+            0.0f32
+            1.0f32;
+        #let data = put_quad
+            data
+            1i32
+            (
+                Vec3 {
+                    x = 128.0f32,
+                    y = 220.0f32,
+                    z = 150.0f32
+                }
+            )
+            (
+                Vec3 {
+                    x = 300.0f32,
+                    y = 0.0f32,
+                    z = 0.0f32
+                }
+            )
+            (
+                Vec3 {
+                    x = 0.0f32,
+                    y = 0.0f32,
+                    z = 250.0f32
+                }
+            )
+            3.0f32
+            (
+                Vec3 {
+                    x = 8.0f32,
+                    y = 8.0f32,
+                    z = 8.0f32
+                }
+            );
+        put_sphere
+            data
+            2i32
+            150.0f32
+            250.0f32
+            300.0f32
+            0.0f32
+            30.0f32
+            3.0f32
+            4.0f32
+            3.0f32
+            2.0f32
+            0.0f32
+            1.0f32
+    } #else #if i32_eq mode 1i32 {
+        #let data = put_sphere
+            data
+            0i32
+            0.0f32
+            0.0f32
+            0.0f32
+            0.0f32
+            2.0f32
+            0.0f32
+            1.0f32
+            1.0f32
+            1.0f32
+            0.0f32
+            1.0f32;
+        array_set data (i32_add (sphere_offset_host 0i32) 13i32) 2.0f32
+    } #else #if i32_eq mode 3i32 {
+        #let data = put_sphere
+            data
+            0i32
+            0.0f32
+            -1000.0f32
+            0.0f32
+            0.0f32
+            1000.0f32
+            0.0f32
+            1.0f32
+            1.0f32
+            1.0f32
+            0.0f32
+            1.0f32;
+        #let data = array_set data (i32_add (sphere_offset_host 0i32) 13i32) 4.0f32;
+        #let data = put_sphere
+            data
+            1i32
+            0.0f32
+            2.0f32
+            0.0f32
+            0.0f32
+            2.0f32
+            0.0f32
+            1.0f32
+            1.0f32
+            1.0f32
+            0.0f32
+            1.0f32;
+        array_set data (i32_add (sphere_offset_host 1i32) 13i32) 4.0f32
+    } #else #if i32_eq mode 2i32 {
+        #let data = put_sphere
+            data
+            0i32
+            0.0f32
+            -1000.0f32
+            0.0f32
+            0.0f32
+            1000.0f32
+            0.0f32
+            1.0f32
+            1.0f32
+            1.0f32
+            0.0f32
+            1.0f32;
+        #let data = array_set data (i32_add (sphere_offset_host 0i32) 13i32) 3.0f32;
+        #let data = put_sphere
+            data
+            1i32
+            0.0f32
+            2.0f32
+            0.0f32
+            0.0f32
+            2.0f32
+            0.0f32
+            1.0f32
+            1.0f32
+            1.0f32
+            0.0f32
+            1.0f32;
+        array_set data (i32_add (sphere_offset_host 1i32) 13i32) 3.0f32
+    } #else {
+        #let data = put_sphere
+            data
+            0i32
+            0.0f32
+            -1000.0f32
+            0.0f32
+            0.0f32
+            1000.0f32
+            0.0f32
+            0.5f32
+            0.5f32
+            0.5f32
+            0.0f32
+            1.0f32;
+        #let data = array_set data (i32_add (sphere_offset_host 0i32) 13i32) 1.0f32;
+        #let data = put_sphere
+            data
+            1i32
+            0.0f32
+            1.0f32
+            0.0f32
+            0.0f32
+            1.0f32
+            2.0f32
+            1.0f32
+            1.0f32
+            1.0f32
+            0.0f32
+            1.5f32;
+        #let data = put_sphere
+            data
+            2i32
+            -4.0f32
+            1.0f32
+            0.0f32
+            0.0f32
+            1.0f32
+            0.0f32
+            0.4f32
+            0.2f32
+            0.1f32
+            0.0f32
+            1.0f32;
+        #let data = put_sphere
+            data
+            3i32
+            4.0f32
+            1.0f32
+            0.0f32
+            0.0f32
+            1.0f32
+            1.0f32
+            0.7f32
+            0.6f32
+            0.5f32
+            0.0f32
+            1.0f32;
+        #let data = #loop (a : i32 = -11i32) (data : ArrayVL f32 = data) {
+            #if i32_gte a 11i32 {
+                #break data;
+            };
+            #let data = #loop (b : i32 = -11i32) (data : ArrayVL f32 = data) {
+                #if i32_gte b 11i32 {
+                    #break data;
+                };
+                #let index : i32 = i32_add
+                    4i32
+                    (i32_add (i32_mul (i32_add a 11i32) 22i32) (i32_add b 11i32));
+                #let seed : i32 = scene_seed_host a b;
+                #let center_seed_x : i32 = std_core::random::xorshift32 seed;
+                #let center_seed_z : i32 = std_core::random::xorshift32 center_seed_x;
+                #let x : f32 = f32_add
+                    (f32_from_i32 a)
+                    (f32_mul 0.9f32 (random_unit_host center_seed_x));
+                #let z : f32 = f32_add
+                    (f32_from_i32 b)
+                    (f32_mul 0.9f32 (random_unit_host center_seed_z));
+                #let choose_mat : f32 = random_unit_host seed;
+                #let data = #if f32_gte choose_mat 0.95f32 {
+                    put_sphere
+                        data
+                        index
+                        x
+                        0.2f32
+                        z
+                        0.0f32
+                        0.2f32
+                        2.0f32
+                        1.0f32
+                        1.0f32
+                        1.0f32
+                        0.0f32
+                        1.5f32
+                } #else #if f32_gte choose_mat 0.8f32 {
+                    #let red : f32 = f32_add
+                        0.5f32
+                        (f32_mul 0.5f32 (scene_unit index 1571i32 283i32));
+                    #let green : f32 = f32_add
+                        0.5f32
+                        (f32_mul 0.5f32 (scene_unit index 631i32 491i32));
+                    #let blue : f32 = f32_add
+                        0.5f32
+                        (f32_mul 0.5f32 (scene_unit index 1201i32 173i32));
+                    #let fuzz : f32 = f32_mul 0.5f32 (scene_unit index 937i32 37i32);
+                    put_sphere data index x 0.2f32 z 0.0f32 0.2f32 1.0f32 red green blue fuzz 1.0f32
+                } #else {
+                    #let height : f32 = f32_mul 0.5f32 (scene_unit index 37i32 101i32);
+                    #let red : f32 = f32_mul
+                        (scene_unit index 1277i32 283i32)
+                        (scene_unit index 859i32 71i32);
+                    #let green : f32 = f32_mul
+                        (scene_unit index 1571i32 491i32)
+                        (scene_unit index 631i32 173i32);
+                    #let blue : f32 = f32_mul
+                        (scene_unit index 1201i32 173i32)
+                        (scene_unit index 937i32 37i32);
+                    put_sphere
+                        data
+                        index
+                        x
+                        0.2f32
+                        z
+                        height
+                        0.2f32
+                        0.0f32
+                        red
+                        green
+                        blue
+                        0.0f32
+                        1.0f32
+                };
+                #continue (i32_add b 1i32) data;
+            };
+            #continue (i32_add a 1i32) data;
+        };
+        data
+    };
+    #let sphere_count : i32 = #if i32_eq mode 1i32 { 1i32 } #else #if i32_eq mode 0i32 { 488i32 }
+        #else #if i32_eq mode 4i32 { 6i32 } #else #if i32_eq mode 6i32 { 18i32 } #else #if i32_eq
+            mode
+            7i32 { 8i32 } #else #if i32_eq mode 8i32 { 205i32 } #else #if i32_eq mode 5i32 { 3i32 }
+        #else { 2i32 };
+    #let data = #loop (index : i32 = 0i32) (data : ArrayVL f32 = data) {
+        #if i32_gte index 512i32 {
+            #break data;
+        };
+        #let data = #if i32_gte index sphere_count {
+            put_box
+                data
+                (i32_add 511i32 index)
+                1000000.0f32
+                -1000000.0f32
+                1000000.0f32
+                -1000000.0f32
+                1000000.0f32
+                -1000000.0f32
+        } #else {
+            #let base : i32 = sphere_offset_host index;
+            #let (data, x0) = array_get data base;
+            #let (data, y0) = array_get data (i32_add base 1i32);
+            #let (data, z0) = array_get data (i32_add base 2i32);
+            #let (data, x1) = array_get data (i32_add base 3i32);
+            #let (data, y1) = array_get data (i32_add base 4i32);
+            #let (data, z1) = array_get data (i32_add base 5i32);
+            #let (data, radius) = array_get data (i32_add base 6i32);
+            #let (data, tag) = array_get data (i32_add base 15i32);
+            #if f32_eq tag 3.0f32 {
+                #let (data, id_value) = array_get data (i32_add base 14i32);
+                #let entry : i32 = i32_add
+                    (instance_table_host 0i32)
+                    (i32_mul (i32_from_f32 id_value) 5i32);
+                #let (data, c) = array_get data entry;
+                #let (data, sn) = array_get data (i32_add entry 1i32);
+                #let (data, tx) = array_get data (i32_add entry 2i32);
+                #let (data, ty) = array_get data (i32_add entry 3i32);
+                #let (data, tz) = array_get data (i32_add entry 4i32);
+                #let ax : f32 = f32_add (f32_add (f32_mul c x0) (f32_mul sn z0)) tx;
+                #let bx : f32 = f32_add (f32_add (f32_mul c x1) (f32_mul sn z0)) tx;
+                #let cx : f32 = f32_add (f32_add (f32_mul c x0) (f32_mul sn z1)) tx;
+                #let dx : f32 = f32_add (f32_add (f32_mul c x1) (f32_mul sn z1)) tx;
+                #let az : f32 = f32_add (f32_sub (f32_mul c z0) (f32_mul sn x0)) tz;
+                #let bz : f32 = f32_add (f32_sub (f32_mul c z0) (f32_mul sn x1)) tz;
+                #let cz : f32 = f32_add (f32_sub (f32_mul c z1) (f32_mul sn x0)) tz;
+                #let dz : f32 = f32_add (f32_sub (f32_mul c z1) (f32_mul sn x1)) tz;
+                put_box
+                    data
+                    (i32_add 511i32 index)
+                    (min_host (min_host ax bx) (min_host cx dx))
+                    (max_host (max_host ax bx) (max_host cx dx))
+                    (f32_add y0 ty)
+                    (f32_add y1 ty)
+                    (min_host (min_host az bz) (min_host cz dz))
+                    (max_host (max_host az bz) (max_host cz dz))
+            } #else #if f32_eq tag 1.0f32 {
+                #let (data, ux) = array_get data (i32_add base 3i32);
+                #let (data, uy) = array_get data (i32_add base 4i32);
+                #let (data, uz) = array_get data (i32_add base 5i32);
+                #let (data, vx) = array_get data (i32_add base 6i32);
+                #let (data, vy) = array_get data (i32_add base 7i32);
+                #let (data, vz) = array_get data (i32_add base 8i32);
+                #let x2 : f32 = f32_add x0 ux;
+                #let x3 : f32 = f32_add x0 vx;
+                #let x4 : f32 = f32_add x2 vx;
+                #let y2 : f32 = f32_add y0 uy;
+                #let y3 : f32 = f32_add y0 vy;
+                #let y4 : f32 = f32_add y2 vy;
+                #let z2 : f32 = f32_add z0 uz;
+                #let z3 : f32 = f32_add z0 vz;
+                #let z4 : f32 = f32_add z2 vz;
+                #let (data, id_value) = array_get data (i32_add base 14i32);
+                #let entry : i32 = i32_add
+                    (instance_table_host 0i32)
+                    (i32_mul (i32_from_f32 id_value) 5i32);
+                #let (data, c) = array_get data entry;
+                #let (data, sn) = array_get data (i32_add entry 1i32);
+                #let (data, tx) = array_get data (i32_add entry 2i32);
+                #let (data, ty) = array_get data (i32_add entry 3i32);
+                #let (data, tz) = array_get data (i32_add entry 4i32);
+                #let wx0 : f32 = f32_add (f32_add (f32_mul c x0) (f32_mul sn z0)) tx;
+                #let wx2 : f32 = f32_add (f32_add (f32_mul c x2) (f32_mul sn z2)) tx;
+                #let wx3 : f32 = f32_add (f32_add (f32_mul c x3) (f32_mul sn z3)) tx;
+                #let wx4 : f32 = f32_add (f32_add (f32_mul c x4) (f32_mul sn z4)) tx;
+                #let wz0 : f32 = f32_add (f32_sub (f32_mul c z0) (f32_mul sn x0)) tz;
+                #let wz2 : f32 = f32_add (f32_sub (f32_mul c z2) (f32_mul sn x2)) tz;
+                #let wz3 : f32 = f32_add (f32_sub (f32_mul c z3) (f32_mul sn x3)) tz;
+                #let wz4 : f32 = f32_add (f32_sub (f32_mul c z4) (f32_mul sn x4)) tz;
+                put_box
+                    data
+                    (i32_add 511i32 index)
+                    (f32_sub (min_host (min_host wx0 wx2) (min_host wx3 wx4)) 0.0001f32)
+                    (f32_add (max_host (max_host wx0 wx2) (max_host wx3 wx4)) 0.0001f32)
+                    (f32_sub (f32_add (min_host (min_host y0 y2) (min_host y3 y4)) ty) 0.0001f32)
+                    (f32_add (f32_add (max_host (max_host y0 y2) (max_host y3 y4)) ty) 0.0001f32)
+                    (f32_sub (min_host (min_host wz0 wz2) (min_host wz3 wz4)) 0.0001f32)
+                    (f32_add (max_host (max_host wz0 wz2) (max_host wz3 wz4)) 0.0001f32)
+            } #else {
+                #let (data, id_value) = array_get data (i32_add base 14i32);
+                #let entry : i32 = i32_add
+                    (instance_table_host 0i32)
+                    (i32_mul (i32_from_f32 id_value) 5i32);
+                #let (data, c) = array_get data entry;
+                #let (data, sn) = array_get data (i32_add entry 1i32);
+                #let (data, tx) = array_get data (i32_add entry 2i32);
+                #let (data, ty) = array_get data (i32_add entry 3i32);
+                #let (data, tz) = array_get data (i32_add entry 4i32);
+                #let wx0 : f32 = f32_add (f32_add (f32_mul c x0) (f32_mul sn z0)) tx;
+                #let wx1 : f32 = f32_add (f32_add (f32_mul c x1) (f32_mul sn z1)) tx;
+                #let wz0 : f32 = f32_add (f32_sub (f32_mul c z0) (f32_mul sn x0)) tz;
+                #let wz1 : f32 = f32_add (f32_sub (f32_mul c z1) (f32_mul sn x1)) tz;
+                put_box
+                    data
+                    (i32_add 511i32 index)
+                    (f32_sub (min_host wx0 wx1) radius)
+                    (f32_add (max_host wx0 wx1) radius)
+                    (f32_sub (f32_add (min_host y0 y1) ty) radius)
+                    (f32_add (f32_add (max_host y0 y1) ty) radius)
+                    (f32_sub (min_host wz0 wz1) radius)
+                    (f32_add (max_host wz0 wz1) radius)
+            }
+        };
+        #continue (i32_add index 1i32) data;
+    };
+    #loop (index : i32 = 510i32) (data : ArrayVL f32 = data) {
+        #if i32_lt index 0i32 {
+            #break data;
+        };
+        #let left : i32 = node_offset_host (i32_add (i32_mul index 2i32) 1i32);
+        #let right : i32 = node_offset_host (i32_add (i32_mul index 2i32) 2i32);
+        #let (data, lx0) = array_get data left;
+        #let (data, lx1) = array_get data (i32_add left 1i32);
+        #let (data, ly0) = array_get data (i32_add left 2i32);
+        #let (data, ly1) = array_get data (i32_add left 3i32);
+        #let (data, lz0) = array_get data (i32_add left 4i32);
+        #let (data, lz1) = array_get data (i32_add left 5i32);
+        #let (data, rx0) = array_get data right;
+        #let (data, rx1) = array_get data (i32_add right 1i32);
+        #let (data, ry0) = array_get data (i32_add right 2i32);
+        #let (data, ry1) = array_get data (i32_add right 3i32);
+        #let (data, rz0) = array_get data (i32_add right 4i32);
+        #let (data, rz1) = array_get data (i32_add right 5i32);
+        #let data = put_box
+            data
+            index
+            (min_host lx0 rx0)
+            (max_host lx1 rx1)
+            (min_host ly0 ry0)
+            (max_host ly1 ry1)
+            (min_host lz0 rz0)
+            (max_host lz1 rz1);
+        #continue (i32_sub index 1i32) data;
+    }
+}
+
+// Check every flattened row before it is transferred to the GPU.
+#fn validate_instance_rows : (data : ArrayVL f32) -> (count : i32) -> ArrayVL f32 #with IO {
+    #loop (index : i32 = 0i32) (data : ArrayVL f32 = data) {
+        #if i32_gte index count {
+            #break data;
+        };
+        #let (data, value) = array_get data (i32_add (sphere_offset_host index) 14i32);
+        #let valid : bool = #if f32_gte value 0.0f32 {
+            #if f32_lt value 4.0f32 { f32_eq value (f32_from_i32 (i32_from_f32 value)) } #else {
+                false
+            }
+        } #else { false };
+        #if valid {
+            #continue (i32_add index 1i32) data;
+        } #else {
+            array_free data;
+            #let _ <- IO::panic "invalid instance index";
+        };
+    }
+}
+
+#fn validate_medium_rows : (data : ArrayVL f32) -> (count : i32) -> ArrayVL f32 #with IO {
+    #loop (index : i32 = 0i32) (data : ArrayVL f32 = data) {
+        #if i32_gte index count {
+            #break data;
+        };
+        #let base : i32 = sphere_offset_host index;
+        #let (data, tag) = array_get data (i32_add base 15i32);
+        #if f32_gte tag 2.0f32 {
+            #let (data, density) = array_get data (i32_add base 11i32);
+            #let valid : bool = #if f32_gt density 0.0f32 {
+                f32_lt density (f32_from_bits_i32 2139095040i32)
+            } #else { false };
+            #if valid {
+                #continue (i32_add index 1i32) data;
+            } #else {
+                array_free data;
+                #let _ <- IO::panic "invalid medium density";
+            };
+        } #else {
+            #continue (i32_add index 1i32) data;
+        };
+    }
+}
+
+#struct PpmToken : Type[0] {
+    value : i32,
+    next : i32,
+    ok : bool,
+}
+#fn ppm_space : (b : i32) -> bool {
+    #if i32_eq b 32i32 { true } #else #if i32_eq b 10i32 { true } #else #if i32_eq b 13i32 { true }
+        #else #if i32_eq b 9i32 { true } #else #if i32_eq b 11i32 { true } #else { i32_eq b 12i32 }
+}
+#fn ppm_token : (bytes : ArrayVL u8) -> (length : i32) -> (start : i32) -> (ArrayVL u8, PpmToken) {
+    #let (bytes, pos) = #loop
+        (bytes : ArrayVL u8 = bytes)
+        (pos : i32 = start)
+        (comment : bool = false)
+    {
+        #if i32_gte pos length {
+            #break (bytes, pos);
+        };
+        #let (bytes, b) = array_get bytes pos;
+        #let c : i32 = i32_from_u8 b;
+        #if comment {
+            #continue bytes (i32_add pos 1i32) (#if i32_eq c 10i32 { false } #else { true });
+        } #else #if i32_eq c 35i32 {
+            #continue bytes (i32_add pos 1i32) true;
+        } #else #if ppm_space c {
+            #continue bytes (i32_add pos 1i32) false;
+        } #else {
+            #break (bytes, pos);
+        };
+    };
+    #loop
+        (bytes : ArrayVL u8 = bytes)
+        (pos : i32 = pos)
+        (value : i32 = 0i32)
+        (digits : i32 = 0i32)
+    {
+        #if i32_gte pos length {
+            #break (
+                bytes,
+                PpmToken {
+                    value = value,
+                    next = pos,
+                    ok = false
+                }
+            );
+        };
+        #let (bytes, b) = array_get bytes pos;
+        #let c : i32 = i32_from_u8 b;
+        #if ppm_space c {
+            #let (bytes, next) = #if i32_eq c 13i32 {
+                #if i32_lt (i32_add pos 1i32) length {
+                    #let (bytes, following) = array_get bytes (i32_add pos 1i32);
+                    (
+                        bytes,
+                        #if i32_eq (i32_from_u8 following) 10i32 { i32_add pos 2i32 } #else {
+                            i32_add pos 1i32
+                        }
+                    )
+                } #else { (bytes, i32_add pos 1i32) }
+            } #else { (bytes, i32_add pos 1i32) };
+            #break (
+                bytes,
+                PpmToken {
+                    value = value,
+                    next = next,
+                    ok = i32_gte digits 1i32
+                }
+            );
+        };
+        #if i32_lt c 48i32 {
+            #break (
+                bytes,
+                PpmToken {
+                    value = value,
+                    next = pos,
+                    ok = false
+                }
+            );
+        };
+        #if i32_gte c 58i32 {
+            #break (
+                bytes,
+                PpmToken {
+                    value = value,
+                    next = pos,
+                    ok = false
+                }
+            );
+        };
+        #if i32_gte digits 8i32 {
+            #break (
+                bytes,
+                PpmToken {
+                    value = value,
+                    next = pos,
+                    ok = false
+                }
+            );
+        };
+        #continue
+            bytes
+            (i32_add pos 1i32)
+            (i32_add (i32_mul value 10i32) (i32_sub c 48i32))
+            (i32_add digits 1i32);
+    }
+}
+#type PpmData : Type[0] {
+    data : ArrayVL u8 -> i32 -> i32 -> i32 -> i32 -> bool -> PpmData,
+}
+#fn load_earth : (unit : ()) -> PpmData #with IO {
+    #let path = pathbuf_new 96i32;
+    #let name = string_from_static "projects/ray-tracing-the-next-week-using-ptx/assets/earth.ppm";
+    #let (path, name) = pathbuf_push path name;
+    string_free name;
+    #let (path, opened) <- IO::sys_open path 0i32 0i32;
+    pathbuf_free path;
+    #match opened {
+        Result::err _ _ code => { PpmData::data (arrayvl_new u8 1i32) 0i32 0i32 0i32 0i32 false },
+        Result::ok _ _ fd =>
+            {
+                // Up to 2048x1024 RGB pixels plus a 1024-byte header.
+                #let capacity : i32 = 6292480i32;
+                #let bytes = arrayvl_new u8 capacity;
+                #let scratch = arrayvl_new u8 4096i32;
+                #let (fd, bytes, scratch, length, valid) <- #loop
+                    (fd : FileDescriptor = fd)
+                    (bytes : ArrayVL u8 = bytes)
+                    (scratch : ArrayVL u8 = scratch)
+                    (length : i32 = 0i32)
+                {
+                    #if i32_gte length capacity {
+                        #break (fd, bytes, scratch, length, false);
+                    };
+                    #let request : i32 = #if i32_gte (i32_sub capacity length) 4096i32 { 4096i32 }
+                        #else { i32_sub capacity length };
+                    #let (fd, scratch, count) <- IO::sys_read fd scratch request;
+                    #if i32_lt count 0i32 {
+                        #break (fd, bytes, scratch, length, false);
+                    };
+                    #if i32_eq count 0i32 {
+                        #break (fd, bytes, scratch, length, true);
+                    };
+                    #let (fd, bytes, scratch) = #loop
+                        (fd : FileDescriptor = fd)
+                        (bytes : ArrayVL u8 = bytes)
+                        (scratch : ArrayVL u8 = scratch)
+                        (i : i32 = 0i32)
+                    {
+                        #if i32_gte i count {
+                            #break (fd, bytes, scratch);
+                        };
+                        #let (scratch, b) = array_get scratch i;
+                        #continue
+                            fd
+                            (array_set bytes (i32_add length i) b)
+                            scratch
+                            (i32_add i 1i32);
+                    };
+                    #continue fd bytes scratch (i32_add length count);
+                };
+                #let _ <- IO::sys_close fd;
+                array_free scratch;
+                #if i32_lt length 3i32 { PpmData::data bytes length 0i32 0i32 0i32 false } #else {
+                    #let (bytes, p) = array_get bytes 0i32;
+                    #let (bytes, six) = array_get bytes 1i32;
+                    #let (bytes, sep) = array_get bytes 2i32;
+                    #let (bytes, width) = ppm_token bytes length 3i32;
+                    #let (bytes, height) = ppm_token bytes length width.next;
+                    #let (bytes, maxval) = ppm_token bytes length height.next;
+                    #let good : bool = #if valid {
+                        #if i32_eq (i32_from_u8 p) 80i32 {
+                            #if i32_eq (i32_from_u8 six) 54i32 {
+                                #if ppm_space (i32_from_u8 sep) {
+                                    #if width.ok {
+                                        #if height.ok {
+                                            #if maxval.ok {
+                                                #if i32_gte width.value 1i32 {
+                                                    #if i32_gte height.value 1i32 {
+                                                        #if i32_gte 2048i32 width.value {
+                                                            #if i32_gte 1024i32 height.value {
+                                                                #if i32_eq maxval.value 255i32 {
+                                                                    i32_eq
+                                                                        (i32_sub length maxval.next)
+                                                                        (
+                                                                            i32_mul
+                                                                                3i32
+                                                                                (
+                                                                                    i32_mul
+                                                                                        width.value
+                                                                                        height.value
+                                                                                )
+                                                                        )
+                                                                } #else { false }
+                                                            } #else { false }
+                                                        } #else { false }
+                                                    } #else { false }
+                                                } #else { false }
+                                            } #else { false }
+                                        } #else { false }
+                                    } #else { false }
+                                } #else { false }
+                            } #else { false }
+                        } #else { false }
+                    } #else { false };
+                    PpmData::data bytes length width.value height.value maxval.next good
+                }
+            },
+    }
+}
+
+#fn main : () #with IO {
+    #let argc <- IO::argc ();
+    #let arg <- #if i32_gte argc 2i32 {
+        #let value <- IO::arg 1i32;
+        value
+    } #else { string_from_static "" };
+    #let earth_word = string_from_static "earth";
+    #let (arg, earth_word, earth) = mark_string_eq arg earth_word;
+    #let marble_word = string_from_static "marble";
+    #let (arg, marble_word, marble) = mark_string_eq arg marble_word;
+    #let cornell_word = string_from_static "cornell";
+    #let (arg, cornell_word, cornell) = mark_string_eq arg cornell_word;
+    #let boxes_word = string_from_static "boxes";
+    #let (arg, boxes_word, boxes) = mark_string_eq arg boxes_word;
+    #let smoke_word = string_from_static "smoke";
+    #let (arg, smoke_word, smoke) = mark_string_eq arg smoke_word;
+    #let final_scene_word = string_from_static "final-scene";
+    #let (arg, final_scene_word, final_scene) = mark_string_eq arg final_scene_word;
+    #let light_word = string_from_static "light";
+    #let (arg, light_word, light) = mark_string_eq arg light_word;
+    #let turbulence_word = string_from_static "turbulence";
+    #let (arg, turbulence_word, turbulence) = mark_string_eq arg turbulence_word;
+    string_free arg;
+    string_free earth_word;
+    string_free marble_word;
+    string_free turbulence_word;
+    string_free cornell_word;
+    string_free light_word;
+    string_free boxes_word;
+    string_free smoke_word;
+    string_free final_scene_word;
+    #let mode : i32 = #if i32_eq earth 1i32 { 1i32 } #else #if i32_eq marble 1i32 { 2i32 } #else #if
+        i32_eq turbulence 1i32 { 3i32 } #else #if i32_eq cornell 1i32 { 4i32 } #else #if i32_eq
+            light
+            1i32 { 5i32 } #else #if i32_eq boxes 1i32 { 6i32 } #else #if i32_eq smoke 1i32 { 7i32 }
+        #else #if i32_eq final_scene 1i32 { 8i32 } #else { 0i32 };
+    #let preset_arg <- #if i32_gte argc 3i32 {
+        #let value <- IO::arg 2i32;
+        value
+    } #else { string_from_static "final" };
+    #let quick_word = string_from_static "quick";
+    #let (preset_arg, quick_word, quick) = mark_string_eq preset_arg quick_word;
+    #let final_word = string_from_static "final";
+    #let (preset_arg, final_word, final_preset) = mark_string_eq preset_arg final_word;
+    #let book_word = string_from_static "book";
+    #let (preset_arg, book_word, book_preset) = mark_string_eq preset_arg book_word;
+    string_free preset_arg;
+    string_free quick_word;
+    string_free final_word;
+    string_free book_word;
+    #let _ <- #if i32_eq book_preset 1i32 {
+        #if i32_eq final_scene 1i32 { () } #else {
+            #let _ <- IO::panic "book preset requires final-scene";
+        }
+    } #else { () };
+    #let _ <- #if i32_eq quick 1i32 { () } #else #if i32_eq final_preset 1i32 { () } #else #if
+        i32_eq book_preset 1i32 { () } #else {
+        #let _ <- IO::panic "preset must be quick, final, or book";
+    };
+    #let ppm <- #if i32_eq earth 1i32 { load_earth () } #else #if i32_eq final_scene 1i32 {
+        load_earth ()
+    } #else { PpmData::data (arrayvl_new u8 1i32) 0i32 0i32 0i32 0i32 true };
+    #let (ppm_bytes, ppm_width, ppm_height, ppm_offset, ppm_ok) = #match ppm {
+        PpmData::data bytes _ width height offset ok => (bytes, width, height, offset, ok),
+    };
+    #let _ <- #if ppm_ok { () } #else {
+        #let _ <- IO::panic "Earth P6 asset missing or invalid";
+    };
+    #let image_width : i32 = #if i32_eq book_preset 1i32 { 800i32 } #else #if i32_eq quick 1i32 {
+        64i32
+    } #else { 256i32 };
+    #let image_height : i32 = #if i32_eq book_preset 1i32 { 800i32 } #else #if i32_eq quick 1i32 {
+        36i32
+    } #else { 144i32 };
+    #let samples : i32 = #if i32_eq book_preset 1i32 { 10000i32 } #else #if i32_eq quick 1i32 {
+        16i32
+    } #else { 100i32 };
+    #let depth : i32 = #if i32_eq book_preset 1i32 { 40i32 } #else #if i32_eq quick 1i32 { 10i32 }
+        #else { 50i32 };
+    #let framebuffer_len : i32 = #if i32_eq book_preset 1i32 { 76800i32 } #else {
+        i32_mul (i32_mul image_width image_height) 3i32
+    };
+    #let status <- IO::cu_init 0i32;
+    #let _ <- check_cuda status;
+    #let (status, device) <- IO::cu_device_get 0i32;
+    #let _ <- check_cuda status;
+    #let (status, ctx) <- IO::cu_ctx_create_v2 0i32 device;
+    #let _ <- check_cuda status;
+    #let (status, module) <- IO::cu_module_load_data render_kernel_ptx;
+    #let _ <- check_cuda status;
+    #let (status, function) <- IO::cu_module_get_function module "render_kernel";
+    #let _ <- check_cuda status;
+    #let pixel_count : i32 = i32_mul 3i32 (i32_mul ppm_width ppm_height);
+    #let perlin_base : i32 = i32_add 126970i32 pixel_count;
+    #let scene_len : i32 = i32_add perlin_base 1571i32;
+    #let scene = build_scene (arrayvl_new f32 scene_len) mode;
+    #let scene = array_set scene 126962i32 (f32_from_i32 image_width);
+    #let scene = array_set scene 126963i32 (f32_from_i32 image_height);
+    #let scene = array_set scene 126964i32 (f32_from_i32 samples);
+    #let scene = array_set scene 126965i32 (f32_from_i32 depth);
+    #let scene_count : i32 = #if i32_eq mode 0i32 { 488i32 } #else #if i32_eq mode 1i32 { 1i32 }
+        #else #if i32_eq mode 4i32 { 6i32 } #else #if i32_eq mode 5i32 { 3i32 } #else #if i32_eq
+            mode
+            6i32 { 18i32 } #else #if i32_eq mode 7i32 { 8i32 } #else #if i32_eq mode 8i32 { 205i32 }
+        #else { 2i32 };
+    #let scene <- validate_instance_rows scene scene_count;
+    #let scene <- validate_medium_rows scene scene_count;
+    #let scene = #if i32_eq earth 1i32 {
+        #let scene = array_set scene 126968i32 (f32_from_i32 ppm_width);
+        #let scene = array_set scene 126969i32 (f32_from_i32 ppm_height);
+        #loop (scene : ArrayVL f32 = scene) (bytes : ArrayVL u8 = ppm_bytes) (i : i32 = 0i32) {
+            #if i32_gte i pixel_count {
+                array_free bytes;
+                #break scene;
+            };
+            #let (bytes, byte) = array_get bytes (i32_add ppm_offset i);
+            #continue
+                (array_set scene (i32_add 126970i32 i) (f32_from_i32 (i32_from_u8 byte)))
+                bytes
+                (i32_add i 1i32);
+        }
+    } #else #if i32_eq final_scene 1i32 {
+        #let scene = array_set scene 126968i32 (f32_from_i32 ppm_width);
+        #let scene = array_set scene 126969i32 (f32_from_i32 ppm_height);
+        #loop (scene : ArrayVL f32 = scene) (bytes : ArrayVL u8 = ppm_bytes) (i : i32 = 0i32) {
+            #if i32_gte i pixel_count {
+                array_free bytes;
+                #break scene;
+            };
+            #let (bytes, byte) = array_get bytes (i32_add ppm_offset i);
+            #continue
+                (array_set scene (i32_add 126970i32 i) (f32_from_i32 (i32_from_u8 byte)))
+                bytes
+                (i32_add i 1i32);
+        }
+    } #else {
+        array_free ppm_bytes;
+        scene
+    };
+    // The image scene shifts the instance table; its identity entry follows the payload.
+    #let scene = #if i32_eq earth 1i32 {
+        #let base : i32 = i32_add perlin_base 1536i32;
+        array_set scene base 1.0f32
+    } #else #if i32_eq final_scene 1i32 {
+        #let scene = put_instance_after_image
+            scene
+            pixel_count
+            0i32
+            1.0f32
+            0.0f32
+            0.0f32
+            0.0f32
+            0.0f32;
+        put_instance_after_image
+            scene
+            pixel_count
+            1i32
+            0.9659258f32
+            0.25881905f32
+            -100.0f32
+            270.0f32
+            395.0f32
+    } #else { scene };
+    #let scene = #if i32_eq mode 2i32 { init_perlin scene perlin_base } #else #if i32_eq mode 3i32 {
+        init_perlin scene perlin_base
+    } #else #if i32_eq mode 8i32 { init_perlin scene perlin_base } #else { scene };
+    #let framebuffer = arrayvl_new f32 framebuffer_len;
+    #let (status, device_framebuffer) <- IO::arrayvlptx_new f32 scene_len;
+    #let _ <- check_cuda status;
+    #let (scene, device_framebuffer, status) <- IO::arrayvl_to_ptx
+        scene
+        device_framebuffer
+        scene_len;
+    #let _ <- check_cuda status;
+    #let stdout <- IO::stdout;
+    #let written <- #if i32_eq quick 1i32 {
+        #let count <- IO::sys_write stdout "P3\n64 36\n255\n" 13i32;
+        count
+    } #else #if i32_eq book_preset 1i32 {
+        #let count <- IO::sys_write stdout "P3\n800 800\n255\n" 15i32;
+        count
+    } #else {
+        #let count <- IO::sys_write stdout "P3\n256 144\n255\n" 15i32;
+        count
+    };
+    #let grid_x : i32 = i32_div (i32_add image_width 15i32) 16i32;
+    #let tile_rows : i32 = #if i32_eq book_preset 1i32 { 32i32 } #else { image_height };
+    #let grid_y : i32 = i32_div (i32_add tile_rows 15i32) 16i32;
+    #let line_buffer = arrayvl_new u8 16i32;
+    #let (scene, device_framebuffer, framebuffer, line_buffer) <- #loop
+        (tile_start : i32 = 0i32)
+        (scene : ArrayVL f32 = scene)
+        (device_framebuffer : ArrayVLPTX f32 = device_framebuffer)
+        (framebuffer : ArrayVL f32 = framebuffer)
+        (line_buffer : ArrayVL u8 = line_buffer)
+    {
+        #if i32_gte tile_start image_height {
+            #break (scene, device_framebuffer, framebuffer, line_buffer);
+        };
+        #let scene = array_set scene 126967i32 (f32_from_i32 tile_start);
+        #let (scene, device_framebuffer, status) <- IO::arrayvl_to_ptx
+            scene
+            device_framebuffer
+            scene_len;
+        #let _ <- check_cuda status;
+        #let (device_framebuffer, status) <- IO::cu_launch_kernel
+            function
+            device_framebuffer
+            grid_x
+            grid_y
+            1i32
+            16i32
+            16i32
+            1i32;
+        #let _ <- check_cuda status;
+        #let (device_framebuffer, framebuffer, status) <- IO::arrayvl_from_ptx
+            device_framebuffer
+            framebuffer
+            framebuffer_len;
+        #let _ <- check_cuda status;
+        #let (framebuffer, line_buffer) <- #loop
+            (local_y : i32 = 0i32)
+            (framebuffer : ArrayVL f32 = framebuffer)
+            (line_buffer : ArrayVL u8 = line_buffer)
+        {
+            #if i32_gte local_y tile_rows {
+                #break (framebuffer, line_buffer);
+            };
+            #let (framebuffer, line_buffer) <- #loop
+                (x : i32 = 0i32)
+                (framebuffer : ArrayVL f32 = framebuffer)
+                (line_buffer : ArrayVL u8 = line_buffer)
+            {
+                #if i32_gte x image_width {
+                    #break (framebuffer, line_buffer);
+                };
+                #let base = i32_mul (i32_add (i32_mul local_y image_width) x) 3i32;
+                #let (framebuffer, red) = array_get framebuffer base;
+                #let (framebuffer, green) = array_get framebuffer (i32_add base 1i32);
+                #let (framebuffer, blue) = array_get framebuffer (i32_add base 2i32);
+                #let line_buffer <- write_pixel
+                    stdout
+                    line_buffer
+                    (i32_from_f32 red)
+                    (i32_from_f32 green)
+                    (i32_from_f32 blue);
+                #continue (i32_add x 1i32) framebuffer line_buffer;
+            };
+            #continue (i32_add local_y 1i32) framebuffer line_buffer;
+        };
+        #continue (i32_add tile_start tile_rows) scene device_framebuffer framebuffer line_buffer;
+    };
+    #let _ <- IO::device_free device_framebuffer;
+    array_free scene;
+    array_free framebuffer;
+    array_free line_buffer;
+    ()
+}

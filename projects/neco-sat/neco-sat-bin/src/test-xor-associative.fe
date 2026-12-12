@@ -8,13 +8,23 @@
 #use std_core::primitive::i32::i32_eq;
 #use std_core::primitive::i32::i32_mod;
 
-#fn set_literal : (vars : Array i32 2048i32) -> (negated : Array i32 2048i32) -> (index : i32) -> (variable : i32) -> (is_negated : i32) -> (Array i32 2048i32, Array i32 2048i32) {
+#fn set_literal : (vars : Array i32 2048i32) ->
+    (negated : Array i32 2048i32) ->
+    (index : i32) ->
+    (variable : i32) ->
+    (is_negated : i32) ->
+    (Array i32 2048i32, Array i32 2048i32) {
     #let vars = array_set vars index variable;
     #let negated = array_set negated index is_negated;
     (vars, negated)
 }
 
-#fn set_clause : (starts : Array i32 256i32) -> (ends : Array i32 256i32) -> (clause : i32) -> (start : i32) -> (end : i32) -> (Array i32 256i32, Array i32 256i32) {
+#fn set_clause : (starts : Array i32 256i32) ->
+    (ends : Array i32 256i32) ->
+    (clause : i32) ->
+    (start : i32) ->
+    (end : i32) ->
+    (Array i32 256i32, Array i32 256i32) {
     #let starts = array_set starts clause start;
     #let ends = array_set ends clause end;
     (starts, ends)
@@ -50,13 +60,22 @@
     #let (vars, negated) = set_literal vars negated 11i32 2i32 0i32;
     #let (starts, ends) = set_clause starts ends 3i32 9i32 12i32;
 
-    #let (assignments, vars, negated, starts, ends, found) = solve assignments vars negated starts ends 3i32 4i32;
+    #let (assignments, vars, negated, starts, ends, found) = solve
+        assignments
+        vars
+        negated
+        starts
+        ends
+        3i32
+        4i32;
     #let (assignments, x) = array_get assignments 0i32;
     #let (assignments, y) = array_get assignments 1i32;
     #let (assignments, z) = array_get assignments 2i32;
     #let parity = i32_mod (i32_add (i32_add x y) z) 2i32;
     #if i32_eq found 1i32 {
-        #if i32_eq parity 1i32 {} #else { #let _ : () <- IO::sys_exit 1i32; };
+        #if i32_eq parity 1i32 {} #else {
+            #let _ : () <- IO::sys_exit 1i32;
+        };
     } #else {
         #let _ : () <- IO::sys_exit 2i32;
     };

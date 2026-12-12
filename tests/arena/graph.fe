@@ -1,0 +1,52 @@
+#use std_core::arena::Arena;
+#use std_core::arena::ArenaId;
+#use std_core::arena::arena_new;
+#use std_core::arena::arena_len;
+#use std_core::arena::arena_insert;
+#use std_core::arena::arena_take;
+#use std_core::arena::arena_put;
+#use std_core::arena::arena_drain_next;
+#use std_core::arena::arena_free_empty;
+#use std_core::option::Option;
+#use std_core::io::IO;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::bool::bool_and;
+#use std_core::string::String;
+#use std_core::string::string_new;
+#use std_core::string::string_free;
+#type Expr : Type[0] { literal : i32 -> String -> Expr, add : ArenaId Expr -> ArenaId Expr -> Expr, }
+#fn number : (node : Option Expr) -> i32 {
+    #match node { Option::none _ => 99i32, Option::some _ node => {
+        #match node { Expr::literal n text => { string_free text; n }, Expr::add _ _ => 99i32, }
+    }, }
+}
+#entrypoint main;
+#fn main : () #with IO {
+    #let a = arena_new Expr 0i32;
+    #let (a, left) = arena_insert Expr a (Expr::literal 12i32 (string_new 2i32));
+    #let (a, right) = arena_insert Expr a (Expr::literal 24i32 (string_new 1i32));
+    #let (a, root) = arena_insert Expr a (Expr::add left right);
+    // Symbol table owns a String name and a Copy node ID, not the node itself.
+    #let symbols = arena_new (String, ArenaId Expr) 1i32;
+    #let (symbols, symbol) = arena_insert (String, ArenaId Expr) symbols ((string_new 3i32), root);
+    #let (symbols, lookup) = arena_take (String, ArenaId Expr) symbols symbol;
+    #let root = #match lookup { Option::none _ => root, Option::some _ pair => {
+        #let (name, id) = pair; string_free name; id
+    }, };
+    arena_free_empty (String, ArenaId Expr) symbols;
+    #let (a, node) = arena_take Expr a root;
+    #let (l, r) = #match node { Option::none _ => (left, right), Option::some _ node => {
+        #match node { Expr::add l r => (l, r), Expr::literal _ text => { string_free text; (left, right) }, }
+    }, };
+    #let (a, one) = arena_take Expr a l;
+    #let (a, two) = arena_take Expr a r;
+    #let a = arena_put Expr a root (Expr::literal (i32_add 1i32 (i32_add (number one) (number two))) (string_new 4i32));
+    #let (a, cursor, value) = arena_drain_next Expr a 0i32;
+    #let result = number value;
+    #let (a, end, empty) = arena_drain_next Expr a cursor;
+    #let zero = #match empty { Option::none _ => 0i32, Option::some _ value => number (Option::some Expr value), };
+    arena_free_empty Expr a;
+    #let _ : () <- IO::sys_exit (i32_add result zero);
+    ()
+}

@@ -1,0 +1,42 @@
+#use std_core::owned_slots::OwnedSlots;
+#use std_core::owned_slots::owned_slots_new;
+#use std_core::owned_slots::owned_slots_take;
+#use std_core::owned_slots::owned_slots_put;
+#use std_core::owned_slots::owned_slots_len;
+#use std_core::owned_slots::owned_slots_free_empty;
+#use std_core::option::Option;
+#use std_core::primitive::i32::i32;
+#use std_core::primitive::i32::i32_add;
+#use std_core::io::IO;
+#use std_core::primitive::rc::Rc;
+#use std_core::primitive::rc::rc_new;
+#use std_core::primitive::rc::rc_read_shared;
+#use std_core::primitive::rc::rc_release;
+#use owned-slots::seed;
+#fn seed : Rc i32 {rc_new i32 1i32}
+#struct Cell : Type[0] { child : Rc i32, stamp : i32, }
+#fn finish : (r : Rc Cell) -> i32 {
+    #let (r, cell) = rc_read_shared Cell r;
+    rc_release Cell r;
+    #let Cell {child = child, stamp = stamp} = cell;
+    rc_release i32 child;
+    stamp
+}
+#fn old : (value : Option (Rc Cell)) -> i32 {
+    #match value {Option::none _ => 0i32,Option::some _ r => finish r,}
+}
+#entrypoint main;
+#fn main : () #with IO {
+    #let slots = owned_slots_new (Rc Cell) 2i32;
+    #let (slots, previous) = owned_slots_put (Rc Cell) slots 0i32 (rc_new Cell (Cell {child = seed, stamp = 13i32}));
+    #let zero = old previous;
+    #let (slots, previous) = owned_slots_put (Rc Cell) slots 1i32 (rc_new Cell (Cell {child = rc_new i32 2i32, stamp = 24i32}));
+    #let zero = i32_add zero (old previous);
+    #let (slots, a) = owned_slots_take (Rc Cell) slots 0i32;
+    #let (slots, b) = owned_slots_take (Rc Cell) slots 1i32;
+    #let n = i32_add (old a) (old b);
+    owned_slots_free_empty slots;
+    rc_release i32 seed;
+    #let _ : () <- IO::sys_exit (i32_add zero n);
+    ()
+}

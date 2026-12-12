@@ -1,0 +1,13 @@
+#use std_core::primitive::i32::i32;
+#use std_core::primitive::u8::u8;
+#trait Step : (t : Type[0]) -> Type[0] {
+    step : t -> t,
+}
+#impl Step i32 {
+    #fn step : (x : i32) -> i32 { x }
+}
+#impl Step i32 {
+    #fn step : (x : i32) -> i32 { x }
+}
+#entrypoint main;
+#fn main : () #with IO { () }

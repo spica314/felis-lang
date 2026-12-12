@@ -1,6 +1,7 @@
 #use std_core::io::IO;
 
-#mod private;
+#pub #mod private;
+#use #package::private::helper;
 
 #entrypoint main;
 

@@ -1,0 +1,7 @@
+#trait Duplicate : (t : Type[0]) -> Type[0] {
+    duplicate : t -> (t, t),
+}
+#use std_core::primitive::i32::i32;
+#fn illegal : (x : i32) -> (i32, i32) { Duplicate::duplicate i32 x }
+#entrypoint main;
+#fn main : () #with IO { () }

@@ -2,6 +2,4 @@
 
 #entrypoint main;
 
-#fn main : (value : i32) -> () {
-    ()
-}
+#fn main : (value : i32) -> () { () }

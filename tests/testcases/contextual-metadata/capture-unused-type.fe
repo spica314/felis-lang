@@ -1,0 +1,8 @@
+#fn meta : (T : Type[0]) -> Type[0] { T }
+#struct Info : Type[0] { kind : Type[0], value : i32, }
+#use frontend_metadata::seed;
+#fn seed : Info { Info { kind = meta i32, value = 37i32 } }
+#fn ignore : (T : Type[0]) -> (n : i32) -> i32 { n }
+#fn peek : (u : ()) -> i32 { #let info = seed; ignore info.kind 37i32 }
+#entrypoint main;
+#fn main : () #with IO { #let seed = Info { kind = meta u8, value = 37i32 }; #let n = peek (); #let _ : () <- IO::sys_exit n; () }

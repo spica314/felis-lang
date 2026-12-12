@@ -4,9 +4,7 @@
 
 #entrypoint main;
 
-#fn value : (base : i32) -> i32 {
-    40i32
-}
+#fn value : (base : i32) -> i32 { 40i32 }
 
 #fn main : () #with IO {
     #let code : i32 = i32_add (value 0i32) 2i32;

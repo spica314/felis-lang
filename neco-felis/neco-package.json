@@ -1,0 +1,6 @@
+{
+    "workspace": {
+        "members": ["cli", "compiler"],
+        "default-member": "cli"
+    }
+}

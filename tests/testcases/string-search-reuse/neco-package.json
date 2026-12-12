@@ -1,0 +1,6 @@
+{
+    "name": "string-search-reuse",
+    "felis-bin-entrypoints": [
+        "src/string-search-reuse.fe"
+    ]
+}

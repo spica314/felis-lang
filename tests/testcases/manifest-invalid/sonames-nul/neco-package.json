@@ -1,0 +1,10 @@
+{
+  "name": "sonames-nul",
+  "native-link-mode": "libc-start",
+  "native-libraries": [
+    "m"
+  ],
+  "native-library-sonames": {
+    "m": "libm\u0000.so.6"
+  }
+}

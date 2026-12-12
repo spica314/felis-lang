@@ -1,0 +1,449 @@
+ownership-calls 1
+# Independent multi-function cases; no recursion unrolling limit.
+
+case identity accept
+fn 0 o
+block 0 0:o
+ret 0
+endblock
+endfn
+endcase
+
+case saved_caller_owner accept
+fn 0 o
+block 0 0:o 1:o
+call 2:o 1 0
+drop 3 1
+ret 2
+endblock
+endfn
+fn 1 o
+block 0 0:o
+ret 0
+endblock
+endfn
+endcase
+
+case returned_then_retransferred accept
+fn 0 o
+block 0 0:o
+call 1:o 1 0
+call 2:o 1 1
+ret 2
+endblock
+endfn
+fn 1 o
+block 0 0:o
+ret 0
+endblock
+endfn
+endcase
+
+case two_arguments_swap accept
+fn 0 o
+block 0 0:o 1:o
+call 2:o 1 1 0
+ret 2
+endblock
+endfn
+fn 1 o
+block 0 0:o 1:o
+drop 2 1
+ret 0
+endblock
+endfn
+endcase
+
+case copy_arguments_duplicate accept
+fn 0 b
+block 0 0:b
+call 1:b 1 0 0
+ret 1
+endblock
+endfn
+fn 1 b
+block 0 0:b 1:b
+ret 0
+endblock
+endfn
+endcase
+
+case copy_and_owner accept
+fn 0 o
+block 0 0:o 1:b
+call 2:o 1 1 0 1
+ret 2
+endblock
+endfn
+fn 1 o
+block 0 0:b 1:o 2:b
+ret 1
+endblock
+endfn
+endcase
+
+case unit_call accept
+fn 0 u
+block 0
+call 0:u 1
+ret 0
+endblock
+endfn
+fn 1 u
+block 0
+unit 0
+ret 0
+endblock
+endfn
+endcase
+
+case owner_to_copy accept
+fn 0 u
+block 0 0:o
+call 1:u 1 0
+ret 1
+endblock
+endfn
+fn 1 u
+block 0 0:o
+drop 1 0
+ret 1
+endblock
+endfn
+endcase
+
+case fresh_return accept
+fn 0 o
+block 0
+call 0:o 1
+ret 0
+endblock
+endfn
+fn 1 o
+block 0
+new 0
+ret 0
+endblock
+endfn
+endcase
+
+case duplicate_owner_argument ownership
+fn 0 o
+block 0 0:o
+call 1:o 1 0 0
+ret 1
+endblock
+endfn
+fn 1 o
+block 0 0:o 1:o
+drop 2 1
+ret 0
+endblock
+endfn
+endcase
+
+case use_after_call ownership
+fn 0 o
+block 0 0:o
+call 1:o 1 0
+drop 2 0
+ret 1
+endblock
+endfn
+fn 1 o
+block 0 0:o
+ret 0
+endblock
+endfn
+endcase
+
+case saved_owner_leftover ownership
+fn 0 o
+block 0 0:o 1:o
+call 2:o 1 0
+ret 2
+endblock
+endfn
+fn 1 o
+block 0 0:o
+ret 0
+endblock
+endfn
+endcase
+
+case result_used_twice ownership
+fn 0 u
+block 0 0:o
+call 1:o 1 0
+drop 2 1
+drop 3 1
+ret 3
+endblock
+endfn
+fn 1 o
+block 0 0:o
+ret 0
+endblock
+endfn
+endcase
+
+case callee_owner_leftover ownership
+fn 0 u
+block 0
+unit 0
+ret 0
+endblock
+endfn
+fn 1 u
+block 0 0:o
+unit 1
+ret 1
+endblock
+endfn
+endcase
+
+case wrong_argument_type structure
+fn 0 o
+block 0 0:b
+call 1:o 1 0
+ret 1
+endblock
+endfn
+fn 1 o
+block 0 0:o
+ret 0
+endblock
+endfn
+endcase
+
+case wrong_result_type structure
+fn 0 b
+block 0 0:o
+call 1:b 1 0
+ret 1
+endblock
+endfn
+fn 1 o
+block 0 0:o
+ret 0
+endblock
+endfn
+endcase
+
+case wrong_argument_arity structure
+fn 0 o
+block 0
+call 0:o 1
+ret 0
+endblock
+endfn
+fn 1 o
+block 0 0:o
+ret 0
+endblock
+endfn
+endcase
+
+case unknown_function structure
+fn 0 u
+block 0
+call 0:u 99
+ret 0
+endblock
+endfn
+endcase
+
+case unknown_argument structure
+fn 0 o
+block 0
+call 0:o 1 99
+ret 0
+endblock
+endfn
+fn 1 o
+block 0 0:o
+ret 0
+endblock
+endfn
+endcase
+
+case call_before_definition structure
+fn 0 o
+block 0
+call 0:o 1 1
+new 1
+ret 0
+endblock
+endfn
+fn 1 o
+block 0 0:o
+ret 0
+endblock
+endfn
+endcase
+
+case duplicate_definition structure
+fn 0 o
+block 0 0:o
+call 0:o 1 0
+ret 0
+endblock
+endfn
+fn 1 o
+block 0 0:o
+ret 0
+endblock
+endfn
+endcase
+
+case direct_recursion accept
+fn 0 o
+block 0 0:o 1:b
+cond 1 1 0 | 2 0
+endblock
+block 1 10:o
+bool 11
+call 12:o 0 10 11
+ret 12
+endblock
+block 2 20:o
+ret 20
+endblock
+endfn
+endcase
+
+case mutual_recursion accept
+fn 0 o
+block 0 0:o 1:b
+cond 1 1 0 | 2 0
+endblock
+block 1 10:o
+bool 11
+call 12:o 1 10 11
+ret 12
+endblock
+block 2 20:o
+ret 20
+endblock
+endfn
+fn 1 o
+block 0 0:o 1:b
+cond 1 1 0 | 2 0
+endblock
+block 1 10:o
+bool 11
+call 12:o 0 10 11
+ret 12
+endblock
+block 2 20:o
+ret 20
+endblock
+endfn
+endcase
+
+case recursive_fresh_and_saved accept
+fn 0 o
+block 0 0:o 1:b
+cond 1 1 0 | 2 0
+endblock
+block 1 10:o
+new 11
+bool 12
+call 13:o 0 11 12
+drop 14 13
+ret 10
+endblock
+block 2 20:o
+ret 20
+endblock
+endfn
+endcase
+
+case infinite_recursion accept
+fn 0 o
+block 0 0:o
+call 1:o 0 0
+ret 1
+endblock
+endfn
+endcase
+
+case trapping_callee_saved_owner accept
+fn 0 u
+block 0 0:o
+call 1:u 1
+drop 2 0
+ret 2
+endblock
+endfn
+fn 1 u
+block 0
+trap
+endblock
+endfn
+endcase
+
+case exiting_callee accept
+fn 0 u
+block 0 0:o
+call 1:u 1 0
+ret 1
+endblock
+endfn
+fn 1 u
+block 0 0:o
+exit
+endblock
+endfn
+endcase
+
+case nonreturn_caller_still_checked ownership
+fn 0 u
+block 0 0:o
+call 1:u 1
+ret 1
+endblock
+endfn
+fn 1 u
+block 0
+exit
+endblock
+endfn
+endcase
+
+case same_register_in_each_frame accept
+fn 0 o
+block 0 0:o
+call 1:o 1 0
+ret 1
+endblock
+endfn
+fn 1 o
+block 0 0:o
+call 1:o 2 0
+ret 1
+endblock
+endfn
+fn 2 o
+block 0 0:o
+ret 0
+endblock
+endfn
+endcase
+
+case block_after_call accept
+fn 0 o
+block 0 0:o
+call 1:o 1 0
+br 1 1
+endblock
+block 1 2:o
+ret 2
+endblock
+endfn
+fn 1 o
+block 0 0:o
+ret 0
+endblock
+endfn
+endcase

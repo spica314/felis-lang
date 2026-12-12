@@ -1,0 +1,664 @@
+// Long-prefix attention output projection for the fixed 2048 x 1536 weights.
+// The first scratch plane holds FP16 activations, the second holds FP16
+// residuals scaled by 2048, and the final region holds K-tile indices.
+#use std_core::io::IO;
+#use std_core::primitive::bool::bool_and;
+#use std_core::primitive::bool::bool_or;
+#use std_core::primitive::f32::f32;
+#use std_core::primitive::f32::f32_add;
+#use std_core::primitive::f32::f32_eq;
+#use std_core::primitive::f32::f32_from_bits_i32;
+#use std_core::primitive::f32::f32_gt;
+#use std_core::primitive::f32::f32_lt;
+#use std_core::primitive::f32::f32_mul;
+#use std_core::primitive::f32::f32_sub;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_bits_from_f32;
+#use std_core::primitive::i32::i32_div;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_from_u32;
+#use std_core::primitive::i32::i32_gt;
+#use std_core::primitive::i32::i32_lt;
+#use std_core::primitive::i32::i32_mod;
+#use std_core::primitive::i32::i32_mul;
+#use std_core::primitive::i32::i32_xor;
+#use std_core::primitive::u32::u32_from_i32;
+#use std_core::primitive::u32::u32_shl;
+#use std_core::primitive::u32::u32_shr;
+#use std_core::ptx::DeviceView;
+#use std_core::ptx::PTX;
+#use std_core::ptx::SharedView;
+#use std_core::ptx::block_barrier;
+#use std_core::ptx::copy_to_shared_v4;
+#use std_core::ptx::ctaid_x;
+#use std_core::ptx::device_get;
+#use std_core::ptx::device_set;
+#use std_core::ptx::lane_id;
+#use std_core::ptx::mma_f16;
+#use std_core::ptx::ntid_x;
+#use std_core::ptx::pack_f16x2;
+#use std_core::ptx::shared_end;
+#use std_core::ptx::shared_f32;
+#use std_core::ptx::shared_get;
+#use std_core::ptx::shared_i32;
+#use std_core::ptx::shared_set;
+#use std_core::ptx::tid_x;
+#use std_core::ptx::unpack_f16_low;
+#use std_core::ptx::warp_shuffle_xor_f32;
+
+#fn warp_sum : (value : f32) -> f32 #with PTX {
+    #let other <- warp_shuffle_xor_f32 value 16i32;
+    #let value = f32_add value other;
+    #let other <- warp_shuffle_xor_f32 value 8i32;
+    #let value = f32_add value other;
+    #let other <- warp_shuffle_xor_f32 value 4i32;
+    #let value = f32_add value other;
+    #let other <- warp_shuffle_xor_f32 value 2i32;
+    #let value = f32_add value other;
+    #let other <- warp_shuffle_xor_f32 value 1i32;
+    f32_add value other
+}
+
+#fn stage_tile : (src : DeviceView f32) ->
+    (dst : DeviceView u32) ->
+    (energy : SharedView f32) ->
+    (tile : i32) ->
+    (count : i32) ->
+    (words : i32) ->
+    (DeviceView f32, DeviceView u32, SharedView f32)
+    #with PTX
+{
+    #let lane = i32_mod tid_x 32i32;
+    #let (src, dst, norm) <- #loop
+        (src : DeviceView f32 = src)
+        (dst : DeviceView u32 = dst)
+        (sum : f32 = 0.0f32)
+        (pass : i32 = 0i32)
+    {
+        #if i32_eq pass 4i32 {
+            #break (src, dst, sum);
+        };
+        #let item = i32_add lane (i32_mul pass 32i32);
+        #let row = i32_add (i32_mul ctaid_x 16i32) (i32_div item 8i32);
+        #let word = i32_add (i32_mul row 1024i32) (i32_add (i32_mul tile 8i32) (i32_mod item 8i32));
+        #let index = i32_mul word 2i32;
+        #let (src, a, b) <- #if i32_lt row count {
+            #let (src, a) <- device_get src index;
+            #let (src, b) <- device_get src (i32_add index 1i32);
+            (src, a, b)
+        } #else { (src, 0.0f32, 0.0f32) };
+        #let packed <- pack_f16x2 a b;
+        #let a_half <- unpack_f16_low packed;
+        #let b_half <- unpack_f16_low (u32_shr packed 16u32);
+        #let a_error = f32_sub a a_half;
+        #let b_error = f32_sub b b_half;
+        #let residual <- pack_f16x2 (f32_mul a_error 2048.0f32) (f32_mul b_error 2048.0f32);
+        #let dst <- device_set dst word packed;
+        #let dst <- device_set dst (i32_add words word) residual;
+        #let pair = f32_add (f32_mul a_error a_error) (f32_mul b_error b_error);
+        #continue src dst (f32_add sum pair) (i32_add pass 1i32);
+    };
+    #let total <- warp_sum norm;
+    #let energy <- #if i32_eq lane 0i32 { shared_set energy tile total } #else { energy };
+    (src, dst, energy)
+}
+
+// Bitonic sort within a CTA. Equal scores put the lower K tile first.
+#fn sort_tiles : (energy : SharedView f32) ->
+    (ids : SharedView i32) ->
+    (SharedView f32, SharedView i32)
+    #with PTX
+{
+    #let lane = tid_x;
+    #loop (energy : SharedView f32 = energy) (ids : SharedView i32 = ids) (width : i32 = 2i32) {
+        #if i32_gt width 128i32 {
+            #break (energy, ids);
+        };
+        #let descending = i32_eq (i32_mod (i32_div lane width) 2i32) 0i32;
+        #let (energy, ids) <- #loop
+            (energy : SharedView f32 = energy)
+            (ids : SharedView i32 = ids)
+            (stride : i32 = i32_div width 2i32)
+        {
+            #if i32_eq stride 0i32 {
+                #break (energy, ids);
+            };
+            #let peer = i32_xor lane stride;
+            #let (energy, ids) <- #if i32_lt lane peer {
+                #let (energy, a) <- shared_get energy lane;
+                #let (energy, b) <- shared_get energy peer;
+                #let (ids, ia) <- shared_get ids lane;
+                #let (ids, ib) <- shared_get ids peer;
+                #let less = bool_or (f32_lt a b) (bool_and (f32_eq a b) (i32_gt ia ib));
+                #let swap = #if descending { less } #else {
+                    bool_or (f32_gt a b) (bool_and (f32_eq a b) (i32_lt ia ib))
+                };
+                #if swap {
+                    #let energy <- shared_set energy lane b;
+                    #let energy <- shared_set energy peer a;
+                    #let ids <- shared_set ids lane ib;
+                    #let ids <- shared_set ids peer ia;
+                    (energy, ids)
+                } #else { (energy, ids) }
+            } #else { (energy, ids) };
+            #let _ <- block_barrier ();
+            #continue energy ids (i32_div stride 2i32);
+        };
+        #continue energy ids (i32_mul width 2i32);
+    }
+}
+
+// One CTA shares the 104 highest-scoring K16 tiles across 16 token rows.
+#pub #fn pack_output_residual : (src : DeviceView f32) ->
+    (dst : DeviceView u32) ->
+    (count : i32) ->
+    (words : i32) ->
+    (DeviceView f32, DeviceView u32)
+    #with PTX
+{
+    #let energy <- shared_f32 128i32;
+    #let ids <- shared_i32 128i32;
+    #let ids <- shared_set ids tid_x tid_x;
+    #let warp = i32_div tid_x 32i32;
+    #let (src, dst, energy) <- #loop
+        (src : DeviceView f32 = src)
+        (dst : DeviceView u32 = dst)
+        (energy : SharedView f32 = energy)
+        (pass : i32 = 0i32)
+    {
+        #if i32_eq pass 32i32 {
+            #break (src, dst, energy);
+        };
+        #let tile = i32_add warp (i32_mul pass 4i32);
+        #let (src, dst, energy) <- stage_tile src dst energy tile count words;
+        #continue src dst energy (i32_add pass 1i32);
+    };
+    #let _ <- block_barrier ();
+    #let (energy, ids) <- sort_tiles energy ids;
+    #let (dst, ids) <- #if i32_lt tid_x 104i32 {
+        #let (ids, tile) <- shared_get ids tid_x;
+        #let index = i32_add (i32_mul words 2i32) (i32_add (i32_mul ctaid_x 128i32) tid_x);
+        #let dst <- device_set dst index (u32_from_i32 tile);
+        (dst, ids)
+    } #else { (dst, ids) };
+    #let _ <- shared_end energy;
+    #let _ <- shared_end ids;
+    (src, dst)
+}
+#compile_ptx pack_output_residual #to pack_output_residual_ptx #with sm_80 #block_x 128;
+
+// Default output projection stores one FP16 component per activation.
+#pub #fn pack_output_fp16 : (src : DeviceView f32) ->
+    (dst : DeviceView u32) ->
+    (count : i32) ->
+    (words : i32) ->
+    (DeviceView f32, DeviceView u32)
+    #with PTX
+{
+    #let word = i32_add (i32_mul ctaid_x ntid_x) tid_x;
+    #if i32_lt word words {
+        #let index = i32_mul word 2i32;
+        #let (src, a, b) <- #if i32_lt index (i32_mul count 2048i32) {
+            #let (src, a) <- device_get src index;
+            #let (src, b) <- device_get src (i32_add index 1i32);
+            (src, a, b)
+        } #else { (src, 0.0f32, 0.0f32) };
+        #let packed <- pack_f16x2 a b;
+        #let dst <- device_set dst word packed;
+        (src, dst)
+    } #else { (src, dst) }
+}
+#compile_ptx pack_output_fp16 #to pack_output_fp16_ptx #with sm_80;
+
+#pub #fn pack_output_weight : (src : DeviceView u32) ->
+    (dst : DeviceView f32) ->
+    (DeviceView u32, DeviceView f32)
+    #with PTX
+{ plamo-math::tensor_ptx::pack_prefill_weights src dst 1024i32 1i32 }
+#compile_ptx pack_output_weight #to pack_output_weight_ptx #with sm_80;
+
+#fn add_accum : (x : (f32, f32, f32, f32)) -> (y : (f32, f32, f32, f32)) -> (f32, f32, f32, f32)
+    #with PTX
+{
+    #let (a, b, c, d) = x;
+    #let (e, f, g, h) = y;
+    (f32_add a e, f32_add b f, f32_add c g, f32_add d h)
+}
+
+#fn reduce_accum : (a : (f32, f32, f32, f32)) ->
+    (b : (f32, f32, f32, f32)) ->
+    (c : (f32, f32, f32, f32)) ->
+    (d : (f32, f32, f32, f32)) ->
+    (f32, f32, f32, f32)
+    #with PTX
+{
+    #let ab <- add_accum a b;
+    #let cd <- add_accum c d;
+    add_accum ab cd
+}
+
+#fn accumulate : (x : DeviceView u32) ->
+    (w : DeviceView f32) ->
+    (a_index : i32) ->
+    (b_index : i32) ->
+    (left : (f32, f32, f32, f32)) ->
+    (right : (f32, f32, f32, f32)) ->
+    (DeviceView u32, DeviceView f32, (f32, f32, f32, f32), (f32, f32, f32, f32))
+    #with PTX
+{
+    #let (x, a0) <- device_get x a_index;
+    #let (x, a1) <- device_get x (i32_add a_index 8192i32);
+    #let (x, a2) <- device_get x (i32_add a_index 4i32);
+    #let (x, a3) <- device_get x (i32_add a_index 8196i32);
+    #let a = (a0, a1, a2, a3);
+    #let (w, b0) <- device_get w b_index;
+    #let (w, b1) <- device_get w (i32_add b_index 32i32);
+    #let (w, b2) <- device_get w (i32_add b_index 8192i32);
+    #let (w, b3) <- device_get w (i32_add b_index 8224i32);
+    #let left <- mma_f16
+        a
+        (u32_from_i32 (i32_bits_from_f32 b0), u32_from_i32 (i32_bits_from_f32 b1))
+        left;
+    #let right <- mma_f16
+        a
+        (u32_from_i32 (i32_bits_from_f32 b2), u32_from_i32 (i32_bits_from_f32 b3))
+        right;
+    (x, w, left, right)
+}
+
+#fn store_corrected : (out : DeviceView f32) ->
+    (index : i32) ->
+    (primary : (f32, f32, f32, f32)) ->
+    (delta : (f32, f32, f32, f32)) ->
+    DeviceView f32
+    #with PTX
+{
+    #let (a, b, c, d) = primary;
+    #let (da, db, dc, dd) = delta;
+    #let scale = 0.00048828125f32;
+    #let out <- device_set out index (f32_add a (f32_mul da scale));
+    #let out <- device_set out (i32_add index 1i32) (f32_add b (f32_mul db scale));
+    #let out <- device_set out (i32_add index 12288i32) (f32_add c (f32_mul dc scale));
+    device_set out (i32_add index 12289i32) (f32_add d (f32_mul dd scale))
+}
+
+#fn primary_product : (x : DeviceView u32) ->
+    (w : DeviceView f32) ->
+    (activation : i32) ->
+    (weight : i32) ->
+    (DeviceView u32, DeviceView f32, (f32, f32, f32, f32), (f32, f32, f32, f32))
+    #with PTX
+{
+    #let zero = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+    // Four independent K512 accumulators compute one full FP16 product.
+    #let (x, w, l0, r0, l1, r1, l2, r2, l3, r3) <- #loop
+        (x : DeviceView u32 = x)
+        (w : DeviceView f32 = w)
+        (l0 : (f32, f32, f32, f32) = zero)
+        (r0 : (f32, f32, f32, f32) = zero)
+        (l1 : (f32, f32, f32, f32) = zero)
+        (r1 : (f32, f32, f32, f32) = zero)
+        (l2 : (f32, f32, f32, f32) = zero)
+        (r2 : (f32, f32, f32, f32) = zero)
+        (l3 : (f32, f32, f32, f32) = zero)
+        (r3 : (f32, f32, f32, f32) = zero)
+        (step : i32 = 0i32)
+    {
+        #if i32_eq step 32i32 {
+            #break (x, w, l0, r0, l1, r1, l2, r2, l3, r3);
+        };
+        #let ax = i32_add activation (i32_mul step 8i32);
+        #let bx = i32_add weight (i32_mul step 64i32);
+        #let (x, w, l0, r0) <- accumulate x w ax bx l0 r0;
+        #let (x, w, l1, r1) <- accumulate x w (i32_add ax 256i32) (i32_add bx 2048i32) l1 r1;
+        #let (x, w, l2, r2) <- accumulate x w (i32_add ax 512i32) (i32_add bx 4096i32) l2 r2;
+        #let (x, w, l3, r3) <- accumulate x w (i32_add ax 768i32) (i32_add bx 6144i32) l3 r3;
+        #continue x w l0 r0 l1 r1 l2 r2 l3 r3 (i32_add step 1i32);
+    };
+    #let left <- reduce_accum l0 l1 l2 l3;
+    #let right <- reduce_accum r0 r1 r2 r3;
+    (x, w, left, right)
+}
+
+#fn store_primary : (out : DeviceView f32) ->
+    (index : i32) ->
+    (value : (f32, f32, f32, f32)) ->
+    DeviceView f32
+    #with PTX
+{
+    #let (a, b, c, d) = value;
+    #let out <- device_set out index a;
+    #let out <- device_set out (i32_add index 1i32) b;
+    #let out <- device_set out (i32_add index 12288i32) c;
+    device_set out (i32_add index 12289i32) d
+}
+
+// FP16 inputs and a single FP32 accumulation across K can change the
+// rounding relative to four separate K512 sums. The residual-corrected
+// path retains its original accumulation and correction order.
+#type_alias OutputFragment = (f32, f32, f32, f32);
+
+#fn output_fp16_stage_a : (x : DeviceView f32) ->
+    (s : SharedView i32) ->
+    (source : i32) ->
+    (vector : i32) ->
+    (row_words : i32) ->
+    (DeviceView f32, SharedView i32)
+    #with PTX
+{
+    #let row = i32_div vector 8i32;
+    #let k = i32_mod vector 8i32;
+    #let from = i32_add source (i32_add (i32_mul row 1024i32) (i32_mul k 4i32));
+    #let to = i32_add (i32_mul k 256i32) (i32_add row_words (i32_mul row 4i32));
+    copy_to_shared_v4 x from s to
+}
+
+#fn output_fp16_stage : (x : DeviceView f32) ->
+    (w : DeviceView f32) ->
+    (s : SharedView i32) ->
+    (source : i32) ->
+    (source_upper : i32) ->
+    (weight : i32) ->
+    (DeviceView f32, DeviceView f32, SharedView i32)
+    #with PTX
+{
+    #let (x, s) <- output_fp16_stage_a x s source (i32_add tid_x 0i32) 0i32;
+    #let (x, s) <- output_fp16_stage_a x s source (i32_add tid_x 128i32) 0i32;
+    #let (x, s) <- output_fp16_stage_a x s source_upper (i32_add tid_x 0i32) 128i32;
+    #let (x, s) <- output_fp16_stage_a x s source_upper (i32_add tid_x 128i32) 128i32;
+    #let word = i32_mul tid_x 4i32;
+    #let (w, s) <- plamo-math::tensor_ptx::ldm_projection_stage_b
+        w
+        s
+        weight
+        (i32_add word 0i32)
+        1024i32;
+    #let (w, s) <- plamo-math::tensor_ptx::ldm_projection_stage_b
+        w
+        s
+        weight
+        (i32_add word 512i32)
+        1024i32;
+    #let (w, s) <- plamo-math::tensor_ptx::ldm_projection_stage_b
+        w
+        s
+        weight
+        (i32_add word 1024i32)
+        1024i32;
+    #let (w, s) <- plamo-math::tensor_ptx::ldm_projection_stage_b
+        w
+        s
+        weight
+        (i32_add word 1536i32)
+        1024i32;
+    #let (w, s) <- plamo-math::tensor_ptx::ldm_projection_stage_b
+        w
+        s
+        weight
+        (i32_add word 2048i32)
+        1024i32;
+    #let (w, s) <- plamo-math::tensor_ptx::ldm_projection_stage_b
+        w
+        s
+        weight
+        (i32_add word 2560i32)
+        1024i32;
+    #let (w, s) <- plamo-math::tensor_ptx::ldm_projection_stage_b
+        w
+        s
+        weight
+        (i32_add word 3072i32)
+        1024i32;
+    #let (w, s) <- plamo-math::tensor_ptx::ldm_projection_stage_b
+        w
+        s
+        weight
+        (i32_add word 3584i32)
+        1024i32;
+    (x, w, s)
+}
+
+// Each half-warp supplies the row addresses for two B matrices of one
+// MMA fragment. Fetch two adjacent fragments with a single ldmatrix.x4.
+#pub #fn output_fp16_mma : (x : DeviceView f32) ->
+    (w : DeviceView f32) ->
+    (out : DeviceView f32) ->
+    (m : i32) ->
+    (DeviceView f32, DeviceView f32, DeviceView f32)
+    #with PTX
+{
+    #let s <- shared_i32 6144i32;
+    #let full_rows = i32_mul (i32_div m 256i32) 4i32;
+    #let (row, col) = #if i32_lt ctaid_x (i32_mul full_rows 12i32) {
+        #let local = i32_mod ctaid_x 48i32;
+        #let row = i32_add
+            (i32_mul (i32_div ctaid_x 48i32) 4i32)
+            (i32_mod (i32_div local 6i32) 4i32);
+        #let col = i32_add (i32_mul (i32_div local 24i32) 6i32) (i32_mod local 6i32);
+        (row, col)
+    } #else { (i32_div ctaid_x 12i32, i32_mod ctaid_x 12i32) };
+    #let warp = i32_div tid_x 32i32;
+    #let row_warp = i32_div warp 2i32;
+    #let column_warp = i32_mod warp 2i32;
+    #let source = i32_mul row 65536i32;
+    // Reuse the lower rows when the final block has only 32 valid rows.
+    #let source_upper = #if i32_lt (i32_add (i32_mul row 64i32) 32i32) m { i32_add source 32768i32 }
+        #else { source };
+    #let weight = i32_mul col 131072i32;
+    // Each eight-lane group supplies the row addresses for one 8x8 matrix.
+    #let row_address = i32_mul (i32_mod lane_id 8i32) 4i32;
+    #let matrix_half = i32_mul (i32_mod (i32_div lane_id 8i32) 2i32) 32i32;
+    #let pair_address = i32_add row_address matrix_half;
+    #let a = i32_add
+        (i32_mul row_warp 128i32)
+        (i32_add pair_address (i32_mul (i32_div lane_id 16i32) 256i32));
+    #let b_pair = i32_add pair_address (i32_mul (i32_div lane_id 16i32) 256i32);
+    #let b = i32_add (i32_add 2048i32 (i32_mul column_warp 2048i32)) b_pair;
+    #let zero = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+    #let (x, w, s, c0, c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11, c12, c13, c14, c15) <- #loop
+        (x : DeviceView f32 = x)
+        (w : DeviceView f32 = w)
+        (s : SharedView i32 = s)
+        (k : i32 = 0i32)
+        (c0 : OutputFragment = zero)
+        (c1 : OutputFragment = zero)
+        (c2 : OutputFragment = zero)
+        (c3 : OutputFragment = zero)
+        (c4 : OutputFragment = zero)
+        (c5 : OutputFragment = zero)
+        (c6 : OutputFragment = zero)
+        (c7 : OutputFragment = zero)
+        (c8 : OutputFragment = zero)
+        (c9 : OutputFragment = zero)
+        (c10 : OutputFragment = zero)
+        (c11 : OutputFragment = zero)
+        (c12 : OutputFragment = zero)
+        (c13 : OutputFragment = zero)
+        (c14 : OutputFragment = zero)
+        (c15 : OutputFragment = zero)
+    {
+        #if i32_gte k 1024i32 {
+            #break (x, w, s, c0, c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11, c12, c13, c14, c15);
+        };
+        #let (x, w, s) <- output_fp16_stage
+            x
+            w
+            s
+            (i32_add source k)
+            (i32_add source_upper k)
+            (i32_add weight (i32_mul k 8i32));
+        #let _ <- block_barrier ();
+        #let (s, c0, c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11, c12, c13, c14, c15) <-
+            plamo-math::tensor_ptx::fp16_wide_projection_step
+                s
+                (i32_add a 0i32)
+                (i32_add b 0i32)
+                c0
+                c1
+                c2
+                c3
+                c4
+                c5
+                c6
+                c7
+                c8
+                c9
+                c10
+                c11
+                c12
+                c13
+                c14
+                c15;
+        #let (s, c0, c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11, c12, c13, c14, c15) <-
+            plamo-math::tensor_ptx::fp16_wide_projection_step
+                s
+                (i32_add a 512i32)
+                (i32_add b 64i32)
+                c0
+                c1
+                c2
+                c3
+                c4
+                c5
+                c6
+                c7
+                c8
+                c9
+                c10
+                c11
+                c12
+                c13
+                c14
+                c15;
+        #let (s, c0, c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11, c12, c13, c14, c15) <-
+            plamo-math::tensor_ptx::fp16_wide_projection_step
+                s
+                (i32_add a 1024i32)
+                (i32_add b 128i32)
+                c0
+                c1
+                c2
+                c3
+                c4
+                c5
+                c6
+                c7
+                c8
+                c9
+                c10
+                c11
+                c12
+                c13
+                c14
+                c15;
+        #let (s, c0, c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11, c12, c13, c14, c15) <-
+            plamo-math::tensor_ptx::fp16_wide_projection_step
+                s
+                (i32_add a 1536i32)
+                (i32_add b 192i32)
+                c0
+                c1
+                c2
+                c3
+                c4
+                c5
+                c6
+                c7
+                c8
+                c9
+                c10
+                c11
+                c12
+                c13
+                c14
+                c15;
+        #let _ <- block_barrier ();
+        #continue x w s (i32_add k 32i32) c0 c1 c2 c3 c4 c5 c6 c7 c8 c9 c10 c11 c12 c13 c14 c15;
+    };
+    #let _ <- shared_end s;
+    #let m_row = i32_add
+        (i32_mul row 64i32)
+        (i32_add (i32_mul row_warp 32i32) (i32_div lane_id 4i32));
+    #let n_col = i32_add
+        (i32_mul col 128i32)
+        (i32_add (i32_mul column_warp 64i32) (i32_mul (i32_mod lane_id 4i32) 2i32));
+    #let index = i32_add (i32_mul m_row 1536i32) n_col;
+    #let out <- #if i32_lt m_row m {
+        #let out <- store_primary out (i32_add index 0i32) c0;
+        #let out <- store_primary out (i32_add index 8i32) c1;
+        #let out <- store_primary out (i32_add index 16i32) c2;
+        #let out <- store_primary out (i32_add index 24i32) c3;
+        #let out <- store_primary out (i32_add index 32i32) c4;
+        #let out <- store_primary out (i32_add index 40i32) c5;
+        #let out <- store_primary out (i32_add index 48i32) c6;
+        #let out <- store_primary out (i32_add index 56i32) c7;
+        #let out <- store_primary out (i32_add index 24576i32) c8;
+        #let out <- store_primary out (i32_add index 24584i32) c9;
+        #let out <- store_primary out (i32_add index 24592i32) c10;
+        #let out <- store_primary out (i32_add index 24600i32) c11;
+        #let out <- store_primary out (i32_add index 24608i32) c12;
+        #let out <- store_primary out (i32_add index 24616i32) c13;
+        #let out <- store_primary out (i32_add index 24624i32) c14;
+        #let out <- store_primary out (i32_add index 24632i32) c15;
+        out
+    } #else { out };
+    (x, w, out)
+}
+#compile_ptx output_fp16_mma #to output_fp16_mma_ptx #with sm_80 #block_x 128;
+#pub #fn output_residual_mma : (x : DeviceView u32) ->
+    (w : DeviceView f32) ->
+    (out : DeviceView f32) ->
+    (rows : i32) ->
+    (DeviceView u32, DeviceView f32, DeviceView f32)
+    #with PTX
+{
+    #let group = i32_div ctaid_x 96i32;
+    #let col = i32_mod ctaid_x 96i32;
+    #let row = i32_add (i32_mul group 16i32) (i32_div tid_x 4i32);
+    #let lane_col = i32_mod tid_x 4i32;
+    #let activation = i32_add (i32_mul row 1024i32) lane_col;
+    #let weight = i32_add (i32_mul col 16384i32) tid_x;
+    #let zero = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+    #let (x, w, left, right) <- primary_product x w activation weight;
+    #let words = i32_mul rows 1024i32;
+    #let selection = i32_add (i32_mul words 2i32) (i32_mul group 128i32);
+    #let residual = i32_add activation words;
+    #let (x, w, dl, dr) <- #loop
+        (x : DeviceView u32 = x)
+        (w : DeviceView f32 = w)
+        (dl : (f32, f32, f32, f32) = zero)
+        (dr : (f32, f32, f32, f32) = zero)
+        (rank : i32 = 0i32)
+    {
+        #if i32_eq rank 104i32 {
+            #break (x, w, dl, dr);
+        };
+        #let (x, tile) <- device_get x (i32_add selection rank);
+        #let tile = i32_from_u32 tile;
+        #let ax = i32_add residual (i32_mul tile 8i32);
+        #let bx = i32_add weight (i32_mul tile 64i32);
+        #let (x, w, dl, dr) <- accumulate x w ax bx dl dr;
+        #continue x w dl dr (i32_add rank 1i32);
+    };
+    #let index = i32_add
+        (i32_mul row 1536i32)
+        (i32_add (i32_mul col 16i32) (i32_mul lane_col 2i32));
+    #let out <- store_corrected out index left dl;
+    #let out <- store_corrected out (i32_add index 8i32) right dr;
+    (x, w, out)
+}
+#compile_ptx output_residual_mma #to output_residual_mma_ptx #with sm_80 #block_x 32;
+
+#pub #fn load_pack : (residual : bool) -> (i32, i64) #with IO {
+    #if residual { IO::cu_module_load_data pack_output_residual_ptx } #else {
+        IO::cu_module_load_data pack_output_fp16_ptx
+    }
+}
+#pub #fn load_weight : (unit : ()) -> (i32, i64) #with IO {
+    IO::cu_module_load_data pack_output_weight_ptx
+}
+#pub #fn load_mma : (residual : bool) -> (i32, i64) #with IO {
+    #if residual { IO::cu_module_load_data output_residual_mma_ptx } #else {
+        IO::cu_module_load_data output_fp16_mma_ptx
+    }
+}

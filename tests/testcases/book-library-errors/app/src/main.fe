@@ -1,0 +1,30 @@
+#use std_core::io::IO;
+#use std_core::primitive::array::ArrayVL;
+#use std_core::primitive::array::arrayvl_new;
+#use std_core::primitive::array::array_get;
+#use std_core::primitive::array::array_set;
+#use std_core::primitive::array::array_free;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_sub;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_lt;
+#use std_core::primitive::i32::i32_gte;
+#use book-bytes::classify;
+#use book-bytes::Error;
+#use std_core::result::Result;
+#fn code : (byte : u8) -> i32 {
+    #match classify byte {
+        Result::ok _ _ n => n,
+        Result::err _ _ error =>
+            #match error {
+                Error::invalid _ => -1i32,
+            },
+    }
+}
+#entrypoint main;
+#fn main : () #with IO {
+    #let result = #if i32_eq (code '7') 7i32 { #if i32_eq (code 'x') -1i32 { 0i32 } #else { 1i32 } }
+        #else { 1i32 };
+    #let _ <- IO::sys_exit result;
+    ()
+}

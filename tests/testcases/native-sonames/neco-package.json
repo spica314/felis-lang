@@ -1,0 +1,19 @@
+{
+  "name": "native-sonames",
+  "felis-bin-entrypoints": [
+    "src/main.fe"
+  ],
+  "felis-test-entrypoints": [
+    "src/main.fe"
+  ],
+  "native-link-mode": "libc-start",
+  "native-libraries": [
+    "m",
+    "custom",
+    "m"
+  ],
+  "native-library-sonames": {
+    "m": "libc.so.6",
+    "custom": "libm.so.6"
+  }
+}

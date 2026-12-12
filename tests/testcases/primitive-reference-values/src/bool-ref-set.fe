@@ -4,9 +4,7 @@
 
 #entrypoint main;
 
-#fn replace_value : (old : bool) -> bool {
-    true
-}
+#fn replace_value : (old : bool) -> bool { true }
 
 #fn main : () #with IO {
     #let value = replace_value false;

@@ -1,4 +1,16 @@
 {
     "name": "std-json",
-    "felis-bin-entrypoints": ["src/std-json.fe"]
+    "felis-bin-entrypoints": [
+        "src/std-json-1.fe",
+        "src/std-json-2.fe",
+        "src/std-json-3.fe",
+        "src/std-json-4.fe",
+        "src/std-json-5.fe",
+        "src/std-json-6.fe",
+        "src/std-json-7.fe",
+        "src/std-json-8.fe",
+        "src/std-json-9.fe",
+        "src/std-json-10.fe",
+        "src/std-json-11.fe"
+    ]
 }

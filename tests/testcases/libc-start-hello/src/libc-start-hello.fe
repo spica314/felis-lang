@@ -1,10 +1,11 @@
 #use std_core::io::IO;
 #use std_core::io::FileDescriptor;
+#use std_core::io::StandardDescriptor;
 
 #entrypoint main;
 
 #fn main : () #with IO {
-    #let stdout : FileDescriptor <- IO::stdout;
+    #let stdout : StandardDescriptor <- IO::stdout;
     #let _ : i32 <- IO::sys_write stdout "Hello from libc start\n" 22i32;
     ()
 }

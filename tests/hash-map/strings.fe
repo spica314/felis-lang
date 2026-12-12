@@ -1,0 +1,62 @@
+#use std_core::collections::hash_map::HashMap;
+#use std_core::collections::hash_map::hash_map_new;
+#use std_core::collections::hash_map::hash_map_with_capacity;
+#use std_core::collections::hash_map::hash_map_len;
+#use std_core::collections::hash_map::hash_map_capacity;
+#use std_core::collections::hash_map::hash_map_insert;
+#use std_core::collections::hash_map::hash_map_remove;
+#use std_core::collections::hash_map::hash_map_contains_key;
+#use std_core::collections::hash_map::hash_map_pop_entry;
+#use std_core::collections::hash_map::hash_map_free_empty;
+#use std_core::option::Option;
+#use std_core::io::IO;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_lt;
+#use std_core::primitive::bool::bool;
+#use std_core::primitive::bool::bool_and;
+#use std_core::primitive::bool::true;
+#use std_core::primitive::bool::false;
+#use std_core::string::String;
+#use std_core::string::string_from_static;
+#use std_core::string::string_free;
+#use std_core::string::string_eq;
+#fn dispose : (p : Option (String,String)) -> bool {
+ #match p { Option::none _ => true, Option::some _ pair => {
+  #let (k,v) = pair; string_free k; string_free v; true
+ }, }
+}
+#entrypoint main;
+#fn main : () #with IO {
+ #let m = hash_map_new String String ();
+ #let ok = true;
+#let (m,p) = hash_map_insert String String m (string_from_static "k0") (string_from_static "v0"); #let good = dispose p; #let ok = bool_and ok good;
+#let (m,p) = hash_map_insert String String m (string_from_static "k1") (string_from_static "v1"); #let good = dispose p; #let ok = bool_and ok good;
+#let (m,p) = hash_map_insert String String m (string_from_static "k2") (string_from_static "v2"); #let good = dispose p; #let ok = bool_and ok good;
+#let (m,p) = hash_map_insert String String m (string_from_static "k3") (string_from_static "v3"); #let good = dispose p; #let ok = bool_and ok good;
+#let (m,p) = hash_map_insert String String m (string_from_static "k4") (string_from_static "v4"); #let good = dispose p; #let ok = bool_and ok good;
+#let (m,p) = hash_map_insert String String m (string_from_static "k5") (string_from_static "v5"); #let good = dispose p; #let ok = bool_and ok good;
+#let (m,p) = hash_map_insert String String m (string_from_static "k0") (string_from_static "updated");
+ #let good = #match p { Option::none _ => false, Option::some _ pair => {
+  #let (k,v) = pair; #let (k,a,e1) = string_eq k (string_from_static "k0");
+  #let (v,b,e2) = string_eq v (string_from_static "v0");
+  string_free k; string_free a; string_free v; string_free b; bool_and e1 e2
+ }, }; #let ok = bool_and ok good;
+ #let (m,q,found) = hash_map_contains_key String String m (string_from_static "k0");
+ string_free q; #let ok = bool_and ok found;
+ #let (m,q,found) = hash_map_contains_key String String m (string_from_static "absent");
+ string_free q; #let ok = bool_and ok (std_core::primitive::bool::bool_not found);
+ #let (m,q,p) = hash_map_remove String String m (string_from_static "k0"); string_free q;
+ #let good = #match p { Option::none _ => false, Option::some _ pair => {
+  #let (k,v) = pair; #let (v,w,equal) = string_eq v (string_from_static "updated");
+  string_free k; string_free v; string_free w; equal
+ }, }; #let ok = bool_and ok good;
+ #let (m,ok) = #loop (m : HashMap String String = m) (ok : bool = ok) {
+  #let (m,p) = hash_map_pop_entry String String m;
+  #match p { Option::none _ => { #break (m,ok); }, Option::some _ pair => {
+   #let (k,v) = pair; string_free k; string_free v; #continue m ok;
+  }, };
+ };
+ hash_map_free_empty String String m;
+ #let _ <- IO::sys_exit (#if ok {37i32} #else {99i32}); ()
+}

@@ -1,4 +1,4 @@
-use super::parse::{expect_semicolon, expected};
+use super::parse::expect_semicolon;
 use super::{BindingPattern, LetOperator, Term};
 use crate::lexer::{TokenColon, TokenEquals, TokenKeyword, TokenKeywordKind, TokenLeftArrow};
 use crate::{Parse, Result, Token};
@@ -35,13 +35,18 @@ impl Parse for LetStatement {
         let ty = if inferred {
             Term::Unit // Ignored when inferred is true.
         } else {
-            Term::parse(tokens, &mut k)?.ok_or_else(|| expected("let binding type"))?
+            Term::parse(tokens, &mut k)?
+                .ok_or_else(|| crate::Error::expected_at(tokens, k, "let binding type"))?
         };
         let operator = if TokenEquals::parse(tokens, &mut k)?.is_some() {
             LetOperator::Equals
         } else {
             let Some(_) = TokenLeftArrow::parse(tokens, &mut k)? else {
-                return Err(expected("`=` or `<-` in let statement"));
+                return Err(crate::Error::expected_at(
+                    tokens,
+                    k,
+                    "`=` or `<-` in let statement",
+                ));
             };
             LetOperator::LeftArrow
         };
@@ -53,7 +58,7 @@ impl Parse for LetStatement {
             ));
         }
         let Some(value) = Term::parse(tokens, &mut k)? else {
-            return Err(expected("let binding value"));
+            return Err(crate::Error::expected_at(tokens, k, "let binding value"));
         };
         expect_semicolon(tokens, &mut k)?;
         *i = k;

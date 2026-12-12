@@ -1,0 +1,43 @@
+#use std_core::arena::Arena;
+#use std_core::arena::ArenaId;
+#use std_core::arena::arena_new;
+#use std_core::arena::arena_len;
+#use std_core::arena::arena_insert;
+#use std_core::arena::arena_take;
+#use std_core::arena::arena_put;
+#use std_core::arena::arena_drain_next;
+#use std_core::arena::arena_free_empty;
+#use std_core::option::Option;
+#use std_core::io::IO;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::bool::bool_and;
+#fn extract : (v : Option i32) -> i32 {
+    #match v {
+        Option::some _ n => n,
+        Option::none _ => 0i32,
+    }
+}
+#entrypoint main;
+#fn main : () #with IO {
+    #let a = arena_new i32 0i32;
+    #let (a, first) = arena_insert i32 a 13i32;
+    #let (a, second) = arena_insert i32 a 24i32;
+    #let moved = a;
+    #let (a, value) = arena_take i32 moved first;
+    #let n = extract value;
+    #let (a, empty) = arena_take i32 a first;
+    #let zero = extract empty;
+    #let a = arena_put i32 a first n;
+    #let (a, len) = arena_len i32 a;
+    #let (a, next, one) = arena_drain_next i32 a 0i32;
+    #let (a, next, two) = arena_drain_next i32 a next;
+    #let (a, end, empty) = arena_drain_next i32 a next;
+    arena_free_empty i32 a;
+    #let good = bool_and (i32_eq len 2i32) (bool_and (i32_eq next 2i32) (i32_eq end 2i32));
+    #let code = #if good {
+        i32_add (extract one) (i32_add (extract two) (i32_add zero (extract empty)))
+    } #else { 99i32 };
+    #let _ : () <- IO::sys_exit code;
+    ()
+}

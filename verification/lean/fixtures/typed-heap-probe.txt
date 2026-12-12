@@ -1,0 +1,26 @@
+ownership-typed-heap 1
+case probe accept
+schemas
+type c
+end-schemas
+objects
+object 0 c
+end-objects
+frames
+frame
+value r 0 0 0
+end-frame
+end-frames
+temporary
+end-temporary
+handles
+handle 0 0
+end-handles
+dead-rights
+next-right 1
+counts 1
+dead-objects
+hosts -
+native 1 1 0 1
+oom sigill
+endcase

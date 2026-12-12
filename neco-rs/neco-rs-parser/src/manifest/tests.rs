@@ -4,6 +4,32 @@ use super::parse::parse_manifest;
 use std::path::{Path, PathBuf};
 
 #[test]
+fn workspace_default_member_must_be_a_member() {
+    let path = Path::new("neco-package.json");
+    let Manifest::Workspace(manifest) = parse_manifest(
+        path,
+        r#"{"workspace":{"members":["app","fixture"],"default-member":"app"}}"#,
+    )
+    .unwrap() else {
+        panic!("workspace expected")
+    };
+    assert_eq!(manifest.default_member, Some(PathBuf::from("app")));
+    let Manifest::Workspace(manifest) =
+        parse_manifest(path, r#"{"workspace":{"members":["app"]}}"#).unwrap()
+    else {
+        panic!("workspace expected")
+    };
+    assert_eq!(manifest.default_member, None);
+    for raw in [
+        r#"{"workspace":{"members":["app"],"default-member":"missing"}}"#,
+        r#"{"workspace":{"members":["app"],"default-member":3}}"#,
+        r#"{"workspace":{"members":["app"],"default-member":"../app"}}"#,
+    ] {
+        assert!(parse_manifest(path, raw).is_err(), "{raw}");
+    }
+}
+
+#[test]
 fn parses_package_manifest_without_serde() {
     let manifest = parse_manifest(
         Path::new("neco-package.json"),
@@ -45,7 +71,8 @@ fn parses_native_link_fields() {
                 "name": "hello-world",
                 "felis-bin-entrypoints": ["src/main.fe"],
                 "native-link-mode": "libc-start",
-                "native-libraries": ["m", "pthread"]
+                "native-libraries": ["m", "pthread"],
+                "native-library-sonames": {"pthread": "libpthread.so.0"}
             }"#,
     )
     .expect("manifest parses");
@@ -358,4 +385,28 @@ fn rejects_empty_binary_entrypoint_path() {
             .contains("binary entrypoint path must not be empty"),
         "unexpected error: {error:?}"
     );
+}
+
+#[test]
+fn rejects_duplicate_sonames_and_unknown_names() {
+    for (raw, diagnostic) in [
+        (
+            r#"{"name":"a","native-link-mode":"libc-start","native-libraries":["m"],"native-library-sonames":{"m":"libm.so.6","m":"libc.so.6"}}"#,
+            "duplicate native library SONAME",
+        ),
+        (
+            r#"{"name":"a","native-link-mode":"libc-start","native-libraries":["pthread"]}"#,
+            "native-library-sonames.pthread",
+        ),
+        (
+            r#"{"name":"a","native-link-mode":"libc-start","native-libraries":["m"],"native-library-sonames":{},"native-library-sonames":{}}"#,
+            "duplicate field",
+        ),
+    ] {
+        let error = match parse_manifest(Path::new("neco-package.json"), raw) {
+            Ok(_) => panic!("must reject {raw}"),
+            Err(error) => error,
+        };
+        assert!(error.to_string().contains(diagnostic), "{error}");
+    }
 }

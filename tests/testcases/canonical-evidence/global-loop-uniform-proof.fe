@@ -1,0 +1,19 @@
+#use source_ssa::slots; #fn slots : ArrayVL (Rc Info) { arrayvl_new (Rc Info) 1i32 }
+#fn meta : (T : Type[0]) -> Type[0] { T }
+#struct Info : Type[0] { kind : Type[0], child : Rc i32, }
+#bind_builtin "rc_read:Info" #as info_read;
+#use source_ssa::seed;
+#fn seed : Rc i32 { rc_new i32 37i32 }
+#fn identity : (T : Type[0]) -> (x : T) -> T { x }
+#entrypoint main;
+#fn main : () #with IO {
+ #let p = rc_new Info (Info { kind = meta i32, child = seed });
+ #let a = slots;
+ #let a = array_set a 0i32 p;
+ #loop {#break;}; #let (a,p) = array_share_get a 0i32;
+ array_free a;
+ #let (p,info) = info_read p; rc_release Info p;
+ #let Info {kind=T,child=child}=info;
+ #let (child,n) = rc_read i32 child; rc_release i32 child; rc_release i32 seed;
+ #let _ : () <- IO::sys_exit (identity T n); ()
+}

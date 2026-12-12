@@ -1,9 +1,14 @@
 #pub #mod array;
 #pub #mod bool;
 #pub #mod f32;
+#pub #mod f32_bytes;
 #pub #mod i32;
 #pub #mod i64;
 #pub #mod u8;
+#pub #mod u32;
+#pub #mod u64;
 #pub #mod vec;
 #pub #mod static_bytes;
 #pub #mod rc;
+#pub #mod leak_box;
+#pub #mod never;

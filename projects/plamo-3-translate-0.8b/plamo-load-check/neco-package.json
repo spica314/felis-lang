@@ -1,0 +1,1 @@
+{"name": "plamo-load-check", "dependencies": {"plamo-weights": {"workspace": true}}, "felis-bin-entrypoints": ["src/main.fe"]}

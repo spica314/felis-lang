@@ -32,10 +32,35 @@ pub struct ParsedPackage {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParsedSourceFile {
+    /// Immutable snapshot; synthetic AST clients may explicitly omit source.
+    pub source: Option<crate::source_map::SourceText>,
     pub path: PathBuf,
     pub role: SourceFileRole,
     pub tokens: Vec<Token>,
     pub syntax: SourceFile,
+}
+
+impl ParsedSourceFile {
+    /// Replace text, tokens and AST together only after successful parsing.
+    /// Snapshot users from an earlier compilation retain the earlier buffer.
+    pub fn replace_source(&mut self, source: &str) -> Result<()> {
+        let (tokens, syntax) =
+            parse_source(source).map_err(|e| e.with_source(source).with_path(self.path.clone()))?;
+        let syntax = syntax.ok_or_else(|| Error::new("expected source file"))?;
+        self.source = Some(crate::source_map::SourceText::new(source));
+        self.tokens = tokens;
+        self.syntax = syntax;
+        Ok(())
+    }
+    /// Append synthetic declarations without assigning their spans to another buffer.
+    pub fn append_source(&mut self, suffix: &str) -> Result<()> {
+        let source = self
+            .source
+            .as_ref()
+            .ok_or_else(|| Error::new("append_source requires a retained source snapshot"))?;
+        let text = format!("{}\n{}", source.text(), suffix);
+        self.replace_source(&text)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -168,8 +193,8 @@ fn collect_source_file(
 
     let source = fs::read_to_string(&canonical)
         .map_err(|error| Error::new(error.to_string()).with_path(canonical.clone()))?;
-    let (tokens, syntax) =
-        parse_source(&source).map_err(|error| error.with_path(canonical.clone()))?;
+    let (tokens, syntax) = parse_source(&source)
+        .map_err(|error| error.with_source(&source).with_path(canonical.clone()))?;
     let syntax = syntax.unwrap();
 
     let module_names: Vec<String> = syntax
@@ -182,6 +207,7 @@ fn collect_source_file(
         .collect();
 
     source_files.push(ParsedSourceFile {
+        source: Some(crate::source_map::SourceText::new(source.as_str())),
         path: canonical.clone(),
         role,
         tokens,
@@ -211,7 +237,7 @@ fn collect_source_file(
     Ok(())
 }
 
-fn module_source_path(current_file: &Path, module_name: &str) -> PathBuf {
+pub(crate) fn module_source_path(current_file: &Path, module_name: &str) -> PathBuf {
     let parent = current_file.parent().unwrap_or_else(|| Path::new("."));
     let stem = current_file
         .file_stem()

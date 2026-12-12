@@ -1,0 +1,6 @@
+{
+    "name": "trait-reject-call",
+    "felis-bin-entrypoints": [
+        "src/trait-reject-call.fe"
+    ]
+}

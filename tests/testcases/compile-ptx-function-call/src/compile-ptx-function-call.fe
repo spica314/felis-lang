@@ -24,21 +24,20 @@
 #fn store_scaled : (view : DeviceView i32) -> DeviceView i32 #with PTX {
     #let source_index : i32 = i32_add 0i32 0i32;
     #let (view, source) <- device_get view source_index;
-    #let pair : Pair = Pair { lhs = source, rhs = 4i32 };
+    #let pair : Pair = Pair {
+        lhs = source,
+        rhs = 4i32
+    };
     #let scaled : i32 = scale_pair pair;
     #let dest_index : i32 = i32_add source_index 1i32;
     #let view <- device_set view dest_index scaled;
     view
 }
 
-#fn kernel : (view : DeviceView i32) -> DeviceView i32 #with PTX {
-    store_scaled view
-}
+#fn kernel : (view : DeviceView i32) -> DeviceView i32 #with PTX { store_scaled view }
 
 #compile_ptx kernel #to kernel_ptx;
 
 #entrypoint main;
 
-#fn main : () #with IO {
-    ()
-}
+#fn main : () #with IO { () }

@@ -1,0 +1,1 @@
+{"name":"std_felis_parser","dependencies":{"std_core":{"workspace":true}},"felis-lib-entrypoint":"src/lib.fe"}

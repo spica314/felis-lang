@@ -1,0 +1,5 @@
+#fn meta : (T : Type[0]) -> Type[0] { T }
+#struct Info : Type[0] { kind : Type[0], value : i32, }
+#type Choice : Type[0] { none : Choice, wrap : Info -> Choice, }
+#entrypoint main;
+#fn main : () #with IO { #let choice = #loop (choice : Choice = Choice::none) (n : i32 = 1i32) { #if i32_eq n 0i32 { #break choice; } #else { #continue (Choice::wrap (Info { kind = meta i32, value = 37i32 })) (i32_sub n 1i32); }; }; #let n = #match choice { Choice::none => 1i32, Choice::wrap info => info.value, }; #let _ : () <- IO::sys_exit n; () }

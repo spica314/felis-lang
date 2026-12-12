@@ -1,0 +1,1 @@
+#fn universe_identity : (T : Type[1]) -> Type[1] {T} #entrypoint main; #fn main : () #with IO {#let _ : () <- IO::sys_exit 37i32; ()}

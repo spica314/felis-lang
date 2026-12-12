@@ -1,5 +1,7 @@
+#use std_core::result::Result;
 #use std_core::io::IO;
 #use std_core::io::FileDescriptor;
+#use std_core::io::StandardDescriptor;
 #use std_core::path::pathbuf_new;
 #use std_core::path::pathbuf_push;
 #use std_core::path::pathbuf_free;
@@ -20,17 +22,24 @@
 }
 
 #fn main : () #with IO {
-    #let stdout : FileDescriptor <- IO::stdout;
+    #let stdout : StandardDescriptor <- IO::stdout;
     #let path_arg : String <- IO::arg 1i32;
     #let digits_arg : String <- IO::arg 2i32;
     #let path = pathbuf_new 256i32;
     #let (path, path_arg) = pathbuf_push path path_arg;
     string_free path_arg;
-    #let (path, fd) <- IO::sys_open path 0i32 0i32;
+    #let (path, opened) <- IO::sys_open path 0i32 0i32;
     pathbuf_free path;
+    #let fd <- #match opened {
+        Result::ok _ _ fd => fd,
+        Result::err _ _ code =>
+            {
+                #let _ <- IO::sys_exit 101i32;
+            },
+    };
     #let bytes = arrayvl_new u8 64i32;
-    #let (bytes, len) <- IO::sys_read fd bytes 64i32;
-    #let _ : () <- IO::sys_close fd;
+    #let (fd, bytes, len) <- IO::sys_read fd bytes 64i32;
+    #let _ <- IO::sys_close fd;
     #let (bytes, _) <- IO::sys_write stdout bytes len;
     array_free bytes;
     #let (digits_arg, code) = read_digits digits_arg;

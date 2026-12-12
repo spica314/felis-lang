@@ -1,0 +1,6 @@
+{
+    "name": "rc-array-reject-gpu-transfer",
+    "felis-bin-entrypoints": [
+        "src/rc-array-reject-gpu-transfer.fe"
+    ]
+}

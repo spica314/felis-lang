@@ -1,16 +1,6 @@
 use crate::{Parse, Result};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct FilePos {
-    pub r: usize,
-    pub c: usize,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Span {
-    pub start: FilePos,
-    pub end: FilePos,
-}
+pub use neco_rs_source::{FilePos, Span};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Token {
@@ -34,6 +24,7 @@ pub enum Token {
     Underscore(TokenUnderscore),
     DoubleColon(TokenDoubleColon),
     Arrow(TokenArrow),
+    PartialArrow(Span),
     FatArrow(TokenFatArrow),
     LeftArrow(TokenLeftArrow),
     Dot(TokenDot),
@@ -635,6 +626,8 @@ impl Parse for TokenEndOfFile {
 pub enum TokenKeywordKind {
     As,
     BindBuiltin,
+    BlockX,
+    Return,
     Break,
     CompilePtx,
     Continue,
@@ -642,9 +635,19 @@ pub enum TokenKeywordKind {
     Else,
     Fn,
     Struct,
+    Trait,
+    Impl,
+    Requires,
     Pub,
     Type,
+    TypeAlias,
     Theorem,
+    Model,
+    Init,
+    Action,
+    Invariant,
+    Terminal,
+    When,
     To,
     Prop,
     If,
@@ -660,4 +663,71 @@ pub enum TokenKeywordKind {
     Borrow,
     Forall,
     Package,
+}
+
+impl Token {
+    pub fn span(&self) -> Span {
+        match self {
+            Self::Keyword(t) => t.span,
+            Self::Identifier(t) => t.span,
+            Self::StringLiteral(t) => t.span,
+            Self::CharLiteral(t) => t.span,
+            Self::IntegerLiteral(t) => t.span,
+            Self::LeftParen(t) => t.span,
+            Self::RightParen(t) => t.span,
+            Self::LeftBrace(t) => t.span,
+            Self::RightBrace(t) => t.span,
+            Self::LeftBracket(t) => t.span,
+            Self::RightBracket(t) => t.span,
+            Self::Colon(t) => t.span,
+            Self::Semicolon(t) => t.span,
+            Self::Comma(t) => t.span,
+            Self::Equals(t) => t.span,
+            Self::Ampersand(t) => t.span,
+            Self::AmpersandCaret(t) => t.span,
+            Self::Underscore(t) => t.span,
+            Self::DoubleColon(t) => t.span,
+            Self::Arrow(t) => t.span,
+            Self::PartialArrow(span) => *span,
+            Self::FatArrow(t) => t.span,
+            Self::LeftArrow(t) => t.span,
+            Self::Dot(t) => t.span,
+            Self::DotArrow(t) => t.span,
+            Self::EndOfFile(t) => t.span,
+        }
+    }
+}
+
+impl Token {
+    /// Replace diagnostic position, retaining token kind and semantic payload.
+    pub(crate) fn set_span(&mut self, span: Span) {
+        match self {
+            Self::Keyword(t) => t.span = span,
+            Self::Identifier(t) => t.span = span,
+            Self::StringLiteral(t) => t.span = span,
+            Self::CharLiteral(t) => t.span = span,
+            Self::IntegerLiteral(t) => t.span = span,
+            Self::LeftParen(t) => t.span = span,
+            Self::RightParen(t) => t.span = span,
+            Self::LeftBrace(t) => t.span = span,
+            Self::RightBrace(t) => t.span = span,
+            Self::LeftBracket(t) => t.span = span,
+            Self::RightBracket(t) => t.span = span,
+            Self::Colon(t) => t.span = span,
+            Self::Semicolon(t) => t.span = span,
+            Self::Comma(t) => t.span = span,
+            Self::Equals(t) => t.span = span,
+            Self::Ampersand(t) => t.span = span,
+            Self::AmpersandCaret(t) => t.span = span,
+            Self::Underscore(t) => t.span = span,
+            Self::DoubleColon(t) => t.span = span,
+            Self::Arrow(t) => t.span = span,
+            Self::PartialArrow(target) => *target = span,
+            Self::FatArrow(t) => t.span = span,
+            Self::LeftArrow(t) => t.span = span,
+            Self::Dot(t) => t.span = span,
+            Self::DotArrow(t) => t.span = span,
+            Self::EndOfFile(t) => t.span = span,
+        }
+    }
 }

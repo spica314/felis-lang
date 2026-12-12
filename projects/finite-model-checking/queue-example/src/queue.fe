@@ -1,0 +1,239 @@
+#use finite_model::Action;
+#use finite_model::Model;
+#use std_core::option::Option;
+#use std_core::primitive::bool::bool;
+#use std_core::primitive::bool::bool_and;
+#use std_core::primitive::bool::bool_or;
+#use std_core::primitive::bool::false;
+#use std_core::primitive::bool::true;
+#use std_core::primitive::i32::i32;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_gt;
+#use std_core::primitive::i32::i32_lt;
+#use std_core::primitive::i32::i32_sub;
+#use std_core::primitive::static_bytes::StaticBytes;
+#use std_core::primitive::u64::u64;
+#use std_core::primitive::u64::u64_eq;
+#use std_core::result::Result;
+
+#pub #type Buffer : Type[0] {
+    #pub empty : Buffer,
+    #pub one : i32 -> Buffer,
+    #pub two : i32 -> i32 -> Buffer,
+}
+
+#pub #struct Snapshot : Type[0] {
+    #pub sent : i32,
+    #pub received : i32,
+    #pub last_received : i32,
+    #pub buffer : Buffer,
+}
+
+#pub #type QueueModel : Type[0] {
+    #pub settings : i32 -> bool -> QueueModel,
+    #pub state : Snapshot -> QueueModel,
+}
+
+#fn initial : QueueModel {
+    QueueModel::state
+        (
+            Snapshot {
+                sent = 0i32,
+                received = 0i32,
+                last_received = -1i32,
+                buffer = Buffer::empty
+            }
+        )
+}
+
+#fn settings_fields : (settings : QueueModel) -> (i32, bool) {
+    #match settings {
+        QueueModel::settings capacity lifo => (capacity, lifo),
+        QueueModel::state _ => (0i32, false),
+    }
+}
+
+#fn length : (buffer : Buffer) -> i32 {
+    #match buffer {
+        Buffer::empty => 0i32,
+        Buffer::one _ => 1i32,
+        Buffer::two _ _ => 2i32,
+    }
+}
+
+#fn same_buffer : (a : Buffer) -> (b : Buffer) -> bool {
+    #match (a, b) {
+        (Buffer::empty, Buffer::empty) => true,
+        (Buffer::one a, Buffer::one b) => i32_eq a b,
+        (Buffer::two a0 a1, Buffer::two b0 b1) => bool_and (i32_eq a0 b0) (i32_eq a1 b1),
+        _ => false,
+    }
+}
+
+#fn enqueue_edge : (state : Snapshot) -> (buffer : Buffer) -> Option (Action, QueueModel) {
+    Option::some
+        (Action, QueueModel)
+        (
+            Action {
+                name = "enqueue",
+                argument = Option::some i32 state.sent
+            },
+            QueueModel::state
+                (
+                    Snapshot {
+                        sent = i32_add state.sent 1i32,
+                        received = state.received,
+                        last_received = state.last_received,
+                        buffer = buffer,
+                    }
+                )
+        )
+}
+
+#fn enqueue : (state : Snapshot) -> (capacity : i32) -> Option (Action, QueueModel) {
+    #if bool_and (i32_lt state.sent 3i32) (i32_lt (length state.buffer) capacity) {
+        #match state.buffer {
+            Buffer::empty => enqueue_edge state (Buffer::one state.sent),
+            Buffer::one oldest => enqueue_edge state (Buffer::two oldest state.sent),
+            Buffer::two _ _ => Option::none (Action, QueueModel),
+        }
+    } #else { Option::none (Action, QueueModel) }
+}
+
+#fn dequeue_edge : (state : Snapshot) ->
+    (item : i32) ->
+    (buffer : Buffer) ->
+    Option (Action, QueueModel) {
+    Option::some
+        (Action, QueueModel)
+        (
+            Action {
+                name = "dequeue",
+                argument = Option::some i32 item
+            },
+            QueueModel::state
+                (
+                    Snapshot {
+                        sent = state.sent,
+                        received = i32_add state.received 1i32,
+                        last_received = item,
+                        buffer = buffer,
+                    }
+                )
+        )
+}
+
+#fn dequeue : (state : Snapshot) -> (lifo : bool) -> Option (Action, QueueModel) {
+    #match state.buffer {
+        Buffer::empty => Option::none (Action, QueueModel),
+        Buffer::one item => dequeue_edge state item Buffer::empty,
+        Buffer::two oldest newest =>
+            {
+                #if lifo { dequeue_edge state newest (Buffer::one oldest) } #else {
+                    dequeue_edge state oldest (Buffer::one newest)
+                }
+            },
+    }
+}
+
+#impl Model QueueModel {
+    #fn initial_at : (settings : QueueModel) ->
+        (ordinal : u64) ->
+        Result (Option QueueModel) StaticBytes {
+        #let (capacity, _) = settings_fields settings;
+        #if bool_or (i32_lt capacity 1i32) (i32_gt capacity 2i32) {
+            Result::err (Option QueueModel) StaticBytes "queue capacity must be 1 or 2"
+        } #else {
+            #let state = #if u64_eq ordinal 0u64 { Option::some QueueModel initial } #else {
+                Option::none QueueModel
+            };
+            Result::ok (Option QueueModel) StaticBytes state
+        }
+    }
+
+    #fn next_at : (settings : QueueModel) ->
+        (state : QueueModel) ->
+        (ordinal : u64) ->
+        Result (Option (Action, QueueModel)) StaticBytes {
+        #match state {
+            QueueModel::settings _ _ =>
+                Result::err (Option (Action, QueueModel)) StaticBytes "expected queue state",
+            QueueModel::state state =>
+                {
+                    #let (capacity, lifo) = settings_fields settings;
+                    #let next = #match enqueue state capacity {
+                        Option::some _ edge =>
+                            {
+                                #if u64_eq ordinal 0u64 { Option::some (Action, QueueModel) edge }
+                                    #else #if u64_eq ordinal 1u64 { dequeue state lifo } #else {
+                                    Option::none (Action, QueueModel)
+                                }
+                            },
+                        Option::none _ =>
+                            {
+                                #if u64_eq ordinal 0u64 { dequeue state lifo } #else {
+                                    Option::none (Action, QueueModel)
+                                }
+                            },
+                    };
+                    Result::ok (Option (Action, QueueModel)) StaticBytes next
+                },
+        }
+    }
+
+    #fn same_state : (a : QueueModel) -> (b : QueueModel) -> bool {
+        #match (a, b) {
+            (QueueModel::state a, QueueModel::state b) =>
+                {
+                    bool_and
+                        (i32_eq a.sent b.sent)
+                        (
+                            bool_and
+                                (i32_eq a.received b.received)
+                                (
+                                    bool_and
+                                        (i32_eq a.last_received b.last_received)
+                                        (same_buffer a.buffer b.buffer)
+                                )
+                        )
+                },
+            _ => false,
+        }
+    }
+
+    #fn invariant_failure : (settings : QueueModel) ->
+        (state : QueueModel) ->
+        Result (Option StaticBytes) StaticBytes {
+        #match state {
+            QueueModel::settings _ _ =>
+                Result::err (Option StaticBytes) StaticBytes "expected queue state",
+            QueueModel::state state =>
+                {
+                    #let (capacity, _) = settings_fields settings;
+                    #let size = length state.buffer;
+                    #let failure = #if bool_and
+                        (i32_eq size (i32_sub state.sent state.received))
+                        (i32_lt size (i32_add capacity 1i32)) {
+                        #if i32_eq state.last_received (i32_sub state.received 1i32) {
+                            Option::none StaticBytes
+                        } #else { Option::some StaticBytes "fifo_order" }
+                    } #else { Option::some StaticBytes "queue_bounds" };
+                    Result::ok (Option StaticBytes) StaticBytes failure
+                },
+        }
+    }
+
+    #fn terminal : (settings : QueueModel) -> (state : QueueModel) -> Result bool StaticBytes {
+        #match state {
+            QueueModel::settings _ _ => Result::err bool StaticBytes "expected queue state",
+            QueueModel::state state =>
+                {
+                    #let done = bool_and
+                        (i32_eq state.sent 3i32)
+                        (bool_and (i32_eq state.received 3i32) (i32_eq (length state.buffer) 0i32));
+                    Result::ok bool StaticBytes done
+                },
+        }
+    }
+}

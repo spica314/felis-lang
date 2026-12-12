@@ -1,0 +1,6 @@
+{
+    "name": "clone-copy-traits",
+    "felis-bin-entrypoints": [
+        "src/main.fe"
+    ]
+}

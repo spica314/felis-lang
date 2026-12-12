@@ -1,0 +1,6 @@
+{
+    "name": "base64-decode-dest-reuse",
+    "felis-bin-entrypoints": [
+        "src/base64-decode-dest-reuse.fe"
+    ]
+}

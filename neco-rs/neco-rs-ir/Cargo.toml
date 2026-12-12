@@ -1,0 +1,8 @@
+[package]
+name = "neco-rs-ir"
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+
+[dependencies]
+neco-rs-source.workspace = true

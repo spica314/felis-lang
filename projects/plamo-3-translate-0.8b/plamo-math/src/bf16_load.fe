@@ -1,0 +1,397 @@
+#use std_core::io::IO;
+#use std_core::io::FileDescriptor;
+#use std_core::path::PathBuf;
+#use std_core::result::Result;
+#use std_core::option::Option;
+#use std_core::primitive::array::ArrayVL;
+#use std_core::primitive::array::ArrayVLPTX;
+#use std_core::primitive::array::arrayvl_new;
+#use std_core::primitive::array::array_get;
+#use std_core::primitive::array::array_free;
+#use std_core::primitive::bool::bool_not;
+#use std_core::primitive::f32::f32_from_bits_i32;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_sub;
+#use std_core::primitive::i32::i32_mul;
+#use std_core::primitive::i32::i32_div;
+#use std_core::primitive::i32::i32_mod;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_lt;
+#use std_core::primitive::i32::i32_gte;
+#use std_core::primitive::i32::i32_from_i64;
+#use std_core::primitive::i32::i32_from_u32;
+#use std_core::primitive::i32::i32_from_u8;
+#use std_core::primitive::i64::i64_div;
+#use std_core::primitive::i64::i64_sub;
+#use std_core::primitive::u32::u32_add;
+#use std_core::primitive::u32::u32_div;
+#use std_core::primitive::u32::u32_eq;
+#use std_core::primitive::u32::u32_from_i32;
+#use std_core::primitive::u32::u32_from_u8;
+#use std_core::primitive::u32::u32_mod;
+#use std_core::primitive::u32::u32_shl;
+#use std_core::ptx::PTX;
+#use std_core::ptx::DeviceView;
+#use std_core::ptx::ctaid_x;
+#use std_core::ptx::tid_x;
+#use std_core::ptx::device_get;
+#use std_core::ptx::device_set;
+#use plamo-math::Buffer;
+#use plamo-weights::loader::PlamoLoadError;
+
+// Up to 128 CTAs of 128 threads. Each lane owns one status slot and
+// checks all its elements while expanding the chunk into the final buffer.
+#fn expand_bf16 : (input : DeviceView u8) ->
+    (output : DeviceView f32) ->
+    (flags : DeviceView i32) ->
+    (count : i32) ->
+    (base : i32) ->
+    (tail : i32) ->
+    (DeviceView u8, DeviceView f32, DeviceView i32)
+    #with PTX
+{
+    #let lane = tid_x;
+    #let block = ctaid_x;
+    #let first = i32_add (i32_mul block 128i32) lane;
+    #let (input, output, invalid) <- #loop
+        (input : DeviceView u8 = input)
+        (output : DeviceView f32 = output)
+        (offset : i32 = 0i32)
+        (invalid : i32 = 0i32)
+    {
+        #if i32_gte offset count {
+            #break (input, output, invalid);
+        };
+        #let i = i32_add offset first;
+        #let (input, output, invalid) <- #if i32_lt i count {
+            #let p = i32_mul i 2i32;
+            #let (input, low) <- device_get input p;
+            #let has_tail = #if i32_lt tail 0i32 { false } #else { i32_eq i (i32_sub count 1i32) };
+            #let (input, high) <- #if has_tail { (input, u32_from_i32 tail) } #else {
+                #let (input, byte) <- device_get input (i32_add p 1i32);
+                (input, u32_from_u8 byte)
+            };
+            #let bits = u32_add (u32_from_u8 low) (u32_shl high 8u32);
+            #let invalid = #if u32_eq (u32_mod (u32_div bits 128u32) 256u32) 255u32 { 1i32 } #else {
+                invalid
+            };
+            #let value = f32_from_bits_i32 (i32_from_u32 (u32_shl bits 16u32));
+            #let output <- device_set output (i32_add base i) value;
+            (input, output, invalid)
+        } #else { (input, output, invalid) };
+        #continue input output (i32_add offset 16384i32) invalid;
+    };
+    #let flags <- device_set flags first invalid;
+    (input, output, flags)
+}
+
+#compile_ptx expand_bf16 #to expand_bf16_ptx;
+
+#type Staging : Type[0] {
+    staging : ArrayVL u8 -> ArrayVLPTX u8 -> ArrayVL u8 -> ArrayVL i32 -> ArrayVLPTX i32 -> Staging,
+}
+
+#fn check_cuda : (status : i32) -> () #with IO {
+    #if bool_not (i32_eq status 0i32) {
+        #let _ <- IO::panic "PLaMo BF16 load CUDA failure\n";
+    };
+    ()
+}
+
+// A short read can split a word. In that case the next byte is supplied
+// separately to the kernel as the high byte of the final word in this chunk.
+#fn read_tail : (fd : FileDescriptor) ->
+    (scratch : ArrayVL u8) ->
+    (count : i32) ->
+    (FileDescriptor, ArrayVL u8, Result i32 PlamoLoadError)
+    #with IO
+{
+    #if i32_eq (i32_mod count 2i32) 0i32 { (fd, scratch, Result::ok i32 PlamoLoadError -1i32) }
+        #else {
+        #let (fd, scratch, read) <- IO::sys_read fd scratch 1i32;
+        #if i32_lt read 0i32 {
+            (fd, scratch, Result::err i32 PlamoLoadError (PlamoLoadError::io read))
+        } #else #if i32_eq read 0i32 {
+            (fd, scratch, Result::err i32 PlamoLoadError PlamoLoadError::eof)
+        } #else {
+            #let (scratch, high) = array_get scratch 0i32;
+            (fd, scratch, Result::ok i32 PlamoLoadError (i32_from_u8 high))
+        }
+    }
+}
+
+#fn flags_clear : (flags : ArrayVL i32) -> (threads : i32) -> (ArrayVL i32, bool) {
+    #loop (flags : ArrayVL i32 = flags) (i : i32 = 0i32) {
+        #if i32_eq i threads {
+            #break (flags, true);
+        };
+        #let (flags, value) = array_get flags i;
+        #if bool_not (i32_eq value 0i32) {
+            #break (flags, false);
+        };
+        #continue flags (i32_add i 1i32);
+    }
+}
+
+#fn read_chunk : (fd : FileDescriptor) ->
+    (stage : Staging) ->
+    (weights : ArrayVLPTX f32) ->
+    (base : i32) ->
+    (request : i32) ->
+    (kernel : i64) ->
+    (FileDescriptor, Staging, ArrayVLPTX f32, Result i32 PlamoLoadError)
+    #with IO
+{
+    #match stage {
+        Staging::staging host device tail host_flags device_flags =>
+            {
+                #let (fd, host, read) <- IO::sys_read fd host request;
+                #let result = #if i32_lt read 0i32 {
+                    Result::err i32 PlamoLoadError (PlamoLoadError::io read)
+                } #else #if i32_eq read 0i32 { Result::err i32 PlamoLoadError PlamoLoadError::eof }
+                    #else { Result::ok i32 PlamoLoadError read };
+                #let (fd, tail, last) <- #match result {
+                    Result::err _ _ error => (fd, tail, Result::err i32 PlamoLoadError error),
+                    Result::ok _ _ count => read_tail fd tail count,
+                };
+                #match last {
+                    Result::err _ _ error =>
+                        (
+                            fd,
+                            Staging::staging host device tail host_flags device_flags,
+                            weights,
+                            Result::err i32 PlamoLoadError error
+                        ),
+                    Result::ok _ _ high =>
+                        {
+                            #let count = i32_div (i32_add read 1i32) 2i32;
+                            #let blocks = #if i32_lt count 16384i32 {
+                                i32_div (i32_add count 127i32) 128i32
+                            } #else { 128i32 };
+                            #let threads = i32_mul blocks 128i32;
+                            #let (host, device, status) <- IO::arrayvl_to_ptx host device read;
+                            #let _ <- check_cuda status;
+                            #let ((device, weights, device_flags, _, _, _), status) <-
+                                IO::cu_launch_loaded
+                                    expand_bf16
+                                    kernel
+                                    (device, weights, device_flags, count, base, high)
+                                    blocks
+                                    1i32
+                                    1i32
+                                    128i32
+                                    1i32
+                                    1i32;
+                            #let _ <- check_cuda status;
+                            #let (device_flags, host_flags, status) <- IO::arrayvl_from_ptx
+                                device_flags
+                                host_flags
+                                threads;
+                            #let _ <- check_cuda status;
+                            #let (host_flags, valid) = flags_clear host_flags threads;
+                            #let result = #if valid { Result::ok i32 PlamoLoadError count } #else {
+                                Result::err i32 PlamoLoadError PlamoLoadError::nonfinite
+                            };
+                            (
+                                fd,
+                                Staging::staging host device tail host_flags device_flags,
+                                weights,
+                                result
+                            )
+                        },
+                }
+            },
+    }
+}
+
+#fn read_tensor : (fd : FileDescriptor) ->
+    (stage : Staging) ->
+    (elements : i32) ->
+    (kernel : i64) ->
+    (FileDescriptor, Staging, Result Buffer PlamoLoadError)
+    #with IO
+{
+    #let (status, gpu) <- IO::arrayvlptx_new f32 elements;
+    #let _ <- check_cuda status;
+    #let (fd, stage, gpu, result) <- #loop
+        (fd : FileDescriptor = fd)
+        (stage : Staging = stage)
+        (gpu : ArrayVLPTX f32 = gpu)
+        (base : i32 = 0i32)
+    {
+        #if i32_eq base elements {
+            #break (fd, stage, gpu, Result::ok () PlamoLoadError ());
+        };
+        #let bytes = i32_mul (i32_sub elements base) 2i32;
+        #let request = #if i32_lt bytes 4194304i32 { bytes } #else { 4194304i32 };
+        #let (fd, stage, gpu, result) <- read_chunk fd stage gpu base request kernel;
+        #match result {
+            Result::err _ _ error =>
+                {
+                    #break (fd, stage, gpu, Result::err () PlamoLoadError error);
+                },
+            Result::ok _ _ count =>
+                {
+                    #continue fd stage gpu (i32_add base count);
+                },
+        };
+    };
+    #match result {
+        Result::ok _ _ _ =>
+            (fd, stage, Result::ok Buffer PlamoLoadError (Buffer::buffer elements gpu)),
+        Result::err _ _ error =>
+            {
+                #let _ <- IO::device_free gpu;
+                (fd, stage, Result::err Buffer PlamoLoadError error)
+            },
+    }
+}
+
+#pub #type DeviceWeights : Type[0] {
+    empty : DeviceWeights,
+    tensor : i32 -> Buffer -> DeviceWeights -> DeviceWeights,
+}
+
+#pub #fn free_weights : (weights : DeviceWeights) -> () #with IO {
+    #loop (weights : DeviceWeights = weights) {
+        #match weights {
+            DeviceWeights::empty =>
+                {
+                    #break ();
+                },
+            DeviceWeights::tensor _ buffer tail =>
+                {
+                    #let _ <- plamo-math::free buffer;
+                    #continue tail;
+                },
+        };
+    }
+}
+
+#pub #fn take : (weights : DeviceWeights) -> (id : i32) -> (DeviceWeights, Option Buffer) {
+    #let (rest, prefix, result) = #loop
+        (rest : DeviceWeights = weights)
+        (prefix : DeviceWeights = DeviceWeights::empty)
+    {
+        #match rest {
+            DeviceWeights::empty =>
+                {
+                    #break (DeviceWeights::empty, prefix, Option::none Buffer);
+                },
+            DeviceWeights::tensor actual buffer tail =>
+                {
+                    #if i32_eq actual id {
+                        #break (tail, prefix, Option::some Buffer buffer);
+                    };
+                    #continue tail (DeviceWeights::tensor actual buffer prefix);
+                },
+        };
+    };
+    #let rest = #loop (prefix : DeviceWeights = prefix) (rest : DeviceWeights = rest) {
+        #match prefix {
+            DeviceWeights::empty =>
+                {
+                    #break rest;
+                },
+            DeviceWeights::tensor actual buffer tail =>
+                {
+                    #continue tail (DeviceWeights::tensor actual buffer rest);
+                },
+        };
+    };
+    (rest, result)
+}
+
+#fn read_payload : (fd : FileDescriptor) -> Result DeviceWeights PlamoLoadError #with IO {
+    #let (status, module) <- IO::cu_module_load_data expand_bf16_ptx;
+    #let _ <- check_cuda status;
+    #let (status, kernel) <- IO::cu_module_get_function module "expand_bf16";
+    #let _ <- check_cuda status;
+    #let (status, device) <- IO::arrayvlptx_new u8 4194304i32;
+    #let _ <- check_cuda status;
+    #let (status, device_flags) <- IO::arrayvlptx_new i32 16384i32;
+    #let _ <- check_cuda status;
+    #let stage = Staging::staging
+        (arrayvl_new u8 4194304i32)
+        device
+        (arrayvl_new u8 1i32)
+        (arrayvl_new i32 16384i32)
+        device_flags;
+    #let (fd, stage, weights, result) <- #loop
+        (fd : FileDescriptor = fd)
+        (stage : Staging = stage)
+        (weights : DeviceWeights = DeviceWeights::empty)
+        (position : i64 = 0i64)
+        (loaded : i32 = 0i32)
+    {
+        #if i32_eq loaded 163i32 {
+            #let (fd, result) <- std_safetensors::safetensors_expect_eof fd;
+            #let result = #match result {
+                Result::ok _ _ _ => Result::ok () PlamoLoadError (),
+                Result::err _ _ error =>
+                    Result::err () PlamoLoadError (plamo-weights::loader::payload_error error),
+            };
+            #break (fd, stage, weights, result);
+        };
+        #let (id, start, end) = plamo-weights::loader::next_tensor position;
+        #if i32_lt id 0i32 {
+            #break (fd, stage, weights, Result::err () PlamoLoadError PlamoLoadError::schema);
+        };
+        #let (fd, result) <- plamo-weights::loader::skip_bytes fd (i64_sub start position);
+        #match result {
+            Result::err _ _ error =>
+                {
+                    #break (fd, stage, weights, Result::err () PlamoLoadError error);
+                },
+            Result::ok _ _ _ =>
+                {
+                    #let elements = i32_from_i64 (i64_div (i64_sub end start) 2i64);
+                    #let (fd, stage, result) <- read_tensor fd stage elements kernel;
+                    #match result {
+                        Result::err _ _ error =>
+                            {
+                                #break (fd, stage, weights, Result::err () PlamoLoadError error);
+                            },
+                        Result::ok _ _ buffer =>
+                            {
+                                #continue
+                                    fd
+                                    stage
+                                    (DeviceWeights::tensor id buffer weights)
+                                    end
+                                    (i32_add loaded 1i32);
+                            },
+                    };
+                },
+        };
+    };
+    #let _ <- IO::sys_close fd;
+    #match stage {
+        Staging::staging host device tail host_flags device_flags =>
+            {
+                array_free host;
+                array_free tail;
+                array_free host_flags;
+                #let _ <- IO::device_free device;
+                #let _ <- IO::device_free device_flags;
+            },
+    };
+    #let status <- IO::cu_module_unload module;
+    #let _ <- check_cuda status;
+    #match result {
+        Result::ok _ _ _ => Result::ok DeviceWeights PlamoLoadError weights,
+        Result::err _ _ error =>
+            {
+                #let _ <- free_weights weights;
+                Result::err DeviceWeights PlamoLoadError error
+            },
+    }
+}
+
+#pub #fn load : (path : PathBuf) -> Result DeviceWeights PlamoLoadError #with IO {
+    #let opened <- plamo-weights::loader::open_checkpoint path;
+    #match opened {
+        Result::err _ _ error => Result::err DeviceWeights PlamoLoadError error,
+        Result::ok _ _ fd => read_payload fd,
+    }
+}

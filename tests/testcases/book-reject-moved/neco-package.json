@@ -1,0 +1,6 @@
+{
+  "name": "book-reject-moved",
+  "felis-bin-entrypoints": [
+    "src/main.fe"
+  ]
+}

@@ -1,0 +1,203 @@
+ownership-resources 1
+# New format: static verifier category and independent runtime expectation.
+case empty accept normal
+endcase
+case atom accept normal
+fresh
+drop
+endcase
+case pair_two_owners accept normal
+fresh
+fresh
+pack
+unpack
+drop
+drop
+endcase
+case mixed_pair accept normal
+fresh
+copy
+pack
+project-left
+discard
+unpack
+discard
+drop
+endcase
+case copy_pair_projection accept normal
+copy
+copy
+pack
+project-right
+discard
+unpack
+discard
+discard
+endcase
+case nested_pair accept normal
+fresh
+copy
+pack
+fresh
+pack
+unpack
+drop
+unpack
+discard
+drop
+endcase
+case owner_sum_left accept normal
+fresh
+left c
+unleft
+drop
+endcase
+case owner_sum_right accept normal
+fresh
+right c
+unright
+drop
+endcase
+case copy_sum accept normal
+copy
+right c
+unright
+discard
+endcase
+case inactive_owner_variant accept normal
+copy
+left o
+unleft
+discard
+endcase
+case nested_sum_pair accept normal
+fresh
+left c
+fresh
+right c
+pack
+unpack
+unright
+drop
+unleft
+drop
+endcase
+case wrong_tag accept trap
+fresh
+left o
+unright
+drop
+endcase
+case copy_wrong_tag accept trap
+copy
+left c
+unright
+discard
+endcase
+case missing_owner ownership -
+fresh
+endcase
+case discard_owner ownership -
+fresh
+discard
+endcase
+case discard_aggregate ownership -
+fresh
+copy
+pack
+discard
+endcase
+case linear_projection ownership -
+fresh
+copy
+pack
+project-right
+drop
+unpack
+discard
+drop
+endcase
+case copy_in_linear_pair accept normal
+copy
+fresh
+pack
+project-right
+discard
+unpack
+drop
+discard
+endcase
+case double_unpack structure -
+fresh
+copy
+pack
+unpack
+unpack
+endcase
+case empty_drop structure -
+drop
+endcase
+case wrong_shape structure -
+copy
+unpack
+endcase
+case sum_wrong_shape structure -
+copy
+unleft
+endcase
+case copy_discard accept normal
+copy
+discard
+endcase
+case swap_owners accept normal
+fresh
+fresh
+swap
+drop
+drop
+endcase
+
+case mixed_record accept normal
+fresh
+copy
+record
+project-left
+discard
+unpack
+discard
+drop
+endcase
+case nested_record accept normal
+fresh
+copy
+record
+fresh
+pack
+unpack
+drop
+unpack
+discard
+drop
+endcase
+case record_linear_projection ownership -
+copy
+fresh
+record
+project-left
+drop
+unpack
+drop
+discard
+endcase
+case tag_trap_does_not_hide_owner_error ownership -
+fresh
+left o
+unright
+discard
+endcase
+case tag_trap_does_not_hide_type_error structure -
+copy
+left c
+unright
+unpack
+endcase

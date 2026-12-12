@@ -1,0 +1,441 @@
+#use std_core::io::IO;
+#use std_core::primitive::array::ArrayVLPTX;
+#use std_core::primitive::bool::bool_not;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_lt;
+#use std_core::primitive::i32::i32_div;
+#use std_core::primitive::f32::f32_from_bits_i32;
+#use std_core::primitive::i32::i32_bits_from_f32;
+#use std_core::primitive::i32::i32_mul;
+#use std_core::ptx::PTX;
+#use std_core::ptx::DeviceView;
+#use std_core::ptx::device_get;
+#use std_core::ptx::device_set;
+#use std_core::ptx::shared_f32;
+#use std_core::ptx::shared_end;
+#use std_core::ptx::ctaid_x;
+#use std_core::ptx::tid_x;
+#use plamo-math::Buffer;
+
+#pub #fn rows : (unit : ()) -> i32 { 16i32 }
+
+// Workspaces own the batch rows exclusively. Only one stage writes each row.
+#pub #type Chunk : Type[0] {
+    #pub chunk : ArrayVLPTX f32 ->
+        ArrayVLPTX f32 ->
+        ArrayVLPTX f32 ->
+        ArrayVLPTX f32 ->
+        ArrayVLPTX f32 ->
+        ArrayVLPTX f32 ->
+        ArrayVLPTX f32 ->
+        ArrayVLPTX f32 ->
+        Chunk,
+}
+#type PairEntries : Type[0] {
+    pair : i64 -> i64 -> i64 -> PairEntries,
+}
+#pub #type Entries : Type[0] {
+    entries : i64 -> i64 -> i64 -> i64 -> i64 -> i64 -> PairEntries -> Entries,
+}
+#pub #type Modules : Type[0] {
+    modules : i64 -> i64 -> i64 -> i64 -> i64 -> i64 -> i64 -> i64 -> i64 -> Entries -> Modules,
+}
+#fn check : (status : i32) -> () #with IO {
+    #if bool_not (i32_eq status 0i32) {
+        #let _ <- IO::panic "PLaMo prefill CUDA status";
+    };
+    ()
+}
+#fn alloc : (length : i32) -> ArrayVLPTX f32 #with IO {
+    #let (status, data) <- IO::arrayvlptx_new f32 length;
+    #let _ <- check status;
+    data
+}
+#pub #fn chunk_new : (share : bool) -> Chunk #with IO {
+    #let tokens <- alloc 24576i32;
+    #let residual <- alloc 24576i32;
+    #let normalized <- alloc 24576i32;
+    #let gate <- alloc 196608i32;
+    #let active <- alloc 98304i32;
+    #let projected <- alloc 24576i32;
+    #let rounded <- alloc 294912i32;
+    // On short requests use minimal owners rather than reserving eight tiles per query.
+    #let partial <- alloc (#if share { 266240i32 } #else { 1i32 });
+    Chunk::chunk tokens residual normalized gate active projected rounded partial
+}
+#pub #fn chunk_free : (chunk : Chunk) -> () #with IO {
+    #match chunk {
+        Chunk::chunk tokens residual normalized gate active projected rounded partial =>
+            {
+                #let _ <- IO::device_free tokens;
+                #let _ <- IO::device_free residual;
+                #let _ <- IO::device_free normalized;
+                #let _ <- IO::device_free gate;
+                #let _ <- IO::device_free active;
+                #let _ <- IO::device_free projected;
+                #let _ <- IO::device_free rounded;
+                #let _ <- IO::device_free partial;
+                ()
+            },
+    }
+}
+
+// Disjoint row copies and row-local reductions all run in default stream order.
+#fn copy_row : (from : DeviceView f32) ->
+    (to : DeviceView f32) ->
+    (src : i32) ->
+    (dst : i32) ->
+    (DeviceView f32, DeviceView f32)
+    #with PTX
+{
+    #let col = i32_add (i32_mul ctaid_x 128i32) tid_x;
+    #let (from, v) <- device_get from (i32_add (i32_mul src 1536i32) col);
+    #let to <- device_set to (i32_add (i32_mul dst 1536i32) col) v;
+    (from, to)
+}
+#compile_ptx copy_row #to copy_row_ptx;
+
+#fn finish_residual : (down : DeviceView f32) ->
+    (post : DeviceView f32) ->
+    (residual : DeviceView f32) ->
+    (out : DeviceView f32) ->
+    (offset : i32) ->
+    (DeviceView f32, DeviceView f32, DeviceView f32, DeviceView f32)
+    #with PTX
+{
+    #let scratch <- shared_f32 128i32;
+    #let (down, post, residual, out, scratch) <- plamo-math::ptx::norm_add_row
+        down
+        post
+        residual
+        out
+        1536i32
+        (f32_from_bits_i32 offset)
+        ctaid_x
+        scratch;
+    #let _ <- shared_end scratch;
+    (down, post, residual, out)
+}
+#compile_ptx finish_residual #to finish_residual_ptx;
+
+#fn get_entry : (m : i64) -> (name : StaticBytes) -> i64 #with IO {
+    #let (status, entry) <- IO::cu_module_get_function m name;
+    #let _ <- check status;
+    entry
+}
+#pub #fn load : (share : bool) -> Modules #with IO {
+    #let (status, copy) <- IO::cu_module_load_data copy_row_ptx;
+    #let _ <- check status;
+    #let (status, round) <- plamo-math::tensor_ptx::load_round_input ();
+    #let _ <- check status;
+    #let (status, mma) <- plamo-math::tensor_ptx::load_bf16_mma_aligned16 ();
+    #let _ <- check status;
+    #let (status, swiglu) <- plamo-math::ptx::load_swiglu_module ();
+    #let _ <- check status;
+    #let (status, finish) <- IO::cu_module_load_data finish_residual_ptx;
+    #let _ <- check status;
+    #let (status, norm) <- plamo-math::ptx::load_norm_module ();
+    #let _ <- check status;
+    #let ne <- get_entry norm "plamo_kernel_norm";
+    #let (rotate_chunk, tile, merge, qe, te, ae) <- #if share {
+        #let (status, rotate_chunk) <- plamo-math::inference_ptx::load_joined_rotate_chunk ();
+        #let _ <- check status;
+        #let (status, tile) <- plamo-math::prefill_attention::load_tile ();
+        #let _ <- check status;
+        #let (status, merge) <- plamo-math::prefill_attention::load_merge ();
+        #let _ <- check status;
+        #let qe <- get_entry rotate_chunk "joined_rotate_chunk";
+        #let te <- get_entry tile "prefill_tile_pair";
+        #let ae <- get_entry merge "prefill_merge";
+        (rotate_chunk, tile, merge, qe, te, ae)
+    } #else { (0i64, 0i64, 0i64, 0i64, 0i64, 0i64) };
+    #let ce <- get_entry copy "copy_row";
+    #let re <- get_entry round "round_input";
+    #let me <- get_entry mma "bf16_mma_aligned16";
+    #let se <- get_entry swiglu "plamo_kernel_swiglu";
+    #let fe <- get_entry finish "finish_residual";
+    Modules::modules
+        copy
+        round
+        mma
+        swiglu
+        finish
+        norm
+        rotate_chunk
+        tile
+        merge
+        (Entries::entries ce re me se fe ne (PairEntries::pair qe te ae))
+}
+#pub #fn entries : (m : Modules) -> (Modules, Entries) {
+    #match m {
+        Modules::modules c r m s f n q t a entries =>
+            (Modules::modules c r m s f n q t a entries, entries),
+    }
+}
+#pub #fn unload : (modules : Modules) -> (share : bool) -> () #with IO {
+    #match modules {
+        Modules::modules copy round mma swiglu finish norm rotate_chunk tile merge _ =>
+            {
+                #let _ <- #if share {
+                    #let s <- IO::cu_module_unload merge;
+                    #let _ <- check s;
+                    #let s <- IO::cu_module_unload tile;
+                    #let _ <- check s;
+                    #let s <- IO::cu_module_unload rotate_chunk;
+                    #let _ <- check s;
+                    ()
+                } #else { () };
+                #let s <- IO::cu_module_unload norm;
+                #let _ <- check s;
+                #let s <- IO::cu_module_unload finish;
+                #let _ <- check s;
+                #let s <- IO::cu_module_unload swiglu;
+                #let _ <- check s;
+                #let s <- IO::cu_module_unload mma;
+                #let _ <- check s;
+                #let s <- IO::cu_module_unload round;
+                #let _ <- check s;
+                #let s <- IO::cu_module_unload copy;
+                #let _ <- check s;
+                ()
+            },
+    }
+}
+
+#pub #fn embed : (chunk : Chunk) ->
+    (embedding : Buffer) ->
+    (id : i32) ->
+    (row : i32) ->
+    (e : Entries) ->
+    (Chunk, Buffer)
+    #with IO
+{
+    #match (chunk, embedding, e) {
+        (
+            Chunk::chunk tokens y z gate active projected scratch pair,
+            Buffer::buffer n embedding,
+            Entries::entries copy _ _ _ _ _ _
+        ) =>
+            {
+                #let ((embedding, tokens, _, _), s) <- IO::cu_launch_loaded_sequence1_wait
+                    copy_row
+                    copy
+                    (embedding, tokens, id, row)
+                    12i32
+                    128i32
+                    1i32
+                    1i32
+                    false;
+                #let _ <- check s;
+                (
+                    Chunk::chunk tokens y z gate active projected scratch pair,
+                    Buffer::buffer n embedding
+                )
+            },
+    }
+}
+#pub #fn mlp : (chunk : Chunk) ->
+    (g : ArrayVLPTX u32) ->
+    (d : ArrayVLPTX u32) ->
+    (post : Buffer) ->
+    (e : Entries) ->
+    (wait : bool) ->
+    (Chunk, ArrayVLPTX u32, ArrayVLPTX u32, Buffer)
+    #with IO
+{
+    #match (chunk, post, e) {
+        (
+            Chunk::chunk tokens y z gate active projected scratch pair,
+            Buffer::buffer n post,
+            Entries::entries _ round mma swiglu finish _ _
+        ) =>
+            {
+                #let ((z, scratch, _), s) <- IO::cu_launch_loaded_sequence1_wait
+                    plamo-math::tensor_ptx::round_input
+                    round
+                    (z, scratch, 24576i32)
+                    192i32
+                    128i32
+                    1i32
+                    1i32
+                    false;
+                #let _ <- check s;
+                #let ((scratch, g, gate, _, _), s) <- IO::cu_launch_loaded_sequence1_wait
+                    plamo-math::tensor_ptx::bf16_mma_aligned16
+                    mma
+                    (scratch, g, gate, 12288i32, 1536i32)
+                    1536i32
+                    32i32
+                    1i32
+                    1i32
+                    false;
+                #let _ <- check s;
+                #let ((gate, active, _, _), s) <- IO::cu_launch_loaded_sequence1_wait
+                    plamo-math::ptx::plamo_kernel_swiglu
+                    swiglu
+                    (gate, active, 16i32, 6144i32)
+                    768i32
+                    128i32
+                    1i32
+                    1i32
+                    false;
+                #let _ <- check s;
+                #let ((active, scratch, _), s) <- IO::cu_launch_loaded_sequence1_wait
+                    plamo-math::tensor_ptx::round_input
+                    round
+                    (active, scratch, 98304i32)
+                    768i32
+                    128i32
+                    1i32
+                    1i32
+                    false;
+                #let _ <- check s;
+                #let ((scratch, d, projected, _, _), s) <- IO::cu_launch_loaded_sequence1_wait
+                    plamo-math::tensor_ptx::bf16_mma_aligned16
+                    mma
+                    (scratch, d, projected, 1536i32, 6144i32)
+                    192i32
+                    32i32
+                    1i32
+                    1i32
+                    false;
+                #let _ <- check s;
+                #let ((projected, post, y, tokens, _), s) <- IO::cu_launch_loaded_sequence1_wait
+                    finish_residual
+                    finish
+                    (projected, post, y, tokens, (i32_bits_from_f32 0.08944271909999159f32))
+                    16i32
+                    128i32
+                    1i32
+                    1i32
+                    wait;
+                #let _ <- check s;
+                (
+                    Chunk::chunk tokens y z gate active projected scratch pair,
+                    g,
+                    d,
+                    Buffer::buffer n post
+                )
+            },
+    }
+}
+
+#pub #fn rotate_chunk_entry : (e : Entries) -> i64 {
+    #match e {
+        Entries::entries _ _ _ _ _ _ (PairEntries::pair gather _ _) => gather,
+    }
+}
+#pub #fn attend : (chunk : Chunk) ->
+    (q : ArrayVLPTX f32) ->
+    (key : ArrayVLPTX f32) ->
+    (value : ArrayVLPTX f32) ->
+    (count : i32) ->
+    (e : Entries) ->
+    (Chunk, ArrayVLPTX f32, ArrayVLPTX f32, ArrayVLPTX f32)
+    #with IO
+{
+    #match (chunk, e) {
+        (
+            Chunk::chunk tokens y z gate active projected scratch partial,
+            Entries::entries _ _ _ _ _ _ (PairEntries::pair _ tile merge)
+        ) =>
+            {
+                #let tiles = i32_div (i32_add count 63i32) 64i32;
+                #let ((q, key, value, partial, _, _), s) <- IO::cu_launch_loaded_sequence1_wait
+                    plamo-math::prefill_attention::prefill_tile_pair
+                    tile
+                    (q, key, value, partial, count, tiles)
+                    (i32_mul 128i32 tiles)
+                    128i32
+                    1i32
+                    1i32
+                    false;
+                #let _ <- check s;
+                #let ((partial, gate, _), s) <- IO::cu_launch_loaded_sequence1_wait
+                    plamo-math::prefill_attention::prefill_merge
+                    merge
+                    (partial, gate, count)
+                    256i32
+                    128i32
+                    1i32
+                    1i32
+                    false;
+                #let _ <- check s;
+                (Chunk::chunk tokens y z gate active projected scratch partial, q, key, value)
+            },
+    }
+}
+#pub #fn project_attention : (chunk : Chunk) ->
+    (weight : ArrayVLPTX u32) ->
+    (post : Buffer) ->
+    (pre_mlp : Buffer) ->
+    (e : Entries) ->
+    (Chunk, ArrayVLPTX u32, Buffer, Buffer)
+    #with IO
+{
+    #match (chunk, post, pre_mlp, e) {
+        (
+            Chunk::chunk tokens y z gate active projected scratch pair,
+            Buffer::buffer pn post,
+            Buffer::buffer mn pre_mlp,
+            Entries::entries _ round mma _ finish norm _
+        ) =>
+            {
+                #let ((gate, scratch, _), s) <- IO::cu_launch_loaded_sequence1_wait
+                    plamo-math::tensor_ptx::round_input
+                    round
+                    (gate, scratch, 32768i32)
+                    256i32
+                    128i32
+                    1i32
+                    1i32
+                    false;
+                #let _ <- check s;
+                #let ((scratch, weight, projected, _, _), s) <- IO::cu_launch_loaded_sequence1_wait
+                    plamo-math::tensor_ptx::bf16_mma_aligned16
+                    mma
+                    (scratch, weight, projected, 1536i32, 2048i32)
+                    192i32
+                    32i32
+                    1i32
+                    1i32
+                    false;
+                #let _ <- check s;
+                #let ((projected, post, tokens, y, _), s) <- IO::cu_launch_loaded_sequence1_wait
+                    finish_residual
+                    finish
+                    (projected, post, tokens, y, (i32_bits_from_f32 0.2f32))
+                    16i32
+                    128i32
+                    1i32
+                    1i32
+                    false;
+                #let _ <- check s;
+                #let ((y, pre_mlp, z, _, _, _, _), s) <- IO::cu_launch_loaded_sequence1_wait
+                    plamo-math::ptx::plamo_kernel_norm
+                    norm
+                    (
+                        y,
+                        pre_mlp,
+                        z,
+                        (i32_bits_from_f32 0.000001f32),
+                        (i32_bits_from_f32 1.0f32),
+                        16i32,
+                        1536i32
+                    )
+                    16i32
+                    128i32
+                    1i32
+                    1i32
+                    false;
+                #let _ <- check s;
+                (
+                    Chunk::chunk tokens y z gate active projected scratch pair,
+                    weight,
+                    Buffer::buffer pn post,
+                    Buffer::buffer mn pre_mlp
+                )
+            },
+    }
+}

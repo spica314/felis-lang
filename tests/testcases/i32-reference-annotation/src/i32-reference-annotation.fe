@@ -3,9 +3,7 @@
 
 #entrypoint main;
 
-#fn add1 : (value : i32) -> i32 {
-    i32_add value 1i32
-}
+#fn add1 : (value : i32) -> i32 { i32_add value 1i32 }
 
 #fn main : () #with IO {
     #let result = add1 41i32;

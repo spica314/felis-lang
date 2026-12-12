@@ -2,8 +2,8 @@ use crate::{Parse, Result, Token};
 
 use super::{
     BindBuiltinDeclaration, CompilePtxDeclaration, EntryPointDeclaration, FunctionDeclaration,
-    ModuleDeclaration, PropDeclaration, StructDeclaration, TheoremDeclaration, TypeDeclaration,
-    UseDeclaration,
+    ModuleDeclaration, PropDeclaration, StructDeclaration, TheoremDeclaration, TraitDeclaration,
+    TypeDeclaration, UseDeclaration,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -15,9 +15,13 @@ pub enum Item {
     CompilePtx(CompilePtxDeclaration),
     Function(FunctionDeclaration),
     Struct(StructDeclaration),
+    Trait(TraitDeclaration),
+    Implementation(super::ImplementationDeclaration),
     Type(TypeDeclaration),
+    TypeAlias(super::TypeAliasDeclaration),
     Prop(PropDeclaration),
     Theorem(TheoremDeclaration),
+    Model(super::ModelDeclaration),
 }
 
 impl Parse for Item {
@@ -54,9 +58,21 @@ impl Parse for Item {
             *i = k;
             return Ok(Some(Self::Function(function)));
         }
+        if let Some(declaration) = super::ImplementationDeclaration::parse(tokens, &mut k)? {
+            *i = k;
+            return Ok(Some(Self::Implementation(declaration)));
+        }
+        if let Some(declaration) = TraitDeclaration::parse(tokens, &mut k)? {
+            *i = k;
+            return Ok(Some(Self::Trait(declaration)));
+        }
         if let Some(struct_declaration) = StructDeclaration::parse(tokens, &mut k)? {
             *i = k;
             return Ok(Some(Self::Struct(struct_declaration)));
+        }
+        if let Some(alias) = super::TypeAliasDeclaration::parse(tokens, &mut k)? {
+            *i = k;
+            return Ok(Some(Self::TypeAlias(alias)));
         }
         if let Some(type_declaration) = TypeDeclaration::parse(tokens, &mut k)? {
             *i = k;
@@ -69,6 +85,11 @@ impl Parse for Item {
         if let Some(theorem) = TheoremDeclaration::parse(tokens, &mut k)? {
             *i = k;
             return Ok(Some(Self::Theorem(theorem)));
+        }
+
+        if let Some(model) = super::ModelDeclaration::parse(tokens, &mut k)? {
+            *i = k;
+            return Ok(Some(Self::Model(model)));
         }
 
         Ok(None)

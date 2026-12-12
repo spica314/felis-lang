@@ -1,0 +1,6 @@
+{
+  "name": "book-data-sharing",
+  "felis-bin-entrypoints": [
+    "src/main.fe"
+  ]
+}

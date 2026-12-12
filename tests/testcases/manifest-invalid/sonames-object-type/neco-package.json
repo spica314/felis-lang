@@ -1,0 +1,8 @@
+{
+  "name": "sonames-object-type",
+  "native-link-mode": "libc-start",
+  "native-libraries": [
+    "m"
+  ],
+  "native-library-sonames": []
+}

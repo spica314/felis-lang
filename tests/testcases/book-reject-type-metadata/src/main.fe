@@ -1,0 +1,20 @@
+#use std_core::io::IO;
+#use std_core::primitive::i32::i32;
+#use std_core::primitive::i32::i32_sub;
+#use std_core::primitive::rc::Rc;
+#use std_core::primitive::rc::rc_new;
+#use std_core::primitive::rc::rc_read;
+#use std_core::primitive::rc::rc_release;
+#fn meta : (t : Type[0]) -> Type[0] { t }
+#fn identity : (t : Type[0]) -> (x : t) -> t { x }
+#fn pass : (f : Type[0] -> Type[0]) -> (t : Type[0]) -> (x : f t) -> f t { x }
+#entrypoint main;
+#fn main : () #with IO {
+    #let T = meta i32;
+    #let value : T = identity T 37i32;
+    #let shared = pass Rc T (rc_new i32 value);
+    #let (shared, result) = rc_read i32 shared;
+    rc_release i32 shared;
+    #let _ <- IO::sys_exit (i32_sub result 37i32);
+    ()
+}

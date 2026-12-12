@@ -1,0 +1,120 @@
+#use std_core::ascii::ascii_is_digit;
+#use std_core::ascii::ascii_is_alpha;
+#use std_core::ascii::ascii_is_alphanumeric;
+#use std_core::ascii::ascii_is_whitespace;
+#use std_core::ascii::ascii_to_lower;
+#use std_core::ascii::ascii_to_upper;
+#use std_core::ascii::ascii_decimal_value;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::u8::u8_eq;
+#use std_core::option::Option;
+#use std_core::io::IO;
+#use std_core::primitive::static_bytes::StaticBytes;
+#use std_core::primitive::static_bytes::static_bytes_get;
+#use std_core::primitive::u8::u8_from_i32;
+#use std_core::primitive::i32::i32_sub;
+#use std_core::primitive::i32::i32_gte;
+
+// All classification, conversion and Option checks run without an IO effect.
+#fn check : (byte : u8) ->
+    (digit : bool) ->
+    (alpha : bool) ->
+    (alnum : bool) ->
+    (space : bool) ->
+    (lower : u8) ->
+    (upper : u8) ->
+    (decimal : i32) ->
+    i32 {
+    #let e0 = #if digit { #if ascii_is_digit byte { 0i32 } #else { 1i32 } } #else {
+        #if ascii_is_digit byte { 1i32 } #else { 0i32 }
+    };
+    #let e1 = #if alpha { #if ascii_is_alpha byte { 0i32 } #else { 1i32 } } #else {
+        #if ascii_is_alpha byte { 1i32 } #else { 0i32 }
+    };
+    #let e2 = #if alnum { #if ascii_is_alphanumeric byte { 0i32 } #else { 1i32 } } #else {
+        #if ascii_is_alphanumeric byte { 1i32 } #else { 0i32 }
+    };
+    #let e3 = #if space { #if ascii_is_whitespace byte { 0i32 } #else { 1i32 } } #else {
+        #if ascii_is_whitespace byte { 1i32 } #else { 0i32 }
+    };
+    #let actual_lower = ascii_to_lower byte;
+    #let actual_upper = ascii_to_upper byte;
+    #let lower_twice = ascii_to_lower actual_lower;
+    #let upper_twice = ascii_to_upper actual_upper;
+    #let e4 = #if u8_eq actual_lower lower { 0i32 } #else { 1i32 };
+    #let e5 = #if u8_eq actual_upper upper { 0i32 } #else { 1i32 };
+    #let e6 = #if u8_eq lower_twice lower { 0i32 } #else { 1i32 };
+    #let e7 = #if u8_eq upper_twice upper { 0i32 } #else { 1i32 };
+    #let e8 = #match ascii_decimal_value byte {
+        Option::some _ value =>
+            #if digit { #if i32_eq value decimal { 0i32 } #else { 1i32 } } #else { 1i32 },
+        Option::none _ => #if digit { 1i32 } #else { 0i32 },
+    };
+    i32_add
+        e0
+        (
+            i32_add
+                e1
+                (i32_add e2 (i32_add e3 (i32_add e4 (i32_add e5 (i32_add e6 (i32_add e7 e8))))))
+        )
+}
+
+#fn all_bytes : (unused : ()) -> i32 {
+    #let digits : StaticBytes =
+        "0000000000000000000000000000000000000000000000001111111111000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000";
+    #let alpha : StaticBytes =
+        "0000000000000000000000000000000000000000000000000000000000000000011111111111111111111111111000000111111111111111111111111110000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000";
+    #let alnum : StaticBytes =
+        "0000000000000000000000000000000000000000000000001111111111000000011111111111111111111111111000000111111111111111111111111110000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000";
+    #let space : StaticBytes =
+        "0000000001111100000000000000000010000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000";
+    #let lower : StaticBytes =
+        "0000000000000000000000000000000000000000000000000000000000000000011111111111111111111111111000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000";
+    #let upper : StaticBytes =
+        "0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000111111111111111111111111110000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000";
+    #loop (index : i32 = 0i32) (errors : i32 = 0i32) {
+        #if i32_gte index 256i32 {
+            #break errors;
+        };
+        #let byte = u8_from_i32 index;
+        #let digits_flag = static_bytes_get digits index;
+        #let digit = u8_eq digits_flag 49u8;
+        #let alpha_flag = static_bytes_get alpha index;
+        #let alphabetic = u8_eq alpha_flag 49u8;
+        #let alnum_flag = static_bytes_get alnum index;
+        #let alphanumeric = u8_eq alnum_flag 49u8;
+        #let space_flag = static_bytes_get space index;
+        #let whitespace = u8_eq space_flag 49u8;
+        #let lower_flag = static_bytes_get lower index;
+        #let expected_lower = #if u8_eq lower_flag 49u8 { u8_from_i32 (i32_add index 32i32) } #else {
+            byte
+        };
+        #let upper_flag = static_bytes_get upper index;
+        #let expected_upper = #if u8_eq upper_flag 49u8 { u8_from_i32 (i32_sub index 32i32) } #else {
+            byte
+        };
+        #let errors = i32_add
+            errors
+            (
+                check
+                    byte
+                    digit
+                    alphabetic
+                    alphanumeric
+                    whitespace
+                    expected_lower
+                    expected_upper
+                    (i32_sub index 48i32)
+            );
+        #continue (i32_add index 1i32) errors;
+    }
+}
+
+#entrypoint main;
+#fn main : () #with IO {
+    #let errors = all_bytes ();
+    #let code = #if i32_eq errors 0i32 { 42i32 } #else { 1i32 };
+    #let _ <- IO::sys_exit code;
+    ()
+}

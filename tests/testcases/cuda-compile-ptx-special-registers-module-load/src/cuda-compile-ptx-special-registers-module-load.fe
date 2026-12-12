@@ -37,7 +37,9 @@
     #if i32_eq module_status 0i32 {} #else {
         #let _ : () <- IO::sys_exit 2i32;
     };
-    #let (function_status, function) <- IO::cu_module_get_function module "special_registers_kernel";
+    #let (function_status, function) <- IO::cu_module_get_function
+        module
+        "special_registers_kernel";
     #if i32_eq function_status 0i32 {} #else {
         #let _ : () <- IO::sys_exit 3i32;
     };

@@ -1,0 +1,6 @@
+{
+    "name": "trait-reject-as-type",
+    "felis-bin-entrypoints": [
+        "src/trait-reject-as-type.fe"
+    ]
+}

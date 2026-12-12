@@ -1,0 +1,109 @@
+// A separate package using only public standard-library paths.
+#use std_math::math::eq::eq::Eq;
+#use std_math::math::eq::eq::eq_sym;
+#use std_math::math::eq::eq::eq_trans;
+#use std_math::math::eq::eq::eq_congr;
+#use std_math::math::eq::eq::eq_transport;
+#use std_math::math::nat::nat::Nat;
+#use std_math::math::nat::nat_add::nat_add;
+#use std_math::math::nat::nat_add::nat_add_assoc;
+#use std_math::math::nat::nat_add::nat_add_comm;
+
+#pub #theorem symmetric[u] : (a : Type[u]) ->
+    (x : a) ->
+    (y : a) ->
+    (e : Eq[u] a x y) ->
+    Eq[u] a y x {
+    #fn proof : (a : Type[u]) -> (x : a) -> (y : a) -> (e : Eq[u] a x y) -> Eq[u] a y x {
+        eq_sym[u] a x y e
+    }
+}
+#pub #theorem transitive[u] : (a : Type[u]) ->
+    (x : a) ->
+    (y : a) ->
+    (z : a) ->
+    (e : Eq[u] a x y) ->
+    (f : Eq[u] a y z) ->
+    Eq[u] a x z {
+    #fn proof : (a : Type[u]) ->
+        (x : a) ->
+        (y : a) ->
+        (z : a) ->
+        (e : Eq[u] a x y) ->
+        (f : Eq[u] a y z) ->
+        Eq[u] a x z { eq_trans[u] a x y z e f }
+}
+#pub #theorem congruent[u][v] : (a : Type[u]) ->
+    (b : Type[v]) ->
+    (f : a -> b) ->
+    (x : a) ->
+    (y : a) ->
+    (e : Eq[u] a x y) ->
+    Eq[v] b (f x) (f y) {
+    #fn proof : (a : Type[u]) ->
+        (b : Type[v]) ->
+        (f : a -> b) ->
+        (x : a) ->
+        (y : a) ->
+        (e : Eq[u] a x y) ->
+        Eq[v] b (f x) (f y) { eq_congr[u][v] a b f x y e }
+}
+#pub #theorem transported[u] : (a : Type[u]) ->
+    (family : a -> Prop[0]) ->
+    (x : a) ->
+    (y : a) ->
+    (e : Eq[u] a x y) ->
+    (px : family x) ->
+    family y {
+    #fn proof : (a : Type[u]) ->
+        (family : a -> Prop[0]) ->
+        (x : a) ->
+        (y : a) ->
+        (e : Eq[u] a x y) ->
+        (px : family x) ->
+        family y { eq_transport[u] a family x y e px }
+}
+// Universe 1 instantiation compares types, rather than only Nat values.
+#pub #theorem types_symmetric : (a : Type[0]) ->
+    (b : Type[0]) ->
+    (e : Eq[1] Type[0] a b) ->
+    Eq[1] Type[0] b a {
+    #fn proof : (a : Type[0]) -> (b : Type[0]) -> (e : Eq[1] Type[0] a b) -> Eq[1] Type[0] b a {
+        eq_sym[1] Type[0] a b e
+    }
+}
+// Reassociate once, then commute the outer sum.
+#pub #theorem rotate_sum : (x : Nat) ->
+    (y : Nat) ->
+    (z : Nat) ->
+    Eq[0] Nat (nat_add (nat_add x y) z) (nat_add (nat_add y z) x) {
+    #fn proof : (x : Nat) ->
+        (y : Nat) ->
+        (z : Nat) ->
+        Eq[0] Nat (nat_add (nat_add x y) z) (nat_add (nat_add y z) x) {
+        eq_trans
+            [0]
+            Nat
+            (nat_add (nat_add x y) z)
+            (nat_add x (nat_add y z))
+            (nat_add (nat_add y z) x)
+            (nat_add_assoc x y z)
+            (nat_add_comm x (nat_add y z))
+    }
+}
+
+// A local proposition family turns equality of addends into equality of sums.
+#pub #theorem replace_right_addend : (x : Nat) ->
+    (y : Nat) ->
+    (z : Nat) ->
+    (e : Eq[0] Nat y z) ->
+    Eq[0] Nat (nat_add x y) (nat_add x z) {
+    #fn proof : (x : Nat) ->
+        (y : Nat) ->
+        (z : Nat) ->
+        (e : Eq[0] Nat y z) ->
+        Eq[0] Nat (nat_add x y) (nat_add x z) {
+        #fn family : (n : Nat) -> Prop[0] { Eq[0] Nat (nat_add x y) (nat_add x n) }
+        eq_transport[0] Nat family y z e (Eq[0]::eq_refl Nat (nat_add x y))
+    }
+}

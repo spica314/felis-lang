@@ -1,0 +1,48 @@
+#use std_core::primitive::array::Array;
+#use std_core::primitive::array::ArrayVL;
+#use std_core::primitive::array::array_new;
+#use std_core::primitive::array::arrayvl_new;
+#use std_core::primitive::array::arrayvl_resize;
+#use std_core::primitive::array::array_set;
+#use std_core::primitive::array::array_len;
+#use std_core::primitive::array::array_free;
+#use std_core::primitive::array::array_share_get;
+#use std_core::primitive::array::array_share_clone;
+#use std_core::primitive::rc::Rc;
+#use std_core::primitive::rc::rc_new;
+#use std_core::primitive::rc::rc_share;
+#use std_core::primitive::rc::rc_read;
+#use std_core::primitive::rc::rc_release;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_gte;
+#use std_core::primitive::vec::Vec;
+#use std_core::primitive::vec::vec_new;
+#use std_core::primitive::vec::vec_push;
+#use std_core::primitive::vec::vec_set;
+#use std_core::primitive::vec::vec_len;
+#use std_core::primitive::vec::vec_capacity;
+#use std_core::primitive::vec::vec_arrayvl;
+#use std_core::primitive::vec::vec_free;
+#use std_core::primitive::vec::vec_share_get;
+#use std_core::primitive::vec::vec_share_copy_into;
+#use rc-array-global-array::seed;
+#fn seed : ArrayVL (Rc i32) {
+    #let a = arrayvl_new (Rc i32) 3i32;
+    array_set a 1i32 (rc_new i32 37i32)
+}
+#fn clone_seed : (u : ()) -> ArrayVL (Rc i32) {
+    #let (original, fresh) = array_share_clone seed;
+    array_free original;
+    fresh
+}
+#entrypoint main;
+#fn main : () #with IO {
+    #let a = clone_seed ();
+    #let (a, r) = array_share_get a 1i32;
+    array_free a;
+    #let (r, n) = rc_read i32 r;
+    rc_release i32 r;
+    #let _ : () <- IO::sys_exit (i32_add n -37i32);
+    ()
+}

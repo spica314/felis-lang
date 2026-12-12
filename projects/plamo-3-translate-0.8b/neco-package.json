@@ -1,0 +1,10 @@
+{
+  "workspace": {
+    "members": [
+      "plamo-math", "plamo-weights", "plamo-tokenizer", "plamo-pfml3",
+      "plamo-load-check", "plamo-pfml3-check", "plamo-tokenizer-bin",
+      "plamo-translate", "plamo-openai"
+    ],
+    "default-member": "plamo-translate"
+  }
+}

@@ -1,0 +1,649 @@
+#use std_core::io::IO;
+#use std_core::io::FileDescriptor;
+#use std_core::result::Result;
+#use std_core::net::TcpError;
+#use std_core::net::connect_ipv4;
+#use std_core::net::send_all;
+#use std_core::net::close;
+#use std_core::string::String;
+#use std_core::string::string_len;
+#use std_core::string::string_get_u8;
+#use std_core::string::string_free;
+#use std_core::string::string_from_static;
+#use std_core::primitive::array::ArrayVL;
+#use std_core::primitive::array::arrayvl_new;
+#use std_core::primitive::array::array_get;
+#use std_core::primitive::array::array_set;
+#use std_core::primitive::array::array_free;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_sub;
+#use std_core::primitive::i32::i32_mul;
+#use std_core::primitive::i32::i32_div;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_lt;
+#use std_core::primitive::i32::i32_gt;
+#use std_core::primitive::i32::i32_lte;
+#use std_core::primitive::i32::i32_gte;
+#use std_core::primitive::i32::i32_from_u8;
+#use std_core::primitive::bool::bool_and;
+#use std_core::primitive::bool::bool_or;
+#use std_core::primitive::bool::bool_not;
+
+#use std_core::primitive::array::array_len;
+#use std_core::integer_text::write_i32_decimal_into;
+
+// Request owns independent method, origin target, complete header and body buffers.
+#pub #type Request : Type[0] {
+    #pub request : ArrayVL u8 ->
+        i32 ->
+        ArrayVL u8 ->
+        i32 ->
+        ArrayVL u8 ->
+        i32 ->
+        ArrayVL u8 ->
+        i32 ->
+        Request,
+}
+#pub #type ServerError : Type[0] {
+    #pub bad_request : ServerError,
+    #pub length_required : ServerError,
+    #pub limit_exceeded : ServerError,
+    #pub unsupported : ServerError,
+    #pub read : i32 -> ServerError,
+    #pub premature_eof : ServerError,
+}
+#pub #fn error_status : (e : ServerError) -> i32 {
+    #match e {
+        ServerError::length_required => 411i32,
+        ServerError::limit_exceeded => 413i32,
+        ServerError::unsupported => 501i32,
+        ServerError::bad_request => 400i32,
+        ServerError::read _ => 400i32,
+        ServerError::premature_eof => 400i32,
+    }
+}
+#pub #fn into_parts : (r : Request) ->
+    (ArrayVL u8, i32, ArrayVL u8, i32, ArrayVL u8, i32, ArrayVL u8, i32) {
+    #match r {
+        Request::request m mn t tn h hn b bn => (m, mn, t, tn, h, hn, b, bn),
+    }
+}
+#pub #fn free : (r : Request) -> () {
+    #match r {
+        Request::request m mn t tn h hn b bn =>
+            {
+                array_free m;
+                array_free t;
+                array_free h;
+                array_free b;
+                ()
+            },
+    }
+}
+#fn byte : (a : ArrayVL u8) -> (i : i32) -> (ArrayVL u8, i32) {
+    #let (a, b) = array_get a i;
+    (a, i32_from_u8 b)
+}
+#fn lower : (b : i32) -> i32 {
+    #if bool_and (i32_gte b 65i32) (i32_lte b 90i32) { i32_add b 32i32 } #else { b }
+}
+#fn same : (a : ArrayVL u8) ->
+    (start : i32) ->
+    (end : i32) ->
+    (text : String) ->
+    (ArrayVL u8, bool) {
+    #let (text, n) = string_len text;
+    #let (a, text, ok) = #if i32_eq n (i32_sub end start) {
+        #loop (a : ArrayVL u8 = a) (text : String = text) (i : i32 = 0i32) (ok : bool = true) {
+            #if i32_eq i n {
+                #break (a, text, ok);
+            };
+            #let (a, b) = byte a (i32_add start i);
+            #let (text, c) = string_get_u8 text i;
+            #continue a text (i32_add i 1i32) (bool_and ok (i32_eq (lower b) (i32_from_u8 c)));
+        }
+    } #else { (a, text, false) };
+    string_free text;
+    (a, ok)
+}
+#fn token : (b : i32) -> bool {
+    bool_or
+        (
+            bool_or
+                (bool_and (i32_gte b 48i32) (i32_lte b 57i32))
+                (
+                    bool_or
+                        (bool_and (i32_gte b 65i32) (i32_lte b 90i32))
+                        (bool_and (i32_gte b 97i32) (i32_lte b 122i32))
+                )
+        )
+        (
+            bool_or
+                (bool_or (i32_eq b 33i32) (i32_eq b 35i32))
+                (
+                    bool_or
+                        (bool_and (i32_gte b 36i32) (i32_lte b 39i32))
+                        (
+                            bool_or
+                                (i32_eq b 42i32)
+                                (
+                                    bool_or
+                                        (i32_eq b 43i32)
+                                        (
+                                            bool_or
+                                                (i32_eq b 45i32)
+                                                (
+                                                    bool_or
+                                                        (i32_eq b 46i32)
+                                                        (
+                                                            bool_or
+                                                                (i32_eq b 94i32)
+                                                                (
+                                                                    bool_or
+                                                                        (i32_eq b 95i32)
+                                                                        (
+                                                                            bool_or
+                                                                                (i32_eq b 96i32)
+                                                                                (
+                                                                                    bool_or
+                                                                                        (
+                                                                                            i32_eq
+                                                                                                b
+                                                                                                124i32
+                                                                                        )
+                                                                                        (
+                                                                                            i32_eq
+                                                                                                b
+                                                                                                126i32
+                                                                                        )
+                                                                                )
+                                                                        )
+                                                                )
+                                                        )
+                                                )
+                                        )
+                                )
+                        )
+                )
+        )
+}
+
+// Find a strictly CRLF terminated line within the received prefix.
+#fn line : (a : ArrayVL u8) -> (start : i32) -> (n : i32) -> (ArrayVL u8, i32, bool) {
+    #loop (a : ArrayVL u8 = a) (i : i32 = start) {
+        #if i32_gte i (i32_sub n 1i32) {
+            #break (a, i, false);
+        };
+        #let (a, b) = byte a i;
+        #if i32_eq b 13i32 {
+            #let (a, next) = byte a (i32_add i 1i32);
+            #break (a, i, i32_eq next 10i32);
+        };
+        #if bool_or (bool_and (i32_lt b 32i32) (bool_not (i32_eq b 9i32))) (i32_eq b 127i32) {
+            #break (a, i, false);
+        };
+        #continue a (i32_add i 1i32);
+    }
+}
+#fn trim : (a : ArrayVL u8) -> (begin : i32) -> (end : i32) -> (ArrayVL u8, i32, i32) {
+    #let (a, begin) = #loop (a : ArrayVL u8 = a) (i : i32 = begin) {
+        #if i32_eq i end {
+            #break (a, i);
+        };
+        #let (a, b) = byte a i;
+        #if bool_not (bool_or (i32_eq b 32i32) (i32_eq b 9i32)) {
+            #break (a, i);
+        };
+        #continue a (i32_add i 1i32);
+    };
+    #let (a, end) = #loop (a : ArrayVL u8 = a) (i : i32 = end) {
+        #if i32_eq i begin {
+            #break (a, i);
+        };
+        #let (a, b) = byte a (i32_sub i 1i32);
+        #if bool_not (bool_or (i32_eq b 32i32) (i32_eq b 9i32)) {
+            #break (a, i);
+        };
+        #continue a (i32_sub i 1i32);
+    };
+    (a, begin, end)
+}
+// Pure parser: method end, target start/end, body length, error HTTP status (0=valid).
+// Caller supplies the exact complete CRLFCRLF prefix, at most 8192 bytes.
+#fn parse_head_mode : (a : ArrayVL u8) ->
+    (n : i32) ->
+    (body_limit : i32) ->
+    (bodyless_get : bool) ->
+    (ArrayVL u8, i32, i32, i32, i32, i32) {
+    #let (a, end, ok) = line a 0i32 n;
+    #let (a, me, ts, te, ok) = #if ok {
+        #let (a, me, valid) = #loop (a : ArrayVL u8 = a) (i : i32 = 0i32) {
+            #if i32_eq i end {
+                #break (a, i, false);
+            };
+            #let (a, b) = byte a i;
+            #if i32_eq b 32i32 {
+                #break (a, i, i32_gt i 0i32);
+            };
+            #if bool_not (token b) {
+                #break (a, i, false);
+            };
+            #continue a (i32_add i 1i32);
+        };
+        #let ts = i32_add me 1i32;
+        #let te = i32_sub end 9i32;
+        #if bool_and valid (i32_gt te ts) {
+            #let (a, slash) = byte a ts;
+            #let (a, valid) = #loop
+                (a : ArrayVL u8 = a)
+                (i : i32 = ts)
+                (valid : bool = i32_eq slash 47i32)
+            {
+                #if i32_eq i te {
+                    #break (a, valid);
+                };
+                #let (a, b) = byte a i;
+                #continue
+                    a
+                    (i32_add i 1i32)
+                    (
+                        bool_and
+                            valid
+                            (
+                                bool_and
+                                    (bool_and (i32_gt b 32i32) (i32_lt b 127i32))
+                                    (bool_not (i32_eq b 35i32))
+                            )
+                    );
+            };
+            #let expected = string_from_static " HTTP/1.1";
+            #let (a, expected, valid) = #loop
+                (a : ArrayVL u8 = a)
+                (expected : String = expected)
+                (i : i32 = 0i32)
+                (valid : bool = valid)
+            {
+                #if i32_eq i 9i32 {
+                    #break (a, expected, valid);
+                };
+                #let (expected, b) = string_get_u8 expected i;
+                #let (a, c) = byte a (i32_add te i);
+                #continue a expected (i32_add i 1i32) (bool_and valid (i32_eq c (i32_from_u8 b)));
+            };
+            string_free expected;
+            (a, me, ts, te, valid)
+        } #else { (a, me, ts, te, false) }
+    } #else { (a, 0i32, 0i32, 0i32, false) };
+    #if bool_not ok { (a, me, ts, te, 0i32, 400i32) } #else {
+        #let (a, length, host, transfer, expect, error) = #loop
+            (a : ArrayVL u8 = a)
+            (start : i32 = i32_add end 2i32)
+            (count : i32 = 0i32)
+            (length : i32 = -1i32)
+            (host : bool = false)
+            (transfer : bool = false)
+            (expect : bool = false)
+        {
+            #let (a, end, ok) = line a start n;
+            #if bool_not ok {
+                #break (a, length, host, transfer, expect, 400i32);
+            };
+            #if i32_eq start end {
+                #break
+                    (
+                        a,
+                        length,
+                        host,
+                        transfer,
+                        expect,
+                        #if i32_eq (i32_add end 2i32) n { 0i32 } #else { 400i32 }
+                    );
+            };
+            #if i32_eq count 64i32 {
+                #break (a, length, host, transfer, expect, 413i32);
+            };
+            #let (a, colon, ok) = #loop (a : ArrayVL u8 = a) (i : i32 = start) {
+                #if i32_eq i end {
+                    #break (a, i, false);
+                };
+                #let (a, b) = byte a i;
+                #if i32_eq b 58i32 {
+                    #break (a, i, i32_gt i start);
+                };
+                #if bool_not (token b) {
+                    #break (a, i, false);
+                };
+                #continue a (i32_add i 1i32);
+            };
+            #if bool_not ok {
+                #break (a, length, host, transfer, expect, 400i32);
+            };
+            #let (a, begin, stop) = trim a (i32_add colon 1i32) end;
+            #let (a, cl) = same a start colon (string_from_static "content-length");
+            #let (a, h) = same a start colon (string_from_static "host");
+            #let (a, t) = same a start colon (string_from_static "transfer-encoding");
+            #let (a, e) = same a start colon (string_from_static "expect");
+            #if bool_and h (bool_or host (i32_eq begin stop)) {
+                #break (a, length, host, transfer, expect, 400i32);
+            };
+            #let (a, value, valid) = #if cl {
+                #loop
+                    (a : ArrayVL u8 = a)
+                    (i : i32 = begin)
+                    (value : i32 = 0i32)
+                    (valid : bool = bool_and (i32_lt length 0i32) (i32_gt stop begin))
+                {
+                    #if bool_or (bool_not valid) (i32_eq i stop) {
+                        #break (a, value, valid);
+                    };
+                    #let (a, b) = byte a i;
+                    #let digit = i32_sub b 48i32;
+                    #if bool_or
+                        (bool_or (i32_lt digit 0i32) (i32_gt digit 9i32))
+                        (i32_gt value (i32_div (i32_sub 2147483647i32 digit) 10i32)) {
+                        #break (a, value, false);
+                    };
+                    #continue a (i32_add i 1i32) (i32_add (i32_mul value 10i32) digit) valid;
+                }
+            } #else { (a, length, true) };
+            #if bool_not valid {
+                #break (a, length, host, transfer, expect, 400i32);
+            };
+            #continue
+                a
+                (i32_add end 2i32)
+                (i32_add count 1i32)
+                value
+                (bool_or host h)
+                (bool_or transfer t)
+                (bool_or expect e);
+        };
+        #let (a, get) = #if bodyless_get { same a 0i32 me (string_from_static "get") } #else {
+            (a, false)
+        };
+        #let error = #if i32_gt error 0i32 { error } #else {
+            #if bool_or (bool_not host) (bool_and transfer (i32_gte length 0i32)) { 400i32 } #else {
+                #if bool_or transfer expect { 501i32 } #else {
+                    #if bool_and (i32_lt length 0i32) (bool_not get) { 411i32 } #else {
+                        #if i32_gt length body_limit { 413i32 } #else { 0i32 }
+                    }
+                }
+            }
+        };
+        (a, me, ts, te, #if bool_and get (i32_lt length 0i32) { 0i32 } #else { length }, error)
+    }
+}
+#fn parse_head_with_limits : (a : ArrayVL u8) ->
+    (n : i32) ->
+    (body_limit : i32) ->
+    (ArrayVL u8, i32, i32, i32, i32, i32) { parse_head_mode a n body_limit false }
+#fn parse_head : (a : ArrayVL u8) -> (n : i32) -> (ArrayVL u8, i32, i32, i32, i32, i32) {
+    parse_head_with_limits a n 65536i32
+}
+#fn copy_range : (a : ArrayVL u8) -> (start : i32) -> (n : i32) -> (ArrayVL u8, ArrayVL u8) {
+    #loop (a : ArrayVL u8 = a) (b : ArrayVL u8 = arrayvl_new u8 n) (i : i32 = 0i32) {
+        #if i32_eq i n {
+            #break (a, b);
+        };
+        #let (a, value) = array_get a (i32_add start i);
+        #continue a (array_set b i value) (i32_add i 1i32);
+    }
+}
+#fn error : (code : i32) -> (errno : i32) -> ServerError {
+    #if i32_eq code 400i32 { ServerError::bad_request } #else {
+        #if i32_eq code 411i32 { ServerError::length_required } #else {
+            #if i32_eq code 413i32 { ServerError::limit_exceeded } #else {
+                #if i32_eq code 501i32 { ServerError::unsupported } #else {
+                    #if i32_eq code 1i32 { ServerError::read errno } #else {
+                        ServerError::premature_eof
+                    }
+                }
+            }
+        }
+    }
+}
+#fn receive_mode : (fd : FileDescriptor) ->
+    (body_limit : i32) ->
+    (bodyless_get : bool) ->
+    (FileDescriptor, Result Request ServerError)
+    #with IO
+{
+    #if bool_or (i32_lt body_limit 0i32) (i32_gt body_limit 2147483519i32) {
+        (fd, Result::err Request ServerError ServerError::limit_exceeded)
+    } #else {
+        #let header = arrayvl_new u8 8192i32;
+        #let scratch = arrayvl_new u8 8192i32;
+        // Keep the body prefix in scratch when a read contains the header terminator.
+        #let (fd, header, scratch, hn, prefix_at, prefix_end, code, errno) <- #loop
+            (fd : FileDescriptor = fd)
+            (header : ArrayVL u8 = header)
+            (scratch : ArrayVL u8 = scratch)
+            (n : i32 = 0i32)
+            (tail : i32 = 0i32)
+        {
+            #if i32_eq n 8192i32 {
+                #break (fd, header, scratch, n, 0i32, 0i32, 413i32, 0i32);
+            };
+            #let (fd, scratch, got) <- IO::sys_read fd scratch (i32_sub 8192i32 n);
+            #if i32_eq got -4i32 {
+                #continue fd header scratch n tail;
+            };
+            #if i32_lte got 0i32 {
+                #break
+                    (
+                        fd,
+                        header,
+                        scratch,
+                        n,
+                        0i32,
+                        0i32,
+                        #if i32_eq got 0i32 { 2i32 } #else { 1i32 },
+                        got
+                    );
+            };
+            #let (fd, header, scratch, n, tail, at) = #loop
+                (fd : FileDescriptor = fd)
+                (header : ArrayVL u8 = header)
+                (scratch : ArrayVL u8 = scratch)
+                (n : i32 = n)
+                (tail : i32 = tail)
+                (i : i32 = 0i32)
+            {
+                #if bool_or (i32_eq i got) (i32_eq tail 4i32) {
+                    #break (fd, header, scratch, n, tail, i);
+                };
+                #let (scratch, b) = array_get scratch i;
+                #let header = array_set header n b;
+                #let b = i32_from_u8 b;
+                #let tail = #if i32_eq b 13i32 { #if i32_eq tail 2i32 { 3i32 } #else { 1i32 } }
+                    #else {
+                    #if i32_eq b 10i32 {
+                        #if i32_eq tail 1i32 { 2i32 } #else {
+                            #if i32_eq tail 3i32 { 4i32 } #else { 0i32 }
+                        }
+                    } #else { 0i32 }
+                };
+                #continue fd header scratch (i32_add n 1i32) tail (i32_add i 1i32);
+            };
+            #if i32_eq tail 4i32 {
+                #break (fd, header, scratch, n, at, got, 0i32, 0i32);
+            };
+            #continue fd header scratch n tail;
+        };
+        #let (header, me, ts, te, length, parsed) = #if i32_eq code 0i32 {
+            parse_head_mode header hn body_limit bodyless_get
+        } #else { (header, 0i32, 0i32, 0i32, 0i32, code) };
+        #if i32_gt parsed 0i32 {
+            array_free header;
+            array_free scratch;
+            (fd, Result::err Request ServerError (error parsed errno))
+        } #else {
+            #let prefix_len = i32_sub prefix_end prefix_at;
+            #let prefix_len = #if i32_gt prefix_len length { length } #else { prefix_len };
+            #let body = arrayvl_new u8 length;
+            #let (fd, body, scratch) = #loop
+                (fd : FileDescriptor = fd)
+                (body : ArrayVL u8 = body)
+                (scratch : ArrayVL u8 = scratch)
+                (i : i32 = 0i32)
+            {
+                #if i32_eq i prefix_len {
+                    #break (fd, body, scratch);
+                };
+                #let (scratch, b) = array_get scratch (i32_add prefix_at i);
+                #continue fd (array_set body i b) scratch (i32_add i 1i32);
+            };
+            #let (fd, body, scratch, code, errno) <- #loop
+                (fd : FileDescriptor = fd)
+                (body : ArrayVL u8 = body)
+                (scratch : ArrayVL u8 = scratch)
+                (n : i32 = prefix_len)
+            {
+                #if i32_eq n length {
+                    #break (fd, body, scratch, 0i32, 0i32);
+                };
+                #let remaining = i32_sub length n;
+                #let want = #if i32_gt remaining 8192i32 { 8192i32 } #else { remaining };
+                #let (fd, scratch, got) <- IO::sys_read fd scratch want;
+                #if i32_eq got -4i32 {
+                    #continue fd body scratch n;
+                };
+                #if i32_lte got 0i32 {
+                    #break (fd, body, scratch, #if i32_eq got 0i32 { 2i32 } #else { 1i32 }, got);
+                };
+                #let (fd, body, scratch) = #loop
+                    (fd : FileDescriptor = fd)
+                    (body : ArrayVL u8 = body)
+                    (scratch : ArrayVL u8 = scratch)
+                    (i : i32 = 0i32)
+                {
+                    #if i32_eq i got {
+                        #break (fd, body, scratch);
+                    };
+                    #let (scratch, b) = array_get scratch i;
+                    #continue fd (array_set body (i32_add n i) b) scratch (i32_add i 1i32);
+                };
+                #continue fd body scratch (i32_add n got);
+            };
+            array_free scratch;
+            #if i32_gt code 0i32 {
+                array_free header;
+                array_free body;
+                (fd, Result::err Request ServerError (error code errno))
+            } #else {
+                #let (header, method) = copy_range header 0i32 me;
+                #let tn = i32_sub te ts;
+                #let (header, target) = copy_range header ts tn;
+                (
+                    fd,
+                    Result::ok
+                        Request
+                        ServerError
+                        (Request::request method me target tn header hn body length)
+                )
+            }
+        }
+    }
+}
+#fn append : (a : ArrayVL u8) -> (at : i32) -> (s : String) -> (ArrayVL u8, String, i32) {
+    #let (s, n) = string_len s;
+    #loop (a : ArrayVL u8 = a) (s : String = s) (i : i32 = 0i32) {
+        #if i32_eq i n {
+            #break (a, s, i32_add at n);
+        };
+        #let (s, b) = string_get_u8 s i;
+        #continue (array_set a (i32_add at i) b) s (i32_add i 1i32);
+    }
+}
+
+#pub #fn receive_with_limits : (fd : FileDescriptor) ->
+    (body_limit : i32) ->
+    (FileDescriptor, Result Request ServerError)
+    #with IO
+{ receive_mode fd body_limit false }
+
+// Routes serving GET can opt into requests without a Content-Length.
+#pub #fn receive_with_bodyless_get : (fd : FileDescriptor) ->
+    (FileDescriptor, Result Request ServerError)
+    #with IO
+{ receive_with_limits_and_bodyless_get fd 65536i32 }
+#pub #fn receive_with_limits_and_bodyless_get : (fd : FileDescriptor) ->
+    (body_limit : i32) ->
+    (FileDescriptor, Result Request ServerError)
+    #with IO
+{ receive_mode fd body_limit true }
+// Existing receive callers retain the 64 KiB body contract.
+#pub #fn receive : (fd : FileDescriptor) -> (FileDescriptor, Result Request ServerError) #with IO {
+    receive_with_limits fd 65536i32
+}
+// Fixed reason phrases prevent header injection. Unsupported statuses/lengths send nothing.
+#pub #fn send_json : (fd : FileDescriptor) ->
+    (status : i32) ->
+    (body : ArrayVL u8) ->
+    (length : i32) ->
+    (FileDescriptor, ArrayVL u8, Result i32 TcpError)
+    #with IO
+{
+    #let reason = #if i32_eq status 200i32 { "200 OK" } #else {
+        #if i32_eq status 400i32 { "400 Bad Request" } #else {
+            #if i32_eq status 404i32 { "404 Not Found" } #else {
+                #if i32_eq status 405i32 { "405 Method Not Allowed" } #else {
+                    #if i32_eq status 411i32 { "411 Length Required" } #else {
+                        #if i32_eq status 413i32 { "413 Content Too Large" } #else {
+                            #if i32_eq status 415i32 { "415 Unsupported Media Type" } #else {
+                                #if i32_eq status 500i32 { "500 Internal Server Error" } #else {
+                                    #if i32_eq status 501i32 { "501 Not Implemented" } #else { "" }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    };
+    #let reason = string_from_static reason;
+    #let (reason, rn) = string_len reason;
+    #let (body, capacity) = array_len body;
+    #if bool_or
+        (i32_eq rn 0i32)
+        (
+            bool_or
+                (i32_lt length 0i32)
+                (bool_or (i32_gt length capacity) (i32_gt length 2147483519i32))
+        ) {
+        string_free reason;
+        (fd, body, Result::err i32 TcpError TcpError::invalid_argument)
+    } #else {
+        #let wire = arrayvl_new u8 (i32_add length 128i32);
+        #let (wire, text, at) = append wire 0i32 (string_from_static "HTTP/1.1 ");
+        string_free text;
+        #let (wire, reason, at) = append wire at reason;
+        string_free reason;
+        #let (wire, text, at) = append
+            wire
+            at
+            (string_from_static "\r\nContent-Type: application/json\r\nContent-Length: ");
+        string_free text;
+        #let (wire, formatted) = write_i32_decimal_into wire at length;
+        #let at = #match formatted {
+            Result::ok _ _ n => i32_add at n,
+            Result::err _ _ e => at,
+        };
+        #let (wire, text, at) = append wire at (string_from_static "\r\nConnection: close\r\n\r\n");
+        string_free text;
+        #let (wire, body) = #loop
+            (wire : ArrayVL u8 = wire)
+            (body : ArrayVL u8 = body)
+            (i : i32 = 0i32)
+        {
+            #if i32_eq i length {
+                #break (wire, body);
+            };
+            #let (body, b) = array_get body i;
+            #continue (array_set wire (i32_add at i) b) body (i32_add i 1i32);
+        };
+        #let (fd, wire, result) <- send_all fd wire (i32_add at length);
+        array_free wire;
+        (fd, body, result)
+    }
+}

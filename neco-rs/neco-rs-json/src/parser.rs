@@ -11,28 +11,32 @@ impl Parser {
     }
 
     pub fn parse_value(&mut self) -> Result<JsonValue> {
-        match self.peek_kind() {
-            TokenKind::LeftBrace => self.parse_object(),
-            TokenKind::LeftBracket => self.parse_array(),
-            TokenKind::String(value) => {
-                let value = value.clone();
+        match self
+            .tokens
+            .get_mut(self.cursor)
+            .map(|token| &mut token.kind)
+        {
+            Some(TokenKind::LeftBrace) => self.parse_object(),
+            Some(TokenKind::LeftBracket) => self.parse_array(),
+            Some(TokenKind::String(value)) => {
+                let value = std::mem::take(value);
                 self.cursor += 1;
                 Ok(JsonValue::String(value))
             }
-            TokenKind::Number(value) => {
-                let value = value.clone();
+            Some(TokenKind::Number(value)) => {
+                let value = std::mem::take(value);
                 self.cursor += 1;
                 Ok(JsonValue::Number(value))
             }
-            TokenKind::True => {
+            Some(TokenKind::True) => {
                 self.cursor += 1;
                 Ok(JsonValue::Boolean(true))
             }
-            TokenKind::False => {
+            Some(TokenKind::False) => {
                 self.cursor += 1;
                 Ok(JsonValue::Boolean(false))
             }
-            TokenKind::Null => {
+            Some(TokenKind::Null) => {
                 self.cursor += 1;
                 Ok(JsonValue::Null)
             }
@@ -57,9 +61,13 @@ impl Parser {
         }
 
         loop {
-            let key = match self.peek_kind() {
-                TokenKind::String(value) => {
-                    let value = value.clone();
+            let key = match self
+                .tokens
+                .get_mut(self.cursor)
+                .map(|token| &mut token.kind)
+            {
+                Some(TokenKind::String(value)) => {
+                    let value = std::mem::take(value);
                     self.cursor += 1;
                     value
                 }

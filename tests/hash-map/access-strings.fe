@@ -1,0 +1,64 @@
+#use std_core::collections::hash_map::HashMap;
+#use std_core::collections::hash_map::hash_map_new;
+#use std_core::collections::hash_map::hash_map_with_capacity;
+#use std_core::collections::hash_map::hash_map_len;
+#use std_core::collections::hash_map::hash_map_capacity;
+#use std_core::collections::hash_map::hash_map_insert;
+#use std_core::collections::hash_map::hash_map_remove;
+#use std_core::collections::hash_map::hash_map_contains_key;
+#use std_core::collections::hash_map::hash_map_pop_entry;
+#use std_core::collections::hash_map::hash_map_free_empty;
+#use std_core::option::Option;
+#use std_core::io::IO;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_lt;
+#use std_core::primitive::bool::bool;
+#use std_core::primitive::bool::bool_and;
+#use std_core::primitive::bool::true;
+#use std_core::primitive::bool::false;
+#use std_core::collections::hash_map::hash_map_get_clone;
+#use std_core::collections::hash_map::hash_map_clear;
+#use std_core::collections::hash_map::hash_map_free;
+#use std_core::finish::Finish;
+#use std_core::string::String;
+#use std_core::primitive::u8::u8;
+#use std_core::string::string_from_static;
+#use std_core::string::string_free;
+#use std_core::string::string_eq;
+#fn dispose : (pair : Option (String,String)) -> () {
+ #match pair { Option::none _ => (), Option::some _ pair => { #let (k,v) = pair; string_free k; string_free v; }, }
+}
+#fn expect : (value : Option String) -> (text : String) -> bool {
+ #match value { Option::none _ => { string_free text; false }, Option::some _ value => {
+  #let (value,text,equal) = string_eq value text; string_free value; string_free text; equal
+ }, }
+}
+#entrypoint main;
+#fn main : () #with IO {
+ #let m = hash_map_new String String ();
+ #let (m,p) = hash_map_insert String String m (string_from_static "word") (string_from_static "one"); dispose p;
+ #let (m,q,copy) = hash_map_get_clone String String m (string_from_static "word"); string_free q;
+ // Mutate the clone and verify the stored bytes still equal the original.
+ #let good = #match copy { Option::none _ => false, Option::some _ copy => {
+  #let copy = std_core::string::string_from_vec (std_core::primitive::vec::vec_set u8 (std_core::string::string_as_vec copy) 0i32 120u8);
+  expect (Option::some String copy) (string_from_static "xne")
+ }, };
+ #let (m,q,p) = hash_map_get_clone String String m (string_from_static "word"); string_free q;
+ #let same = expect p (string_from_static "one"); #let ok = bool_and good same;
+ #let (m,q,p) = hash_map_get_clone String String m (string_from_static "missing"); string_free q;
+ #let miss = #match p { Option::none _ => true, Option::some _ p => { string_free p; false }, }; #let ok = bool_and ok miss;
+ #let (m,len) = hash_map_len String String m; #let ok = bool_and ok (i32_eq len 1i32);
+ #let (m,p) = hash_map_insert String String m (string_from_static "word") (string_from_static "two"); dispose p;
+ #let (m,q,copy) = hash_map_get_clone String String m (string_from_static "word"); string_free q;
+ #let (m,q,p) = hash_map_remove String String m (string_from_static "word"); string_free q; dispose p;
+ #let (m,p) = hash_map_insert String String m (string_from_static "other") (string_from_static "three"); dispose p;
+ #let (m,capacity) = hash_map_capacity String String m;
+ #let m = hash_map_clear String String m;
+ #let (m,len) = hash_map_len String String m; #let ok = bool_and ok (i32_eq len 0i32);
+ #let (m,after) = hash_map_capacity String String m; #let ok = bool_and ok (i32_eq capacity after);
+ #let (m,p) = hash_map_insert String String m (string_from_static "word") (string_from_static "four"); dispose p;
+ hash_map_free String String m;
+ #let independent = expect copy (string_from_static "two"); #let ok = bool_and ok independent;
+ #let _ <- IO::sys_exit (#if ok {37i32} #else {99i32}); ()
+}

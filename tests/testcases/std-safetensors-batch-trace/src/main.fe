@@ -1,0 +1,165 @@
+#use std_core::io::IO;
+#use std_core::path::pathbuf_new;
+#use std_core::path::pathbuf_push;
+#use std_core::string::string_from_static;
+#use std_core::string::string_free;
+#use std_core::primitive::array::array_get;
+#use std_core::primitive::array::array_len;
+#use std_core::primitive::array::array_free;
+#use std_core::primitive::static_bytes::StaticBytes;
+#use std_core::primitive::f32::f32_eq;
+#use std_core::primitive::i32::i32;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i64::i64_eq;
+#use std_core::primitive::u8::u8_eq;
+#use std_core::result::Result;
+#use std_safetensors::safetensors_read_f32_batch;
+#use std_safetensors::safetensors_f32_batch_free;
+#use std_safetensors::safetensors_f32_batch_len;
+#use std_safetensors::safetensors_f32_batch_get;
+#use std_safetensors::safetensors_f32_tensor_free;
+#use std_safetensors::SafetensorsF32Tensor;
+#use std_safetensors::SafetensorsPayloadError;
+#entrypoint main;
+#fn main : () #with IO {
+    #let path = pathbuf_new 32i32;
+    #let filename = string_from_static "fixture.safetensors";
+    #let (path, filename) = pathbuf_push path filename;
+    string_free filename;
+    #let names = std_safetensors::safetensors_selection_new ();
+    #let names = std_safetensors::safetensors_selection_push names "b";
+    #let names = std_safetensors::safetensors_selection_push names "empty";
+    #let names = std_safetensors::safetensors_selection_push names "a";
+    #let loaded <- safetensors_read_f32_batch path names 3i32;
+    #let code = #match loaded {
+        Result::err _ _ error =>
+            #match error {
+                SafetensorsPayloadError::unexpected_eof => 61i32,
+                SafetensorsPayloadError::trailing_bytes => 62i32,
+                SafetensorsPayloadError::read_failed code =>
+                    #if i32_eq code -5i32 { 63i32 } #else { 68i32 },
+                SafetensorsPayloadError::duplicate_tensor => 64i32,
+                SafetensorsPayloadError::missing_tensor => 65i32,
+                SafetensorsPayloadError::capacity_exceeded => 66i32,
+                _ => 67i32,
+            },
+        Result::ok _ _ batch =>
+            {
+                #let (batch, count) = safetensors_f32_batch_len batch;
+                #let (batch, b) = safetensors_f32_batch_get batch 0i32;
+                #let (batch, copy) = safetensors_f32_batch_get batch 0i32;
+                #let copy_ok = #match copy {
+                    Result::err _ _ _ => false,
+                    Result::ok _ _ tensor =>
+                        {
+                            safetensors_f32_tensor_free tensor;
+                            true
+                        },
+                };
+                #let (batch, empty) = safetensors_f32_batch_get batch 1i32;
+                #let (batch, a) = safetensors_f32_batch_get batch 2i32;
+                #let (batch, invalid) = safetensors_f32_batch_get batch -1i32;
+                #let invalid_ok = #match invalid {
+                    Result::err _ _ error =>
+                        #match error {
+                            SafetensorsPayloadError::invalid_selection => true,
+                            _ => false,
+                        },
+                    Result::ok _ _ tensor =>
+                        {
+                            safetensors_f32_tensor_free tensor;
+                            false
+                        },
+                };
+                #let (batch, invalid_high) = safetensors_f32_batch_get batch count;
+                #let high_ok = #match invalid_high {
+                    Result::err _ _ error =>
+                        #match error {
+                            SafetensorsPayloadError::invalid_selection => true,
+                            _ => false,
+                        },
+                    Result::ok _ _ tensor =>
+                        {
+                            safetensors_f32_tensor_free tensor;
+                            false
+                        },
+                };
+                safetensors_f32_batch_free batch;
+                #let b_ok = #match b {
+                    Result::err _ _ _ => false,
+                    Result::ok _ _ tensor =>
+                        #match tensor {
+                            SafetensorsF32Tensor::tensor name shape values =>
+                                {
+                                    #let (name, n) = array_get name 0i32;
+                                    #let (shape, dim) = array_get shape 0i32;
+                                    #let (values, v) = array_get values 0i32;
+                                    array_free name;
+                                    array_free shape;
+                                    array_free values;
+                                    #if u8_eq n 'b' {
+                                        #if i64_eq dim 1i64 { f32_eq v 3.0f32 } #else { false }
+                                    } #else { false }
+                                },
+                        },
+                };
+                #let empty_ok = #match empty {
+                    Result::err _ _ _ => false,
+                    Result::ok _ _ tensor =>
+                        #match tensor {
+                            SafetensorsF32Tensor::tensor name shape values =>
+                                {
+                                    #let (values, n) = array_len values;
+                                    #let (shape, dim) = array_get shape 0i32;
+                                    array_free name;
+                                    array_free shape;
+                                    array_free values;
+                                    #if i32_eq n 0i32 { i64_eq dim 0i64 } #else { false }
+                                },
+                        },
+                };
+                #let a_ok = #match a {
+                    Result::err _ _ _ => false,
+                    Result::ok _ _ tensor =>
+                        #match tensor {
+                            SafetensorsF32Tensor::tensor name shape values =>
+                                {
+                                    #let (name, n) = array_get name 0i32;
+                                    #let (shape, rank) = array_len shape;
+                                    #let (shape, dim0) = array_get shape 0i32;
+                                    #let (shape, dim1) = array_get shape 1i32;
+                                    #let (values, first) = array_get values 0i32;
+                                    #let (values, second) = array_get values 1i32;
+                                    array_free name;
+                                    array_free shape;
+                                    array_free values;
+                                    #if std_core::primitive::bool::bool_and
+                                        (i32_eq rank 2i32)
+                                        (
+                                            std_core::primitive::bool::bool_and
+                                                (i64_eq dim0 1i64)
+                                                (i64_eq dim1 2i64)
+                                        ) {
+                                        #if u8_eq n 'a' {
+                                            #if f32_eq first 1.0f32 { f32_eq second -2.5f32 } #else {
+                                                false
+                                            }
+                                        } #else { false }
+                                    } #else { false }
+                                },
+                        },
+                };
+                #if i32_eq count 3i32 {
+                    #if std_core::primitive::bool::bool_and copy_ok high_ok {
+                        #if invalid_ok {
+                            #if b_ok {
+                                #if empty_ok { #if a_ok { 42i32 } #else { 1i32 } } #else { 2i32 }
+                            } #else { 3i32 }
+                        } #else { 4i32 }
+                    } #else { 14i32 }
+                } #else { 5i32 }
+            },
+    };
+    #let _ <- IO::sys_exit code;
+    ()
+}

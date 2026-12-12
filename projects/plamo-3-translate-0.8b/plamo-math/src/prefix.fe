@@ -1,0 +1,1202 @@
+#use std_core::option::Option;
+#use std_core::primitive::i32::i32_mod;
+#use std_core::ptx::pack_f16x2;
+#use std_core::ptx::warp_shuffle_xor_f32;
+#use std_core::primitive::i32::i32_from_u32;
+#use std_core::primitive::i64::i64_eq;
+#use std_core::io::IO;
+#use std_core::primitive::array::ArrayVL;
+#use std_core::primitive::array::ArrayVLPTX;
+#use std_core::primitive::bool::bool_not;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_lt;
+#use std_core::primitive::i32::i32_div;
+#use std_core::primitive::i32::i32_sub;
+#use std_core::primitive::f32::f32_from_bits_i32;
+#use std_core::primitive::i32::i32_bits_from_f32;
+#use std_core::primitive::i32::i32_mul;
+#use std_core::ptx::PTX;
+#use std_core::ptx::DeviceView;
+#use std_core::ptx::device_get;
+#use std_core::ptx::device_set;
+#use std_core::ptx::shared_f32;
+#use std_core::ptx::shared_end;
+#use std_core::ptx::ctaid_x;
+#use std_core::ptx::SharedView;
+#use std_core::ptx::shared_get;
+#use std_core::ptx::shared_set;
+#use std_core::ptx::block_barrier;
+#use std_core::primitive::f32::f32_add;
+#use std_core::primitive::f32::f32_sub;
+#use std_core::primitive::f32::f32_mul;
+#use std_core::ptx::tid_x;
+#use plamo-math::Buffer;
+#use plamo-math::prefill_attention::pack_prefix_lane;
+
+#pub #fn padded_rows : (count : i32) -> i32 { i32_mul (i32_div (i32_add count 31i32) 32i32) 32i32 }
+
+// Workspaces own the batch rows exclusively. Only one stage writes each row.
+#pub #type Chunk : Type[0] {
+    #pub chunk : ArrayVLPTX f32 ->
+        ArrayVLPTX f32 ->
+        ArrayVLPTX f32 ->
+        ArrayVLPTX f32 ->
+        ArrayVLPTX f32 ->
+        ArrayVLPTX f32 ->
+        ArrayVLPTX u32 ->
+        ArrayVLPTX f32 ->
+        ArrayVLPTX f32 ->
+        Chunk,
+}
+#type OutputEntries : Type[0] {
+    output_entries : i64 -> i64 -> i64 -> i64 -> bool -> OutputEntries,
+}
+#type OutputModules : Type[0] {
+    output_modules : i64 -> i64 -> i64 -> i64 -> OutputModules,
+}
+#pub #type Entries : Type[0] {
+    entries : i64 ->
+        i64 ->
+        (i64, i64) ->
+        (i64, i64) ->
+        i64 ->
+        (i64, i64) ->
+        i64 ->
+        i64 ->
+        i64 ->
+        i64 ->
+        (i64, bool) ->
+        i64 ->
+        OutputEntries ->
+        Entries,
+}
+#pub #type Modules : Type[0] {
+    modules : i64 ->
+        i64 ->
+        (i64, i64) ->
+        (i64, i64) ->
+        i64 ->
+        (i64, i64) ->
+        i64 ->
+        i64 ->
+        i64 ->
+        i64 ->
+        i64 ->
+        i64 ->
+        OutputModules ->
+        Entries ->
+        Modules,
+}
+#fn check : (status : i32) -> () #with IO {
+    #if bool_not (i32_eq status 0i32) {
+        #let _ <- IO::panic "PLaMo prefill CUDA status";
+    };
+    ()
+}
+#fn alloc : (length : i32) -> ArrayVLPTX f32 #with IO {
+    #let (status, data) <- IO::arrayvlptx_new f32 length;
+    #let _ <- check status;
+    data
+}
+#pub #fn chunk_new : (count : i32) -> Chunk #with IO {
+    #let capacity = padded_rows count;
+    #let tokens <- alloc (i32_mul capacity 1536i32);
+    #let residual <- alloc (i32_mul capacity 1536i32);
+    #let normalized <- alloc (i32_mul capacity 1536i32);
+    #let gate <- alloc (i32_mul capacity 12288i32);
+    #let active <- alloc (i32_mul capacity 2048i32);
+    #let projected <- alloc (i32_mul capacity 1536i32);
+    #let (status, rounded) <- IO::arrayvlptx_new u32 (i32_mul capacity 9216i32);
+    #let _ <- check status;
+    // The largest staged weight is the 12288-by-1536 gate/up matrix,
+    // with two BF16 values per word.
+    #let packed_weights <- alloc 9437184i32;
+    #let qkv <- alloc (i32_mul capacity 2304i32);
+    Chunk::chunk tokens residual normalized gate active projected rounded packed_weights qkv
+}
+#pub #fn chunk_free : (chunk : Chunk) -> () #with IO {
+    #match chunk {
+        Chunk::chunk tokens residual normalized gate active projected rounded packed_weights qkv =>
+            {
+                #let _ <- IO::device_free tokens;
+                #let _ <- IO::device_free residual;
+                #let _ <- IO::device_free normalized;
+                #let _ <- IO::device_free gate;
+                #let _ <- IO::device_free active;
+                #let _ <- IO::device_free projected;
+                #let _ <- IO::device_free rounded;
+                #let _ <- IO::device_free packed_weights;
+                #let _ <- IO::device_free qkv;
+                ()
+            },
+    }
+}
+
+// One CTA stripe per embedding row, with a single ID upload per prefix.
+#fn embed_prefix : (from : DeviceView f32) ->
+    (ids : DeviceView i32) ->
+    (to : DeviceView f32) ->
+    (DeviceView f32, DeviceView i32, DeviceView f32)
+    #with PTX
+{
+    #let row = i32_div ctaid_x 12i32;
+    #let column = i32_add (i32_mul (i32_sub ctaid_x (i32_mul row 12i32)) 128i32) tid_x;
+    #let (ids, id) <- device_get ids row;
+    #let (from, v) <- device_get from (i32_add (i32_mul id 1536i32) column);
+    #let to <- device_set to (i32_add (i32_mul row 1536i32) column) v;
+    (from, ids, to)
+}
+#compile_ptx embed_prefix #to embed_prefix_ptx;
+
+#fn finish_prefix_residual : (down : DeviceView f32) ->
+    (post : DeviceView f32) ->
+    (residual : DeviceView f32) ->
+    (out : DeviceView f32) ->
+    (offset : i32) ->
+    (DeviceView f32, DeviceView f32, DeviceView f32, DeviceView f32)
+    #with PTX
+{
+    #let scratch <- shared_f32 128i32;
+    #let (down, post, residual, out, scratch) <- plamo-math::ptx::norm_add_row
+        down
+        post
+        residual
+        out
+        1536i32
+        (f32_from_bits_i32 offset)
+        ctaid_x
+        scratch;
+    #let _ <- shared_end scratch;
+    (down, post, residual, out)
+}
+#compile_ptx finish_prefix_residual #to finish_prefix_residual_ptx;
+
+#fn get_entry : (m : i64) -> (name : StaticBytes) -> i64 #with IO {
+    #let (status, entry) <- IO::cu_module_get_function m name;
+    #let _ <- check status;
+    entry
+}
+#pub #fn load_for_prefix : (residual : bool) -> (warp_owned : bool) -> Modules #with IO {
+    #let (status, weight_module) <- plamo-math::tensor_ptx::load_pack_prefill_weights ();
+    #let _ <- check status;
+    #let weight_entry <- get_entry weight_module "pack_prefill_weights";
+    #let (status, copy) <- IO::cu_module_load_data embed_prefix_ptx;
+    #let _ <- check status;
+    #let (status, pad) <- plamo-math::tensor_ptx::load_prepare_prefill_qkv ();
+    #let _ <- check status;
+    #let (status, gate_pad_module) <- plamo-math::tensor_ptx::load_prepare_prefill_gate ();
+    #let _ <- check status;
+    #let gate_pad <- get_entry gate_pad_module "prepare_prefill_gate";
+    #let (status, gate_module) <- plamo-math::tensor_ptx::load_prefill_gate ();
+    #let _ <- check status;
+    #let gate_entry <- get_entry gate_module "bf16_mma_prefill_gate";
+    #let (fp16_gate_module, fp16_gate_entry) <- #if residual { (0i64, 0i64) } #else {
+        #let (status, module) <- plamo-math::tensor_ptx::load_fp16_prefill_gate ();
+        #let _ <- check status;
+        #let entry <- get_entry module "fp16_mma_prefill_gate";
+        (module, entry)
+    };
+    #let (status, down_module) <- plamo-math::tensor_ptx::load_prefill_down ();
+    #let _ <- check status;
+    #let down_entry <- get_entry down_module "bf16_mma_prefill_down";
+    #let (fp16_down_module, fp16_down_entry) <- #if residual { (0i64, 0i64) } #else #if warp_owned {
+        #let (status, module) <- plamo-math::tensor_ptx::load_fp16_prefill_down ();
+        #let _ <- check status;
+        #let entry <- get_entry module "fp16_mma_prefill_down";
+        (module, entry)
+    } #else {
+        #let (status, module) <- plamo-math::tensor_ptx::load_fp16_prefill_down_k64 ();
+        #let _ <- check status;
+        #let entry <- get_entry module "fp16_mma_prefill_down_k64";
+        (module, entry)
+    };
+    #let (status, wide) <- plamo-math::tensor_ptx::load_bf16_mma_prefill ();
+    #let _ <- check status;
+    #let (qkv_module, qkv_entry) <- #if residual { (0i64, 0i64) } #else {
+        #let (status, module) <- plamo-math::tensor_ptx::load_fp16_prefill_qkv ();
+        #let _ <- check status;
+        #let entry <- get_entry module "fp16_mma_prefill_qkv";
+        (module, entry)
+    };
+    #let (status, swiglu) <- plamo-math::tensor_ptx::load_swiglu_pack_prefill ();
+    #let _ <- check status;
+    #let (status, finish) <- IO::cu_module_load_data finish_prefix_residual_ptx;
+    #let _ <- check status;
+    #let (status, norm) <- plamo-math::ptx::load_norm_module ();
+    #let _ <- check status;
+    #let ne <- get_entry norm "plamo_kernel_norm";
+    #let (status, prep) <- #if residual { IO::cu_module_load_data prepare_prefix_ptx } #else {
+        IO::cu_module_load_data prepare_prefix_fp16_ptx
+    };
+    #let _ <- check status;
+    #let (status, prefix) <- #if residual { plamo-math::prefill_attention::load_tensor_tile () }
+        #else #if warp_owned { plamo-math::prefill_attention::load_warp_prefill_fp16 () } #else {
+        plamo-math::prefill_attention::load_fp16_tensor_tile ()
+    };
+    #let _ <- check status;
+    #let prepare_entry <- #if residual { get_entry prep "prepare_prefix" } #else {
+        get_entry prep "prepare_prefix_fp16"
+    };
+    #let tile_entry <- #if residual { get_entry prefix "prefill_tile_tensor" } #else #if warp_owned {
+        get_entry prefix "prefill_tile_warp_fp16"
+    } #else { get_entry prefix "prefill_tile_fp16" };
+    #let ce <- get_entry copy "embed_prefix";
+    #let se <- get_entry swiglu "swiglu_pack_prefill";
+    #let fe <- get_entry finish "finish_prefix_residual";
+    #let pe <- get_entry pad "prepare_prefill_qkv";
+    #let we <- get_entry wide "bf16_mma_prefill";
+    #let (status, out_pack) <- #if residual { plamo-math::prefill_output::load_pack residual } #else {
+        (0i32, 0i64)
+    };
+    #let _ <- check status;
+    #let (status, out_weight) <- plamo-math::prefill_output::load_weight ();
+    #let _ <- check status;
+    #let (status, out_norm) <- plamo-math::ptx::load_prefill_residual_mlp_norm ();
+    #let _ <- check status;
+    #let one <- get_entry out_norm "prefill_residual_mlp_norm";
+    #let (status, out_mma) <- plamo-math::prefill_output::load_mma residual;
+    #let _ <- check status;
+    #let ope <- #if residual { get_entry out_pack "pack_output_residual" } #else { 0i64 };
+    #let owe <- get_entry out_weight "pack_output_weight";
+    #let ome <- #if residual { get_entry out_mma "output_residual_mma" } #else {
+        get_entry out_mma "output_fp16_mma"
+    };
+    Modules::modules
+        copy
+        pad
+        (wide, qkv_module)
+        (gate_module, fp16_gate_module)
+        gate_pad_module
+        (down_module, fp16_down_module)
+        swiglu
+        finish
+        norm
+        prep
+        prefix
+        weight_module
+        (OutputModules::output_modules out_pack out_weight out_mma out_norm)
+        (
+            Entries::entries
+                ce
+                pe
+                (we, qkv_entry)
+                (gate_entry, fp16_gate_entry)
+                gate_pad
+                (down_entry, fp16_down_entry)
+                se
+                fe
+                ne
+                prepare_entry
+                (tile_entry, warp_owned)
+                weight_entry
+                (OutputEntries::output_entries ope owe ome one residual)
+        )
+}
+#pub #fn load : (residual : bool) -> Modules #with IO { load_for_prefix residual false }
+#pub #fn entries : (m : Modules) -> (Modules, Entries) {
+    #match m {
+        Modules::modules c p w g gp d s f n pmod xmod wmod omod entries =>
+            (Modules::modules c p w g gp d s f n pmod xmod wmod omod entries, entries),
+    }
+}
+#pub #fn unload : (modules : Modules) -> () #with IO {
+    #match modules {
+        Modules::modules copy pad (wide, qkv_module) (gate_module, fp16_gate_module) gate_pad_module
+            (down_module, fp16_down_module) swiglu finish norm prep prefix weight_module
+            (OutputModules::output_modules out_pack out_weight out_mma out_norm) _ =>
+            {
+                #let s <- IO::cu_module_unload out_norm;
+                #let _ <- check s;
+                #let s <- IO::cu_module_unload out_mma;
+                #let _ <- check s;
+                #let s <- IO::cu_module_unload out_weight;
+                #let _ <- check s;
+                #let _ <- #if i64_eq out_pack 0i64 { () } #else {
+                    #let s <- IO::cu_module_unload out_pack;
+                    check s
+                };
+                #let s <- IO::cu_module_unload weight_module;
+                #let _ <- check s;
+                #let s <- IO::cu_module_unload prefix;
+                #let _ <- check s;
+                #let s <- IO::cu_module_unload prep;
+                #let _ <- check s;
+                #let s <- IO::cu_module_unload norm;
+                #let _ <- check s;
+                #let s <- IO::cu_module_unload finish;
+                #let _ <- check s;
+                #let s <- IO::cu_module_unload swiglu;
+                #let _ <- check s;
+                #let _ <- #if i64_eq fp16_down_module 0i64 { () } #else {
+                    #let s <- IO::cu_module_unload fp16_down_module;
+                    check s
+                };
+                #let s <- IO::cu_module_unload down_module;
+                #let _ <- check s;
+                #let s <- IO::cu_module_unload gate_pad_module;
+                #let _ <- check s;
+                #let _ <- #if i64_eq fp16_gate_module 0i64 { () } #else {
+                    #let s <- IO::cu_module_unload fp16_gate_module;
+                    check s
+                };
+                #let s <- IO::cu_module_unload gate_module;
+                #let _ <- check s;
+                #let _ <- #if i64_eq qkv_module 0i64 { () } #else {
+                    #let s <- IO::cu_module_unload qkv_module;
+                    check s
+                };
+                #let s <- IO::cu_module_unload wide;
+                #let _ <- check s;
+                #let s <- IO::cu_module_unload pad;
+                #let _ <- check s;
+                #let s <- IO::cu_module_unload copy;
+                #let _ <- check s;
+                ()
+            },
+    }
+}
+
+#pub #fn embed : (chunk : Chunk) ->
+    (embedding : Buffer) ->
+    (ids : ArrayVL i32) ->
+    (count : i32) ->
+    (e : Entries) ->
+    (Chunk, Buffer, ArrayVL i32)
+    #with IO
+{
+    #match (chunk, embedding, e) {
+        (
+            Chunk::chunk tokens y z gate active projected scratch packed_weights qkv,
+            Buffer::buffer n embedding,
+            Entries::entries copy _ _ _ _ _ _ _ _ _ _ _ _
+        ) =>
+            {
+                #let (status, device_ids) <- IO::arrayvlptx_new i32 count;
+                #let _ <- check status;
+                #let (ids, device_ids, status) <- IO::arrayvl_to_ptx ids device_ids count;
+                #let _ <- check status;
+                #let ((embedding, device_ids, tokens), status) <-
+                    IO::cu_launch_loaded_sequence1_wait
+                        embed_prefix
+                        copy
+                        (embedding, device_ids, tokens)
+                        (i32_mul count 12i32)
+                        128i32
+                        1i32
+                        1i32
+                        true;
+                #let _ <- check status;
+                #let _ <- IO::device_free device_ids;
+                (
+                    Chunk::chunk tokens y z gate active projected scratch packed_weights qkv,
+                    Buffer::buffer n embedding,
+                    ids
+                )
+            },
+    }
+}
+// The vocabulary head needs only the last residual after the final layer.
+#pub #fn split_last : (chunk : Chunk) -> (count : i32) -> (slice_entry : i64) -> (Buffer, Chunk)
+    #with IO
+{
+    #match chunk {
+        Chunk::chunk tokens y z gate active projected rounded packed_weights qkv =>
+            {
+                #let result <- alloc 1536i32;
+                #let start = i32_mul (i32_sub count 1i32) 1536i32;
+                #let total = i32_mul count 1536i32;
+                #let ((tokens, result, _, _, _, _), status) <- IO::cu_launch_loaded
+                    plamo-math::inference_ptx::slice
+                    slice_entry
+                    (tokens, result, 1i32, total, start, 1536i32)
+                    12i32
+                    1i32
+                    1i32
+                    128i32
+                    1i32
+                    1i32;
+                #let _ <- check status;
+                (
+                    Buffer::buffer 1536i32 result,
+                    Chunk::chunk tokens y z gate active projected rounded packed_weights qkv
+                )
+            },
+    }
+}
+
+#pub #fn take_last : (chunk : Chunk) -> (count : i32) -> (slice_entry : i64) -> Buffer #with IO {
+    #let (result, chunk) <- split_last chunk count slice_entry;
+    #let _ <- chunk_free chunk;
+    result
+}
+
+#fn mma_grid : (capacity : i32) -> (width : i32) -> i32 {
+    i32_mul (i32_div capacity 16i32) (i32_div width 16i32)
+}
+
+#pub #fn project_qkv : (chunk : Chunk) ->
+    (pre : Buffer) ->
+    (weight : ArrayVLPTX u32) ->
+    (count : i32) ->
+    (layer : i32) ->
+    (e : Entries) ->
+    (Chunk, Buffer, ArrayVLPTX u32)
+    #with IO
+{
+    #match (chunk, pre, e) {
+        (
+            Chunk::chunk tokens y z gate active projected scratch packed_weights qkv,
+            Buffer::buffer n pre,
+            Entries::entries _ pad (mma, mma_fp16) _ _ _ _ _ norm _ _ _
+                (OutputEntries::output_entries _ _ _ _ residual)
+        ) =>
+            {
+                #let ((tokens, pre, z, _, _, _, _), status) <- IO::cu_launch_loaded_sequence1_wait
+                    plamo-math::ptx::plamo_kernel_norm
+                    norm
+                    (
+                        tokens,
+                        pre,
+                        z,
+                        (i32_bits_from_f32 0.000001f32),
+                        (i32_bits_from_f32 1.0f32),
+                        count,
+                        1536i32
+                    )
+                    count
+                    128i32
+                    1i32
+                    1i32
+                    false;
+                #let _ <- check status;
+                // Rounding QKV activations to one FP16 term can move logits outside the
+                // diagnostic tolerance. The compensated path retains three BF16 terms
+                // in the first layer and two in the remaining layers.
+                #let fp16 = #if residual { 0i32 } #else { 1i32 };
+                #let mode = #if i32_eq fp16 1i32 { 2i32 } #else #if i32_eq layer 0i32 { 1i32 } #else {
+                    0i32
+                };
+                #let size = i32_mul count 1536i32;
+                #let capacity = padded_rows count;
+                #let padded = i32_mul capacity 1536i32;
+                #let input_blocks = i32_div padded 256i32;
+                #let ((z, weight, scratch, packed_weights, _, _, _, _), status) <-
+                    IO::cu_launch_loaded_sequence1_wait
+                        plamo-math::tensor_ptx::prepare_prefill_qkv
+                        pad
+                        (
+                            z,
+                            weight,
+                            scratch,
+                            packed_weights,
+                            size,
+                            (i32_div padded 2i32),
+                            mode,
+                            input_blocks
+                        )
+                        (i32_add input_blocks 3456i32)
+                        128i32
+                        1i32
+                        1i32
+                        false;
+                #let _ <- check status;
+                #let (scratch, packed_weights, qkv, status) <- #if i32_eq fp16 1i32 {
+                    #let ((scratch, packed_weights, qkv, _), s) <-
+                        IO::cu_launch_loaded_sequence1_wait
+                            plamo-math::tensor_ptx::fp16_mma_prefill_qkv
+                            mma_fp16
+                            (scratch, packed_weights, qkv, capacity)
+                            (i32_mul (i32_div (i32_add capacity 63i32) 64i32) 18i32)
+                            128i32
+                            1i32
+                            1i32
+                            false;
+                    (scratch, packed_weights, qkv, s)
+                } #else {
+                    #let ((scratch, packed_weights, qkv, _, _, _, _), s) <-
+                        IO::cu_launch_loaded_sequence1_wait
+                            plamo-math::tensor_ptx::bf16_mma_prefill
+                            mma
+                            (scratch, packed_weights, qkv, 2304i32, 1536i32, capacity, mode)
+                            (i32_mul (i32_div capacity 32i32) 36i32)
+                            128i32
+                            1i32
+                            1i32
+                            false;
+                    (scratch, packed_weights, qkv, s)
+                };
+                #let _ <- check status;
+                (
+                    Chunk::chunk tokens y z gate active projected scratch packed_weights qkv,
+                    Buffer::buffer n pre,
+                    weight
+                )
+            },
+    }
+}
+#fn launch_fp16_gate : (x : ArrayVLPTX u32) ->
+    (w : ArrayVLPTX f32) ->
+    (gate : ArrayVLPTX f32) ->
+    (capacity : i32) ->
+    (entry : i64) ->
+    (ArrayVLPTX u32, ArrayVLPTX f32, ArrayVLPTX f32)
+    #with IO
+{
+    #let ((x, w, gate, _), s) <- IO::cu_launch_loaded_sequence1_wait
+        plamo-math::tensor_ptx::fp16_mma_prefill_gate
+        entry
+        (x, w, gate, capacity)
+        (i32_mul (i32_div (i32_add capacity 63i32) 64i32) 96i32)
+        128i32
+        1i32
+        1i32
+        false;
+    #let _ <- check s;
+    (x, w, gate)
+}
+
+#fn stage_down_weights : (src : ArrayVLPTX u32) ->
+    (dst : ArrayVLPTX f32) ->
+    (entry : i64) ->
+    (fp16 : i32) ->
+    (ArrayVLPTX u32, ArrayVLPTX f32)
+    #with IO
+{
+    #let ((src, dst, _, _), s) <- IO::cu_launch_loaded_sequence1_wait
+        plamo-math::tensor_ptx::pack_prefill_weights
+        entry
+        (src, dst, 3072i32, fp16)
+        9216i32
+        128i32
+        1i32
+        1i32
+        false;
+    #let _ <- check s;
+    (src, dst)
+}
+#fn launch_fp16_down : (x : ArrayVLPTX u32) ->
+    (w : ArrayVLPTX f32) ->
+    (out : ArrayVLPTX f32) ->
+    (capacity : i32) ->
+    (entry : i64) ->
+    (ArrayVLPTX u32, ArrayVLPTX f32, ArrayVLPTX f32)
+    #with IO
+{
+    #let ((x, w, out, _), s) <- IO::cu_launch_loaded_sequence1_wait
+        plamo-math::tensor_ptx::fp16_mma_prefill_down
+        entry
+        (x, w, out, capacity)
+        (i32_mul (i32_div (i32_add capacity 63i32) 64i32) 12i32)
+        128i32
+        1i32
+        1i32
+        false;
+    #let _ <- check s;
+    (x, w, out)
+}
+
+#pub #fn mlp_with_weight_cache : (chunk : Chunk) ->
+    (g : ArrayVLPTX u32) ->
+    (d : ArrayVLPTX u32) ->
+    (post : Buffer) ->
+    (e : Entries) ->
+    (count : i32) ->
+    (layer : i32) ->
+    (cache : Option (ArrayVLPTX f32)) ->
+    (down_cache : Option (ArrayVLPTX f32)) ->
+    (
+        Chunk,
+        ArrayVLPTX u32,
+        ArrayVLPTX u32,
+        Buffer,
+        Option (ArrayVLPTX f32),
+        Option (ArrayVLPTX f32)
+    )
+    #with IO
+{
+    #match (chunk, post, e) {
+        (
+            Chunk::chunk tokens y z gate active projected scratch packed_weights qkv,
+            Buffer::buffer n post,
+            Entries::entries _ _ _ (gate_mma, fp16_gate_mma) gate_pack (down_mma, fp16_down_mma)
+                swiglu finish _ _ _ weight_pack (OutputEntries::output_entries _ _ _ _ residual)
+        ) =>
+            {
+                // FP16 gate/up and down can move logits past the BF16 tolerance even
+                // when the selected tokens agree, including in the second and last layers.
+                // Residual mode keeps the original BF16 path for strict logit checks,
+                // including the three-component down projection in layer 1.
+                #let mode = #if residual { #if i32_eq layer 0i32 { 1i32 } #else { 0i32 } } #else {
+                    2i32
+                };
+                #let fp16 = #if i32_eq mode 2i32 { 1i32 } #else { 0i32 };
+                #let hidden = i32_mul count 1536i32;
+                #let capacity = padded_rows count;
+                #let padded = i32_mul capacity 1536i32;
+                #let inner = i32_mul capacity 6144i32;
+                #let input_blocks = i32_div padded 256i32;
+                #let (cache, repack) = #match cache {
+                    Option::none _ => (Option::none (ArrayVLPTX f32), true),
+                    Option::some _ cached => (Option::some (ArrayVLPTX f32) cached, residual),
+                };
+                #let prep_grid = #if repack { i32_add input_blocks 18432i32 } #else {
+                    input_blocks
+                };
+                #let ((z, g, scratch, packed_weights, _, _, _, _), s) <-
+                    IO::cu_launch_loaded_sequence1_wait
+                        plamo-math::tensor_ptx::prepare_prefill_gate
+                        gate_pack
+                        (
+                            z,
+                            g,
+                            scratch,
+                            packed_weights,
+                            hidden,
+                            (i32_div padded 2i32),
+                            fp16,
+                            input_blocks
+                        )
+                        prep_grid
+                        128i32
+                        1i32
+                        1i32
+                        false;
+                #let _ <- check s;
+                #let (scratch, packed_weights, gate, cache) <- #if i32_eq fp16 1i32 {
+                    #match cache {
+                        Option::none _ =>
+                            {
+                                #let (scratch, packed_weights, gate) <- launch_fp16_gate
+                                    scratch
+                                    packed_weights
+                                    gate
+                                    capacity
+                                    fp16_gate_mma;
+                                (scratch, packed_weights, gate, Option::none (ArrayVLPTX f32))
+                            },
+                        Option::some _ cached =>
+                            {
+                                #let (scratch, cached, gate) <- launch_fp16_gate
+                                    scratch
+                                    cached
+                                    gate
+                                    capacity
+                                    fp16_gate_mma;
+                                (
+                                    scratch,
+                                    packed_weights,
+                                    gate,
+                                    Option::some (ArrayVLPTX f32) cached
+                                )
+                            },
+                    }
+                } #else {
+                    #let ((scratch, packed_weights, gate, _), s) <-
+                        IO::cu_launch_loaded_sequence1_wait
+                            plamo-math::tensor_ptx::bf16_mma_prefill_gate
+                            gate_mma
+                            (scratch, packed_weights, gate, capacity)
+                            (i32_mul (i32_div capacity 32i32) 192i32)
+                            128i32
+                            1i32
+                            1i32
+                            false;
+                    #let _ <- check s;
+                    (scratch, packed_weights, gate, cache)
+                };
+                // The FP16 gate writes FP16 SwiGLU directly into a separate scratch plane.
+                #let (gate, scratch) <- #if i32_eq fp16 1i32 { (gate, scratch) } #else {
+                    #let ((gate, scratch, _, _), s) <- IO::cu_launch_loaded_sequence1_wait
+                        plamo-math::tensor_ptx::swiglu_pack_prefill
+                        swiglu
+                        (gate, scratch, (i32_div inner 2i32), mode)
+                        (i32_div inner 256i32)
+                        128i32
+                        1i32
+                        1i32
+                        false;
+                    #let _ <- check s;
+                    (gate, scratch)
+                };
+                #let (scratch, d, packed_weights, projected, down_cache) <- #if residual {
+                    #let (d, packed_weights) <- stage_down_weights
+                        d
+                        packed_weights
+                        weight_pack
+                        fp16;
+                    #let output_tiles = #if i32_eq mode 1i32 { 192i32 } #else { 96i32 };
+                    #let ((scratch, packed_weights, projected, _, _), s) <-
+                        IO::cu_launch_loaded_sequence1_wait
+                            plamo-math::tensor_ptx::bf16_mma_prefill_down
+                            down_mma
+                            (scratch, packed_weights, projected, capacity, mode)
+                            (i32_mul (i32_div capacity 32i32) output_tiles)
+                            32i32
+                            1i32
+                            1i32
+                            false;
+                    #let _ <- check s;
+                    (scratch, d, packed_weights, projected, down_cache)
+                } #else {
+                    #match down_cache {
+                        Option::none _ =>
+                            {
+                                #let (d, packed_weights) <- stage_down_weights
+                                    d
+                                    packed_weights
+                                    weight_pack
+                                    fp16;
+                                #let (scratch, packed_weights, projected) <- launch_fp16_down
+                                    scratch
+                                    packed_weights
+                                    projected
+                                    capacity
+                                    fp16_down_mma;
+                                (
+                                    scratch,
+                                    d,
+                                    packed_weights,
+                                    projected,
+                                    Option::none (ArrayVLPTX f32)
+                                )
+                            },
+                        Option::some _ cached =>
+                            {
+                                #let (scratch, cached, projected) <- launch_fp16_down
+                                    scratch
+                                    cached
+                                    projected
+                                    capacity
+                                    fp16_down_mma;
+                                (
+                                    scratch,
+                                    d,
+                                    packed_weights,
+                                    projected,
+                                    Option::some (ArrayVLPTX f32) cached
+                                )
+                            },
+                    }
+                };
+                // Keep layer work queued on the default stream. The final slice waits.
+                #let ((projected, post, y, tokens, _), s) <- IO::cu_launch_loaded_sequence1_wait
+                    finish_prefix_residual
+                    finish
+                    (projected, post, y, tokens, (i32_bits_from_f32 0.08944271909999159f32))
+                    count
+                    128i32
+                    1i32
+                    1i32
+                    false;
+                #let _ <- check s;
+                (
+                    Chunk::chunk tokens y z gate active projected scratch packed_weights qkv,
+                    g,
+                    d,
+                    Buffer::buffer n post,
+                    cache,
+                    down_cache
+                )
+            },
+    }
+}
+
+// Consume every context row after causal attention has filled the prefix.
+#pub #fn project_attention : (chunk : Chunk) ->
+    (weight : ArrayVLPTX u32) ->
+    (post : Buffer) ->
+    (pre_mlp : Buffer) ->
+    (count : i32) ->
+    (e : Entries) ->
+    (Chunk, ArrayVLPTX u32, Buffer, Buffer)
+    #with IO
+{
+    #match (chunk, post, pre_mlp, e) {
+        (
+            Chunk::chunk tokens y z gate active projected scratch packed_weights qkv,
+            Buffer::buffer pn post,
+            Buffer::buffer mn pre_mlp,
+            Entries::entries _ _ _ _ _ _ _ _ _ _ _ _
+                (OutputEntries::output_entries pack weight_pack mma norm residual)
+        ) =>
+            {
+                #let capacity = padded_rows count;
+                #let words = i32_mul capacity 1024i32;
+                // The default attention already wrote FP16 pairs into gate.
+                #let (gate, scratch) <- #if residual {
+                    #let ((gate, scratch, _, _), s) <- IO::cu_launch_loaded_sequence1_wait
+                        plamo-math::prefill_output::pack_output_residual
+                        pack
+                        (gate, scratch, count, words)
+                        (i32_div capacity 16i32)
+                        128i32
+                        1i32
+                        1i32
+                        false;
+                    #let _ <- check s;
+                    (gate, scratch)
+                } #else { (gate, scratch) };
+                #let ((weight, packed_weights), s) <- IO::cu_launch_loaded_sequence1_wait
+                    plamo-math::prefill_output::pack_output_weight
+                    weight_pack
+                    (weight, packed_weights)
+                    3072i32
+                    128i32
+                    1i32
+                    1i32
+                    false;
+                #let _ <- check s;
+                #let grid = mma_grid capacity 1536i32;
+                #let (gate, scratch, packed_weights, projected, s) <- #if residual {
+                    #let ((scratch, packed_weights, projected, _), s) <-
+                        IO::cu_launch_loaded_sequence1_wait
+                            plamo-math::prefill_output::output_residual_mma
+                            mma
+                            (scratch, packed_weights, projected, capacity)
+                            grid
+                            32i32
+                            1i32
+                            1i32
+                            false;
+                    (gate, scratch, packed_weights, projected, s)
+                } #else {
+                    #let grid = i32_mul (i32_div (i32_add capacity 63i32) 64i32) 12i32;
+                    #let ((gate, packed_weights, projected, _), s) <-
+                        IO::cu_launch_loaded_sequence1_wait
+                            plamo-math::prefill_output::output_fp16_mma
+                            mma
+                            (gate, packed_weights, projected, capacity)
+                            grid
+                            128i32
+                            1i32
+                            1i32
+                            false;
+                    (gate, scratch, packed_weights, projected, s)
+                };
+                #let _ <- check s;
+                #let ((projected, post, tokens, y, pre_mlp, z), s) <-
+                    IO::cu_launch_loaded_sequence1_wait
+                        plamo-math::ptx::prefill_residual_mlp_norm
+                        norm
+                        (projected, post, tokens, y, pre_mlp, z)
+                        count
+                        128i32
+                        1i32
+                        1i32
+                        false;
+                #let _ <- check s;
+                (
+                    Chunk::chunk tokens y z gate active projected scratch packed_weights qkv,
+                    weight,
+                    Buffer::buffer pn post,
+                    Buffer::buffer mn pre_mlp
+                )
+            },
+    }
+}
+
+// Q/K normalization writes each lane to shared memory as well as returning
+// its value. RoPE then reads the normalized lane from the other half.
+#fn rotate_prefix_lane : (lanes : SharedView f32) ->
+    (table : DeviceView f32) ->
+    (row : i32) ->
+    (SharedView f32, DeviceView f32, f32)
+    #with PTX
+{
+    #let _ <- block_barrier ();
+    #let low = i32_lt tid_x 64i32;
+    #let column = #if low { tid_x } #else { i32_sub tid_x 64i32 };
+    #let (lanes, a) <- shared_get lanes column;
+    #let (lanes, b) <- shared_get lanes (i32_add column 64i32);
+    #let index = i32_add (i32_mul row 128i32) column;
+    #let (table, c) <- device_get table index;
+    #let (table, s) <- device_get table (i32_add index 64i32);
+    #let value = #if low { f32_sub (f32_mul a c) (f32_mul b s) } #else {
+        f32_add (f32_mul b c) (f32_mul a s)
+    };
+    (lanes, table, value)
+}
+
+#fn prepare_prefix_body : (qkv : DeviceView f32) ->
+    (qw : DeviceView f32) ->
+    (kw : DeviceView f32) ->
+    (q : DeviceView f32) ->
+    (k : DeviceView f32) ->
+    (v : DeviceView f32) ->
+    (table : DeviceView f32) ->
+    (kr : DeviceView f32) ->
+    (packed_k : DeviceView f32) ->
+    (scratch : SharedView f32) ->
+    (fast : bool) ->
+    (count : i32) ->
+    (
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        SharedView f32
+    )
+    #with PTX
+{
+    #let row = i32_div ctaid_x 18i32;
+    #let head = i32_sub ctaid_x (i32_mul row 18i32);
+    #let key = i32_mul row 128i32;
+    #let projection = i32_add (i32_mul row 18i32) head;
+    #let (qkv, qw, kw, q, k, v, table, kr, packed_k, scratch) <- #if i32_lt head 16i32 {
+        #let (qkv, qw, scratch, normalized) <- plamo-math::ptx::attention_normalized_lane
+            qkv
+            qw
+            projection
+            scratch;
+        #let _ <- block_barrier ();
+        #let scratch <- shared_set scratch tid_x normalized;
+        #let qbase = i32_mul (i32_add (i32_mul row 16i32) head) 128i32;
+        #let (scratch, table, value) <- rotate_prefix_lane scratch table row;
+        #let q <- #if fast {
+            #let other <- warp_shuffle_xor_f32 value 1i32;
+            #if i32_eq (i32_mod tid_x 2i32) 0i32 {
+                #let packed <- pack_f16x2 value other;
+                device_set
+                    q
+                    (i32_add (i32_div qbase 2i32) (i32_div tid_x 2i32))
+                    (f32_from_bits_i32 (i32_from_u32 packed))
+            } #else { q }
+        } #else {
+            #let packed <- pack_prefix_lane value;
+            device_set q (i32_add qbase tid_x) packed
+        };
+        (qkv, qw, kw, q, k, v, table, kr, packed_k, scratch)
+    } #else #if i32_eq head 16i32 {
+        #let (qkv, kw, scratch, normalized) <- plamo-math::ptx::attention_normalized_lane
+            qkv
+            kw
+            projection
+            scratch;
+        #let _ <- block_barrier ();
+        #let scratch <- shared_set scratch tid_x normalized;
+        #let k <- device_set k (i32_add key tid_x) normalized;
+        #let (scratch, table, value) <- rotate_prefix_lane scratch table row;
+        #let kr <- device_set kr (i32_add key tid_x) value;
+        #let packed_k <- #if fast {
+            #let other <- warp_shuffle_xor_f32 value 1i32;
+            #if i32_eq (i32_mod tid_x 2i32) 0i32 {
+                #let packed <- pack_f16x2 value other;
+                device_set
+                    packed_k
+                    (i32_add (i32_mul key 2i32) (i32_div tid_x 2i32))
+                    (f32_from_bits_i32 (i32_from_u32 packed))
+            } #else { packed_k }
+        } #else {
+            #let packed <- pack_prefix_lane value;
+            device_set packed_k (i32_add (i32_mul key 2i32) tid_x) packed
+        };
+        (qkv, qw, kw, q, k, v, table, kr, packed_k, scratch)
+    } #else {
+        #let (qkv, value) <- device_get qkv (i32_add (i32_mul projection 128i32) tid_x);
+        #let v <- device_set v (i32_add key tid_x) value;
+        #let packed_at = i32_add (i32_add (i32_mul key 2i32) 128i32) tid_x;
+        #let (qkv, packed_k) <- #if fast {
+            // Store one 32-bit pair per channel. The earlier token owns the pair.
+            #if i32_eq (i32_mod row 2i32) 0i32 {
+                #let (qkv, other) <- #if i32_lt (i32_add row 1i32) count {
+                    device_get qkv (i32_add (i32_mul (i32_add projection 18i32) 128i32) tid_x)
+                } #else { (qkv, value) };
+                #let packed <- pack_f16x2 value other;
+                #let packed_k <- device_set
+                    packed_k
+                    packed_at
+                    (f32_from_bits_i32 (i32_from_u32 packed));
+                (qkv, packed_k)
+            } #else { (qkv, packed_k) }
+        } #else {
+            #let packed <- pack_prefix_lane value;
+            #let packed_k <- device_set packed_k packed_at packed;
+            (qkv, packed_k)
+        };
+        (qkv, qw, kw, q, k, v, table, kr, packed_k, scratch)
+    };
+    (qkv, qw, kw, q, k, v, table, kr, packed_k, scratch)
+}
+#fn prepare_prefix : (qkv : DeviceView f32) ->
+    (qw : DeviceView f32) ->
+    (kw : DeviceView f32) ->
+    (q : DeviceView f32) ->
+    (k : DeviceView f32) ->
+    (v : DeviceView f32) ->
+    (table : DeviceView f32) ->
+    (kr : DeviceView f32) ->
+    (packed_k : DeviceView f32) ->
+    (
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32
+    )
+    #with PTX
+{
+    #let scratch <- shared_f32 128i32;
+    #let (qkv, qw, kw, q, k, v, table, kr, packed_k, scratch) <- prepare_prefix_body
+        qkv
+        qw
+        kw
+        q
+        k
+        v
+        table
+        kr
+        packed_k
+        scratch
+        false
+        0i32;
+    #let _ <- shared_end scratch;
+    (qkv, qw, kw, q, k, v, table, kr, packed_k)
+}
+#compile_ptx prepare_prefix #to prepare_prefix_ptx #with sm_80 #block_x 128;
+#fn prepare_prefix_fp16 : (qkv : DeviceView f32) ->
+    (qw : DeviceView f32) ->
+    (kw : DeviceView f32) ->
+    (q : DeviceView f32) ->
+    (k : DeviceView f32) ->
+    (v : DeviceView f32) ->
+    (table : DeviceView f32) ->
+    (kr : DeviceView f32) ->
+    (packed_k : DeviceView f32) ->
+    (count : i32) ->
+    (
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32
+    )
+    #with PTX
+{
+    #let scratch <- shared_f32 128i32;
+    #let (qkv, qw, kw, q, k, v, table, kr, packed_k, scratch) <- prepare_prefix_body
+        qkv
+        qw
+        kw
+        q
+        k
+        v
+        table
+        kr
+        packed_k
+        scratch
+        true
+        count;
+    #let _ <- shared_end scratch;
+    (qkv, qw, kw, q, k, v, table, kr, packed_k)
+}
+#compile_ptx prepare_prefix_fp16 #to prepare_prefix_fp16_ptx #with sm_80 #block_x 128;
+#pub #fn attend_prefix : (chunk : Chunk) ->
+    (qw : Buffer) ->
+    (kw : Buffer) ->
+    (k : Buffer) ->
+    (v : Buffer) ->
+    (table : Buffer) ->
+    (kr : Buffer) ->
+    (count : i32) ->
+    (e : Entries) ->
+    (Chunk, Buffer, Buffer, Buffer, Buffer, Buffer, Buffer)
+    #with IO
+{
+    #match (chunk, qw, kw, k, v, table, kr, e) {
+        (
+            Chunk::chunk tokens y z gate active projected rounded packed_weights qkv,
+            Buffer::buffer qn qw,
+            Buffer::buffer kn kw,
+            Buffer::buffer ks k,
+            Buffer::buffer vs v,
+            Buffer::buffer tn table,
+            Buffer::buffer rs kr,
+            Entries::entries _ _ _ _ _ _ _ _ _ prepare (tile, warp_owned) _
+                (OutputEntries::output_entries _ _ _ _ residual)
+        ) =>
+            {
+                // Keep FP32 K/V for decode. During prefill the projection workspace holds
+                // packed K for each token and packed V for each pair of tokens in FP16 mode.
+                #let ((qkv, qw, kw, active, k, v, table, kr, projected), s) <- #if residual {
+                    IO::cu_launch_loaded_sequence1_wait
+                        prepare_prefix
+                        prepare
+                        (qkv, qw, kw, active, k, v, table, kr, projected)
+                        (i32_mul count 18i32)
+                        128i32
+                        1i32
+                        1i32
+                        false
+                } #else {
+                    #let ((qkv, qw, kw, active, k, v, table, kr, projected, _), s) <-
+                        IO::cu_launch_loaded_sequence1_wait
+                            prepare_prefix_fp16
+                            prepare
+                            (qkv, qw, kw, active, k, v, table, kr, projected, count)
+                            (i32_mul count 18i32)
+                            128i32
+                            1i32
+                            1i32
+                            false;
+                    ((qkv, qw, kw, active, k, v, table, kr, projected), s)
+                };
+                #let _ <- check s;
+                #let blocks = i32_mul (i32_div (i32_add count 3i32) 4i32) 4i32;
+                #let ((active, projected, gate, _), s) <- #if residual {
+                    IO::cu_launch_loaded_sequence1_wait
+                        plamo-math::prefill_attention::prefill_tile_tensor
+                        tile
+                        (active, projected, gate, count)
+                        blocks
+                        128i32
+                        1i32
+                        1i32
+                        false
+                } #else #if warp_owned {
+                    IO::cu_launch_loaded_sequence1_wait
+                        plamo-math::prefill_attention::prefill_tile_warp_fp16
+                        tile
+                        (active, projected, gate, count)
+                        (i32_div (padded_rows count) 2i32)
+                        128i32
+                        1i32
+                        1i32
+                        false
+                } #else {
+                    IO::cu_launch_loaded_sequence1_wait
+                        plamo-math::prefill_attention::prefill_tile_fp16
+                        tile
+                        (active, projected, gate, count)
+                        (padded_rows count)
+                        128i32
+                        1i32
+                        1i32
+                        false
+                };
+                #let _ <- check s;
+                (
+                    Chunk::chunk tokens y z gate active projected rounded packed_weights qkv,
+                    Buffer::buffer qn qw,
+                    Buffer::buffer kn kw,
+                    Buffer::buffer ks k,
+                    Buffer::buffer vs v,
+                    Buffer::buffer tn table,
+                    Buffer::buffer rs kr
+                )
+            },
+    }
+}

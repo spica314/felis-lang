@@ -1,0 +1,6 @@
+{
+    "name": "rc-array-reject-rc-reuse",
+    "felis-bin-entrypoints": [
+        "src/rc-array-reject-rc-reuse.fe"
+    ]
+}

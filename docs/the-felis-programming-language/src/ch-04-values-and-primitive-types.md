@@ -1,6 +1,6 @@
 # Values and Primitive Types
 
-Felis provides primitive types such as `i32`, `i64`, `f32`, `u8`, `bool`, `()`, `Array`, and `ArrayVL`.
+Felis provides primitive types such as `i32`, `i64`, `u32`, `u64`, `f32`, `u8`, `bool`, `()`, `Array`, and `ArrayVL`.
 
 ## Integers
 
@@ -43,7 +43,23 @@ Arithmetic operations are standard library functions.
 #let x5 : i32 = i32_mod x4 80i32;
 ```
 
-`i64` and `u8` provide the same style of operations, such as `i64_add` and `u8_add`.
+`i64` and `u8` provide the same style of arithmetic, such as `i64_add` and `u8_add`.
+The i64 module also exports `i64_xor`, `i64_shl`, and `i64_shr`, each taking two
+i64 values and returning i64. They operate on all 64 bits; right shift uses
+zero fill. On CPU and PTX the shift count is masked to its low 6 bits, so 64
+means no shift and -1 means 63. This does not change existing i32 shifts.
+
+### Unsigned integers
+
+`u32` and `u64` are distinct unsigned Copy types. Write `4294967295u32` or
+`18446744073709551615u64`; hexadecimal suffixes work too. Negative and out-of-range
+unsigned literals are rejected. Import operations from
+`std_core::primitive::u32` or `u64`; there are no implicit mixed integer operations.
+Their add/subtract/multiply wrap at their width, right shifts fill with zeros,
+and shift counts use their low 5/6 bits. Explicit integer conversions preserve
+or truncate bits and extend signed/unsigned inputs according to their source
+signedness. Evaluated division by zero is fatal. See the
+[complete unsigned contracts](reference/standard-library.md#unsigned-3264-bit-integers).
 
 ## Floating-Point Numbers
 
@@ -68,7 +84,8 @@ fractional part.
 #let large : bool = f32_gt half 5.0f32;
 ```
 
-Primitive conversion functions convert between `f32` and integer types.
+Primitive conversion functions convert between `f32` and the supported signed
+integer and u8 types. u32/u64 conversions with f32 are unavailable.
 
 ```felis
 #use std_core::primitive::f32::f32_from_i32;
@@ -164,12 +181,25 @@ Elements are evaluated and saved once, from left to right.
 
 Tuple types match structurally by arity, order, and element types, with no implicit
 conversion or flattening. Struct elements still use nominal type identity.
-Supported elements are unit, `i32`, `i64`, `f32`, `u8`, `bool`, nested tuples, and
-finite ordinary structs containing only these types. Struct fields can themselves
-be tuples. References, arrays, ArrayVL, RC values, ADTs, functions, device storage,
-cyclic layouts, and unresolved types are outside this boundary.
+Tuples can carry scalars, ordinary structs, ADTs, and owned resources accepted by
+the target. `(ArrayVL i32, i32)` is the owner-return shape used throughout this
+book. A tuple is Copy exactly when its elements are structurally Copy; putting
+an array or Rc in it makes the tuple linear. Returning `(owner, result)` transfers
+one owner; it does not duplicate storage. Nominal structs retain their declared
+identity even when their fields match another struct.
 
-Use a typed `#let` pattern to extract elements, including from a tuple previously
-bound to a single name. Numeric projections such as `.0` and tuple match patterns
-are not supported. Tuples introduce no general Copy, borrowing, or resource
-management rule.
+Use an inferred or annotated `#let` pattern to extract elements. Numeric
+projections such as `.0` are rejected on the current
+public path. Use named field access for Copy structs and complete binding
+patterns when taking apart an owned struct.
+
+## Numeric contracts and target limits
+
+The [numeric API reference](reference/standard-library.md#primitive-module)
+and [numeric contracts](reference/numeric-contracts.md) distinguish tested bit
+operations from unverified cross-target behavior. Literal suffixes select a
+type, not an implicit conversion. The i64 zero-fill and low-six-bit shift-count
+rules above have CPU and PTX coverage. Do not infer those rules for all other
+shifts, out-of-range float conversions, division faults, overflow, or NaN.
+Primitive equality returns `bool`; propositional `Eq` in
+[chapter 13](ch-13-propositions-and-proofs.md) describes a proof type.

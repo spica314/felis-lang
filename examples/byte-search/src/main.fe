@@ -1,0 +1,272 @@
+#use std_core::io::IO;
+#use std_core::io::FileDescriptor;
+#use std_core::file::write_all_standard;
+#use std_core::primitive::array::ArrayVL;
+#use std_core::primitive::array::arrayvl_new;
+#use std_core::primitive::array::array_get;
+#use std_core::primitive::array::array_set;
+#use std_core::primitive::array::array_free;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_sub;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_lt;
+#use std_core::primitive::i32::i32_gt;
+#use std_core::primitive::u8::u8_eq;
+#use std_core::primitive::static_bytes::StaticBytes;
+#use std_core::primitive::static_bytes::static_bytes_len;
+#use std_core::primitive::static_bytes::static_bytes_get;
+#use std_core::path::pathbuf_new;
+#use std_core::path::pathbuf_push;
+#use std_core::path::pathbuf_free;
+#use std_core::string::String;
+#use std_core::string::string_get_u8;
+#use std_core::string::string_len;
+#use std_core::string::string_free;
+#use std_core::integer_text::parse_i32_decimal;
+#use std_core::integer_text::write_i32_decimal_into;
+#use std_core::result::Result;
+
+// Private fixed-schema serializer; caller proves enough space in the 64-byte array.
+#fn append_static : (buffer : ArrayVL u8) ->
+    (offset : i32) ->
+    (text : StaticBytes) ->
+    (ArrayVL u8, i32) {
+    #let length = static_bytes_len text;
+    #loop (buffer : ArrayVL u8 = buffer) (index : i32 = 0i32) {
+        #if i32_eq index length {
+            #break (buffer, i32_add offset length);
+        };
+        #let byte = static_bytes_get text index;
+        #continue (array_set buffer (i32_add offset index) byte) (i32_add index 1i32);
+    }
+}
+#fn report : (ordinal : i32) -> (matches : i32) -> i32 #with IO {
+    #let buffer = arrayvl_new u8 64i32;
+    #let (buffer, offset) = append_static buffer 0i32 "{\"file\":";
+    #let (buffer, result) = write_i32_decimal_into buffer offset ordinal;
+    #let (buffer, code) <- #match result {
+        Result::err _ _ _ => (buffer, 3i32),
+        Result::ok _ _ length =>
+            {
+                #let (buffer, offset) = append_static
+                    buffer
+                    (i32_add offset length)
+                    ",\"matches\":";
+                #let (buffer, result) = write_i32_decimal_into buffer offset matches;
+                #match result {
+                    Result::err _ _ _ => (buffer, 3i32),
+                    Result::ok _ _ length =>
+                        {
+                            #let (buffer, length) = append_static
+                                buffer
+                                (i32_add offset length)
+                                "}\n";
+                            #let stdout <- IO::stdout;
+                            #let (buffer, result) <- write_all_standard stdout buffer length;
+                            (
+                                buffer,
+                                #match result {
+                                    Result::ok _ _ _ => 0i32,
+                                    Result::err _ _ _ => 3i32,
+                                }
+                            )
+                        },
+                }
+            },
+    };
+    array_free buffer;
+    code
+}
+
+// KMP transition preserves both owners. q is always a proper prefix length.
+#fn advance : (needle : String) ->
+    (prefix : ArrayVL i32) ->
+    (q : i32) ->
+    (byte : u8) ->
+    (String, ArrayVL i32, i32) {
+    #loop (needle : String = needle) (prefix : ArrayVL i32 = prefix) (q : i32 = q) {
+        #let (needle, expected) = string_get_u8 needle q;
+        #if u8_eq byte expected {
+            #break (needle, prefix, i32_add q 1i32);
+        };
+        #if i32_eq q 0i32 {
+            #break (needle, prefix, 0i32);
+        };
+        #let (prefix, q) = array_get prefix (i32_sub q 1i32);
+        #continue needle prefix q;
+    }
+}
+#fn make_prefix : (needle : String) -> (length : i32) -> (String, ArrayVL i32) {
+    #let prefix = array_set (arrayvl_new i32 length) 0i32 0i32;
+    #loop
+        (needle : String = needle)
+        (prefix : ArrayVL i32 = prefix)
+        (index : i32 = 1i32)
+        (q : i32 = 0i32)
+    {
+        #if i32_eq index length {
+            #break (needle, prefix);
+        };
+        #let (needle, byte) = string_get_u8 needle index;
+        #let (needle, prefix, q) = advance needle prefix q byte;
+        #let prefix = array_set prefix index q;
+        #continue needle prefix (i32_add index 1i32) q;
+    }
+}
+// Returns the descriptor on all outcomes; caller closes exactly once.
+#fn search_file : (fd : FileDescriptor) ->
+    (needle : String) ->
+    (prefix : ArrayVL i32) ->
+    (length : i32) ->
+    (maximum : i32) ->
+    (FileDescriptor, String, ArrayVL i32, i32, i32)
+    #with IO
+{
+    #let buffer = arrayvl_new u8 4096i32;
+    #let (fd, needle, prefix, buffer, status, matches) <- #loop
+        (fd : FileDescriptor = fd)
+        (needle : String = needle)
+        (prefix : ArrayVL i32 = prefix)
+        (buffer : ArrayVL u8 = buffer)
+        (bytes : i32 = 0i32)
+        (matches : i32 = 0i32)
+        (q : i32 = 0i32)
+    {
+        #let remaining = i32_sub maximum bytes;
+        #let request = #if i32_eq remaining 0i32 { 1i32 } #else {
+            #if i32_gt remaining 4096i32 { 4096i32 } #else { remaining }
+        };
+        #let (fd, buffer, count) <- IO::sys_read fd buffer request;
+        #if i32_lt count 0i32 {
+            #break (fd, needle, prefix, buffer, 2i32, matches);
+        };
+        #if i32_eq count 0i32 {
+            #break (fd, needle, prefix, buffer, 0i32, matches);
+        };
+        #if i32_eq remaining 0i32 {
+            #break (fd, needle, prefix, buffer, 4i32, matches);
+        };
+        #let (needle, prefix, buffer, matches, q) = #loop
+            (needle : String = needle)
+            (prefix : ArrayVL i32 = prefix)
+            (buffer : ArrayVL u8 = buffer)
+            (index : i32 = 0i32)
+            (matches : i32 = matches)
+            (q : i32 = q)
+        {
+            #if i32_eq index count {
+                #break (needle, prefix, buffer, matches, q);
+            };
+            #let (buffer, byte) = array_get buffer index;
+            #let (needle, prefix, q) = advance needle prefix q byte;
+            #let (prefix, matches, q) = #if i32_eq q length {
+                #let (prefix, fallback) = array_get prefix (i32_sub length 1i32);
+                (prefix, i32_add matches 1i32, fallback)
+            } #else { (prefix, matches, q) };
+            #continue needle prefix buffer (i32_add index 1i32) matches q;
+        };
+        // Nonempty pattern: matches <= bytes <= maximum, even with overlaps.
+        #continue fd needle prefix buffer (i32_add bytes count) matches q;
+    };
+    array_free buffer;
+    (fd, needle, prefix, status, matches)
+}
+// Validate all paths before IO; reacquire and free one argv owner at a time.
+#fn valid_paths : (argc : i32) -> i32 #with IO {
+    #loop (index : i32 = 3i32) {
+        #if i32_eq index argc {
+            #break 1i32;
+        };
+        #let name <- IO::arg index;
+        #let (name, length) = string_len name;
+        string_free name;
+        #if i32_eq length 0i32 {
+            #break 0i32;
+        };
+        #continue (i32_add index 1i32);
+    }
+}
+#fn search_paths : (argc : i32) -> (needle : String) -> (length : i32) -> (maximum : i32) -> i32
+    #with IO
+{
+    #let (needle, prefix) = make_prefix needle length;
+    #let (needle, prefix, status) <- #loop
+        (index : i32 = 3i32)
+        (needle : String = needle)
+        (prefix : ArrayVL i32 = prefix)
+    {
+        #if i32_eq index argc {
+            #break (needle, prefix, 0i32);
+        };
+        #let name <- IO::arg index;
+        #let (path, name) = pathbuf_push (pathbuf_new 0i32) name;
+        string_free name;
+        #let (path, opened) <- IO::sys_open path 0i32 0i32;
+        pathbuf_free path;
+        #let (needle, prefix, status) <- #match opened {
+            Result::err _ _ _ => (needle, prefix, 1i32),
+            Result::ok _ _ fd =>
+                {
+                    #let (fd, needle, prefix, status, matches) <- search_file
+                        fd
+                        needle
+                        prefix
+                        length
+                        maximum;
+                    #let closed <- IO::sys_close fd;
+                    #let status <- #if i32_eq status 0i32 {
+                        #match closed {
+                            Result::err _ _ _ => 5i32,
+                            Result::ok _ _ _ => report (i32_sub index 2i32) matches,
+                        }
+                    } #else {
+                        #match closed {
+                            Result::err _ _ _ => status,
+                            Result::ok _ _ _ => status,
+                        }
+                    };
+                    (needle, prefix, status)
+                },
+        };
+        #if i32_eq status 0i32 {
+            #continue (i32_add index 1i32) needle prefix;
+        } #else {
+            #break (needle, prefix, status);
+        };
+    };
+    string_free needle;
+    array_free prefix;
+    status
+}
+#entrypoint main;
+#fn main : () #with IO {
+    #let argc <- IO::argc ();
+    #let status <- #if i32_lt argc 4i32 { 64i32 } #else {
+        #let needle <- IO::arg 1i32;
+        #let (needle, length) = string_len needle;
+        #let limit <- IO::arg 2i32;
+        #let (limit, limit_length) = string_len limit;
+        #let (limit, parsed) = parse_i32_decimal limit 0i32 limit_length;
+        string_free limit;
+        #let maximum = #match parsed {
+            Result::ok _ _ value => value,
+            Result::err _ _ _ => -1i32,
+        };
+        #let valid <- valid_paths argc;
+        #if i32_eq length 0i32 {
+            string_free needle;
+            64i32
+        } #else #if i32_gt length 256i32 {
+            string_free needle;
+            64i32
+        } #else #if i32_lt maximum 0i32 {
+            string_free needle;
+            64i32
+        } #else #if i32_eq valid 0i32 {
+            string_free needle;
+            64i32
+        } #else { search_paths argc needle length maximum }
+    };
+    #let _ <- IO::sys_exit status;
+    ()
+}

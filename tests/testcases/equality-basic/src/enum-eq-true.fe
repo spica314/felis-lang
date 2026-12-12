@@ -10,14 +10,16 @@
 
 #fn color_eq : (left : Color) -> (right : Color) -> bool {
     #match left {
-        Color::red => #match right {
-            Color::red => true,
-            _ => false,
-        },
-        Color::blue => #match right {
-            Color::blue => true,
-            _ => false,
-        },
+        Color::red =>
+            #match right {
+                Color::red => true,
+                _ => false,
+            },
+        Color::blue =>
+            #match right {
+                Color::blue => true,
+                _ => false,
+            },
     }
 }
 

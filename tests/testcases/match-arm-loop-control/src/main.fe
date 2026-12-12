@@ -1,0 +1,39 @@
+#use std_core::io::IO;
+#use std_core::io::FileDescriptor;
+#use std_core::io::StandardDescriptor;
+#use std_core::primitive::i32::i32;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_add;
+
+#type Step : Type[0] {
+    next : i32 -> Step,
+    stop : i32 -> Step,
+}
+
+#fn mark : (fd : StandardDescriptor) -> (n : i32) -> i32 #with IO {
+    #let _ : i32 <- IO::sys_write fd "x" 1i32;
+    n
+}
+
+#entrypoint main;
+#fn main : () #with IO {
+    #let stdout : StandardDescriptor <- IO::stdout;
+    #let result : i32 <- #loop (step : Step = Step::next 0i32) {
+        #match step {
+            Step::next n =>
+                {
+                    #let n : i32 <- mark stdout n;
+                    #if i32_eq n 2i32 {
+                        #continue (Step::stop n);
+                    };
+                    #continue (Step::next (i32_add n 1i32));
+                },
+            Step::stop n =>
+                {
+                    #break n;
+                },
+        }
+    };
+    #let _ : () <- IO::sys_exit result;
+    ()
+}

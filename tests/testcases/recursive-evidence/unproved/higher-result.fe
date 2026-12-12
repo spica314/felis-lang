@@ -1,0 +1,3 @@
+#type Higher : (F : Type[0] -> Type[1]) -> Type[0] { value : (F : Type[0] -> Type[1]) -> F i32 -> Higher F, }
+#entrypoint main;
+#fn main : () #with IO { #let v = Higher::value Rc (rc_new i32 37i32); #let r = #match v { Higher::value F r => r, }; #let (r,n) = rc_read i32 r; rc_release i32 r; #let _ : () <- IO::sys_exit n; () }

@@ -43,7 +43,15 @@
     #let host = array_set host 3i32 0i32;
     #let (array_status, device_view) <- IO::arrayvlptx_new i32 4i32;
     #let (host, device_view, copy_to_status) <- IO::arrayvl_to_ptx host device_view 4i32;
-    #let (device_view, launch_status) <- IO::cu_launch_kernel function device_view 1i32 1i32 1i32 1i32 1i32 1i32;
+    #let (device_view, launch_status) <- IO::cu_launch_kernel
+        function
+        device_view
+        1i32
+        1i32
+        1i32
+        1i32
+        1i32
+        1i32;
     #if i32_eq launch_status 0i32 {} #else {
         #let _ : () <- IO::sys_exit 2i32;
     };

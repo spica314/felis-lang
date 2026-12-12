@@ -1,0 +1,471 @@
+#use std_core::owned_slots::OwnedSlots;
+#use std_core::owned_slots::owned_slots_new;
+#use std_core::owned_slots::owned_slots_free_empty;
+#bind_builtin "owned_slots_take_full" #as take_full;
+#bind_builtin "owned_slots_put_empty" #as put_empty;
+#use std_core::primitive::array::ArrayVL;
+#use std_core::primitive::array::arrayvl_new;
+#use std_core::primitive::array::array_get;
+#use std_core::primitive::array::array_set;
+#use std_core::primitive::array::array_free;
+#use std_core::primitive::i32::i32;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_sub;
+#use std_core::primitive::i32::i32_mul;
+#use std_core::primitive::i32::i32_div;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_lt;
+#use std_core::primitive::i32::i32_gt;
+#use std_core::primitive::i32::i32_gte;
+#use std_core::primitive::i32::i32_from_u64;
+#use std_core::primitive::u8::u8;
+#use std_core::primitive::u8::u8_eq;
+#use std_core::primitive::u64::u64;
+#use std_core::primitive::u64::u64_eq;
+#use std_core::primitive::u64::u64_mod;
+#use std_core::primitive::u64::u64_from_i32;
+#use std_core::primitive::bool::bool;
+#use std_core::primitive::bool::true;
+#use std_core::primitive::bool::false;
+#use std_core::option::Option;
+#use std_core::key::KeyEq;
+#use std_core::key::KeyHash;
+#use std_core::clone::Clone;
+#use std_core::finish::Finish;
+
+// Private constructor: Empty=0, Deleted=1, Full=2. Only Full owns a pair.
+#pub #type HashMap : (k : Type[0]) -> (v : Type[0]) -> Type[0] {
+    table : (k : Type[0]) ->
+        (v : Type[0]) ->
+        OwnedSlots (k, v) ->
+        ArrayVL u8 ->
+        ArrayVL u64 ->
+        i32 ->
+        i32 ->
+        i32 ->
+        HashMap k v,
+}
+// Invalid dimensions reach checked storage allocation before numeric arrays.
+#fn buckets_for : (n : i32) -> i32 {
+    #if i32_lt n 0i32 { -1i32 } #else #if i32_eq n 0i32 { 0i32 } #else {
+        #loop (b : i32 = 8i32) {
+            #if i32_gt n (i32_div b 2i32) {
+                #if i32_gt b 536870912i32 {
+                    #break -1i32;
+                };
+                #continue (i32_mul b 2i32);
+            } #else {
+                #break b;
+            }
+        }
+    }
+}
+#fn empty_table : (k : Type[0]) -> (v : Type[0]) -> (b : i32) -> HashMap k v {
+    #let slots = owned_slots_new (k, v) b;
+    #let states = arrayvl_new u8 b;
+    #let hashes = arrayvl_new u64 b;
+    HashMap::table k v slots states hashes b 0i32 0i32
+}
+#pub #fn hash_map_with_capacity : (k : Type[0]) -> (v : Type[0]) -> (n : i32) -> HashMap k v {
+    empty_table k v (buckets_for n)
+}
+#pub #fn hash_map_new : (k : Type[0]) -> (v : Type[0]) -> (unit : ()) -> HashMap k v {
+    empty_table k v 0i32
+}
+#pub #fn hash_map_len : (k : Type[0]) ->
+    (v : Type[0]) ->
+    (map : HashMap k v) ->
+    (HashMap k v, i32) {
+    #match map {
+        HashMap::table _ _ slots states hashes b len used =>
+            (HashMap::table k v slots states hashes b len used, len),
+    }
+}
+#pub #fn hash_map_capacity : (k : Type[0]) ->
+    (v : Type[0]) ->
+    (map : HashMap k v) ->
+    (HashMap k v, i32) {
+    #match map {
+        HashMap::table _ _ slots states hashes b len used =>
+            (HashMap::table k v slots states hashes b len used, i32_div b 2i32),
+    }
+}
+#fn next_bucket : (index : i32) -> (b : i32) -> i32 {
+    #let next = i32_add index 1i32;
+    #if i32_eq next b { 0i32 } #else { next }
+}
+#fn home : (hash : u64) -> (b : i32) -> i32 { i32_from_u64 (u64_mod hash (u64_from_i32 b)) }
+// Returns an exact match, or the first reusable bucket after checking past tombstones.
+#fn search : (k : Type[0]) ->
+    (v : Type[0]) ->
+    (map : HashMap k v) ->
+    (query : k) ->
+    (hash : u64) ->
+    (HashMap k v, k, i32, bool)
+    #requires KeyEq k
+{
+    #match map {
+        HashMap::table _ _ slots states hashes b len used =>
+            {
+                #let start = #if i32_eq b 0i32 { 0i32 } #else { home hash b };
+                #let (slots, states, hashes, query, index, found) = #loop
+                    (slots : OwnedSlots (k, v) = slots)
+                    (states : ArrayVL u8 = states)
+                    (hashes : ArrayVL u64 = hashes)
+                    (query : k = query)
+                    (index : i32 = start)
+                    (first : i32 = -1i32)
+                    (steps : i32 = 0i32)
+                {
+                    #if i32_gte steps b {
+                        #break (slots, states, hashes, query, first, false);
+                    };
+                    #let (states, state) = array_get states index;
+                    #if u8_eq state 0u8 {
+                        #break
+                            (
+                                slots,
+                                states,
+                                hashes,
+                                query,
+                                (#if i32_lt first 0i32 { index } #else { first }),
+                                false
+                            );
+                    };
+                    #if u8_eq state 1u8 {
+                        #continue
+                            slots
+                            states
+                            hashes
+                            query
+                            (next_bucket index b)
+                            (#if i32_lt first 0i32 { index } #else { first })
+                            (i32_add steps 1i32);
+                    };
+                    #let (hashes, cached) = array_get hashes index;
+                    #if u64_eq hash cached {
+                        #let (slots, pair) = take_full slots index;
+                        #let (key, value) = pair;
+                        #let (key, query, equal) = KeyEq::key_eq k key query;
+                        #let slots = put_empty slots index (key, value);
+                        #if equal {
+                            #break (slots, states, hashes, query, index, true);
+                        };
+                        #continue
+                            slots
+                            states
+                            hashes
+                            query
+                            (next_bucket index b)
+                            first
+                            (i32_add steps 1i32);
+                    } #else {
+                        #continue
+                            slots
+                            states
+                            hashes
+                            query
+                            (next_bucket index b)
+                            first
+                            (i32_add steps 1i32);
+                    }
+                };
+                (HashMap::table k v slots states hashes b len used, query, index, found)
+            },
+    }
+}
+// No trait calls: move an already distinct pair using its cached hash.
+#fn place : (k : Type[0]) ->
+    (v : Type[0]) ->
+    (map : HashMap k v) ->
+    (hash : u64) ->
+    (pair : (k, v)) ->
+    HashMap k v {
+    #match map {
+        HashMap::table _ _ slots states hashes b len used =>
+            {
+                #let (states, index) = #loop
+                    (states : ArrayVL u8 = states)
+                    (index : i32 = home hash b)
+                    (steps : i32 = 0i32)
+                {
+                    #if i32_gte steps b {
+                        #break (states, -1i32);
+                    };
+                    #let (states, state) = array_get states index;
+                    #if u8_eq state 2u8 {
+                        #continue states (next_bucket index b) (i32_add steps 1i32);
+                    } #else {
+                        #break (states, index);
+                    }
+                };
+                #let (states, state) = array_get states index;
+                #let used = #if u8_eq state 0u8 { i32_add used 1i32 } #else { used };
+                HashMap::table
+                    k
+                    v
+                    (put_empty slots index pair)
+                    (array_set states index 2u8)
+                    (array_set hashes index hash)
+                    b
+                    (i32_add len 1i32)
+                    used
+            },
+    }
+}
+#fn rehash : (k : Type[0]) -> (v : Type[0]) -> (map : HashMap k v) -> (next : i32) -> HashMap k v {
+    #let destination = empty_table k v next;
+    #match map {
+        HashMap::table _ _ slots states hashes b len used =>
+            {
+                #let (slots, states, hashes, destination) = #loop
+                    (slots : OwnedSlots (k, v) = slots)
+                    (states : ArrayVL u8 = states)
+                    (hashes : ArrayVL u64 = hashes)
+                    (destination : HashMap k v = destination)
+                    (index : i32 = 0i32)
+                {
+                    #if i32_gte index b {
+                        #break (slots, states, hashes, destination);
+                    };
+                    #let (states, state) = array_get states index;
+                    #if u8_eq state 2u8 {
+                        #let (slots, pair) = take_full slots index;
+                        #let (hashes, hash) = array_get hashes index;
+                        #continue
+                            slots
+                            states
+                            hashes
+                            (place k v destination hash pair)
+                            (i32_add index 1i32);
+                    } #else {
+                        #continue slots states hashes destination (i32_add index 1i32);
+                    }
+                };
+                owned_slots_free_empty slots;
+                array_free states;
+                array_free hashes;
+                destination
+            },
+    }
+}
+#pub #fn hash_map_contains_key : (k : Type[0]) ->
+    (v : Type[0]) ->
+    (map : HashMap k v) ->
+    (query : k) ->
+    (HashMap k v, k, bool)
+    #requires KeyEq k
+    #requires KeyHash k
+{
+    #let (query, hash) = KeyHash::key_hash k query;
+    #let (map, query, index, found) = search k v map query hash;
+    (map, query, found)
+}
+#pub #fn hash_map_insert : (k : Type[0]) ->
+    (v : Type[0]) ->
+    (map : HashMap k v) ->
+    (key : k) ->
+    (value : v) ->
+    (HashMap k v, Option (k, v))
+    #requires KeyEq k
+    #requires KeyHash k
+{
+    #let (key, hash) = KeyHash::key_hash k key;
+    #let (map, key, index, found) = search k v map key hash;
+    #if found {
+        #match map {
+            HashMap::table _ _ slots states hashes b len used =>
+                {
+                    #let (slots, old) = take_full slots index;
+                    (
+                        HashMap::table
+                            k
+                            v
+                            (put_empty slots index (key, value))
+                            states
+                            (array_set hashes index hash)
+                            b
+                            len
+                            used,
+                        Option::some (k, v) old
+                    )
+                },
+        }
+    } #else {
+        #let (map, next) = #match map {
+            HashMap::table _ _ slots states hashes b len used =>
+                {
+                    #let (states, next) = #if i32_eq b 0i32 { (states, 8i32) } #else #if i32_gt
+                        (i32_add len 1i32)
+                        (i32_div b 2i32) {
+                        (states, (#if i32_gt b 536870912i32 { -1i32 } #else { i32_mul b 2i32 }))
+                    } #else {
+                        #let (states, state) = array_get states index;
+                        (
+                            states,
+                            (
+                                #if u8_eq state 0u8 {
+                                    #if i32_gt (i32_add used 1i32) (i32_div b 2i32) { b } #else {
+                                        0i32
+                                    }
+                                } #else { 0i32 }
+                            )
+                        )
+                    };
+                    (HashMap::table k v slots states hashes b len used, next)
+                },
+        };
+        #let map = #if i32_eq next 0i32 { map } #else { rehash k v map next };
+        (place k v map hash (key, value), Option::none (k, v))
+    }
+}
+#pub #fn hash_map_remove : (k : Type[0]) ->
+    (v : Type[0]) ->
+    (map : HashMap k v) ->
+    (query : k) ->
+    (HashMap k v, k, Option (k, v))
+    #requires KeyEq k
+    #requires KeyHash k
+{
+    #let (query, hash) = KeyHash::key_hash k query;
+    #let (map, query, index, found) = search k v map query hash;
+    #if found {
+        #match map {
+            HashMap::table _ _ slots states hashes b len used =>
+                {
+                    #let (slots, pair) = take_full slots index;
+                    (
+                        HashMap::table
+                            k
+                            v
+                            slots
+                            (array_set states index 1u8)
+                            hashes
+                            b
+                            (i32_sub len 1i32)
+                            used,
+                        query,
+                        Option::some (k, v) pair
+                    )
+                },
+        }
+    } #else { (map, query, Option::none (k, v)) }
+}
+#pub #fn hash_map_pop_entry : (k : Type[0]) ->
+    (v : Type[0]) ->
+    (map : HashMap k v) ->
+    (HashMap k v, Option (k, v)) {
+    #match map {
+        HashMap::table _ _ slots states hashes b len used =>
+            {
+                #let (states, index) = #loop (states : ArrayVL u8 = states) (index : i32 = 0i32) {
+                    #if i32_gte index b {
+                        #break (states, -1i32);
+                    };
+                    #let (states, state) = array_get states index;
+                    #if u8_eq state 2u8 {
+                        #break (states, index);
+                    };
+                    #continue states (i32_add index 1i32);
+                };
+                #if i32_lt index 0i32 {
+                    (HashMap::table k v slots states hashes b len used, Option::none (k, v))
+                } #else {
+                    #let (slots, pair) = take_full slots index;
+                    (
+                        HashMap::table
+                            k
+                            v
+                            slots
+                            (array_set states index 1u8)
+                            hashes
+                            b
+                            (i32_sub len 1i32)
+                            used,
+                        Option::some (k, v) pair
+                    )
+                }
+            },
+    }
+}
+#pub #fn hash_map_free_empty : (k : Type[0]) -> (v : Type[0]) -> (map : HashMap k v) -> () {
+    #match map {
+        HashMap::table _ _ slots states hashes b len used =>
+            {
+                owned_slots_free_empty slots;
+                array_free states;
+                array_free hashes;
+            },
+    }
+}
+
+// Lookup preserves the stored owner and returns only the explicit clone.
+#pub #fn hash_map_get_clone : (k : Type[0]) ->
+    (v : Type[0]) ->
+    (map : HashMap k v) ->
+    (query : k) ->
+    (HashMap k v, k, Option v)
+    #requires KeyEq k
+    #requires KeyHash k
+    #requires Clone v
+{
+    #let (query, hash) = KeyHash::key_hash k query;
+    #let (map, query, index, found) = search k v map query hash;
+    #if found {
+        #match map {
+            HashMap::table _ _ slots states hashes b len used =>
+                {
+                    #let (slots, pair) = take_full slots index;
+                    #let (key, value) = pair;
+                    #let (value, copy) = Clone::clone v value;
+                    (
+                        HashMap::table
+                            k
+                            v
+                            (put_empty slots index (key, value))
+                            states
+                            hashes
+                            b
+                            len
+                            used,
+                        query,
+                        Option::some v copy
+                    )
+                },
+        }
+    } #else { (map, query, Option::none v) }
+}
+// A single bucket scan: no repeated pop_entry search and no key trait calls.
+#pub #fn hash_map_clear : (k : Type[0]) -> (v : Type[0]) -> (map : HashMap k v) -> HashMap k v
+    #requires Finish k
+    #requires Finish v
+{
+    #match map {
+        HashMap::table _ _ slots states hashes b len used =>
+            {
+                #let (slots, states) = #loop
+                    (slots : OwnedSlots (k, v) = slots)
+                    (states : ArrayVL u8 = states)
+                    (index : i32 = 0i32)
+                {
+                    #if i32_gte index b {
+                        #break (slots, states);
+                    };
+                    #let (states, state) = array_get states index;
+                    #let slots = #if u8_eq state 2u8 {
+                        #let (slots, pair) = take_full slots index;
+                        #let (key, value) = pair;
+                        Finish::finish k key;
+                        Finish::finish v value;
+                        slots
+                    } #else { slots };
+                    #continue slots (array_set states index 0u8) (i32_add index 1i32);
+                };
+                HashMap::table k v slots states hashes b 0i32 0i32
+            },
+    }
+}
+#pub #fn hash_map_free : (k : Type[0]) -> (v : Type[0]) -> (map : HashMap k v) -> ()
+    #requires Finish k
+    #requires Finish v
+{ hash_map_free_empty k v (hash_map_clear k v map) }

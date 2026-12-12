@@ -1,0 +1,670 @@
+#use std_inference::control::StopReason;
+#use std_core::primitive::array::ArrayVL;
+#use std_core::primitive::array::arrayvl_new;
+#use std_core::primitive::array::array_len;
+#use std_core::primitive::array::array_get;
+#use std_core::primitive::array::array_set;
+#use std_core::primitive::array::array_free;
+#use std_core::primitive::i32::i32;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_sub;
+#use std_core::primitive::i32::i32_mul;
+#use std_core::primitive::i32::i32_div;
+#use std_core::primitive::i32::i32_mod;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_lt;
+#use std_core::primitive::i32::i32_lte;
+#use std_core::primitive::i32::i32_gt;
+#use std_core::primitive::i32::i32_gte;
+#use std_core::primitive::i32::i32_from_u8;
+#use std_core::primitive::u8::u8;
+#use std_core::primitive::u8::u8_from_i32;
+#use std_core::primitive::bool::bool_not;
+#use std_core::primitive::bool::bool_and;
+#use std_core::primitive::bool::bool_or;
+#use std_core::string::String;
+#use std_core::string::string_len;
+#use std_core::string::string_get_u8;
+#use std_core::string::string_free;
+#use std_core::string::string_from_static;
+#use std_core::primitive::u8::u8_eq;
+#use std_json::json_cursor_source;
+#use std_core::result::Result;
+#fn compare_model : (a : ArrayVL u8) -> (n : i32) -> (s : String) -> (ArrayVL u8, String, bool) {
+    #let (s, sn) = string_len s;
+    #let (a, s, ok) = #if i32_eq n sn {
+        #loop (a : ArrayVL u8 = a) (s : String = s) (j : i32 = 0i32) (ok : bool = true) {
+            #if i32_eq j n {
+                #break (a, s, ok);
+            };
+            #let (a, b) = array_get a j;
+            #let (s, c) = string_get_u8 s j;
+            #continue a s (i32_add j 1i32) (bool_and ok (u8_eq b c));
+        }
+    } #else { (a, s, false) };
+    (a, s, ok)
+}
+// A negative cursor is an absorbing syntax error, never an array index.
+#fn ws : (a : ArrayVL u8) -> (p : i32) -> (ArrayVL u8, i32) {
+    #let (a, n) = array_len a;
+    #loop (a : ArrayVL u8 = a) (p : i32 = p) {
+        #if bool_or (i32_lt p 0i32) (i32_gte p n) {
+            #break (a, p);
+        };
+        #let (a, b) = array_get a p;
+        #let b = i32_from_u8 b;
+        #if bool_or
+            (bool_or (i32_eq b 32i32) (i32_eq b 9i32))
+            (bool_or (i32_eq b 10i32) (i32_eq b 13i32)) {
+            #continue a (i32_add p 1i32);
+        };
+        #break (a, p);
+    }
+}
+#fn punct : (a : ArrayVL u8) -> (p : i32) -> (c : i32) -> (ArrayVL u8, i32) {
+    #let (a, p) = ws a p;
+    #let (a, n) = array_len a;
+    #if bool_or (i32_lt p 0i32) (i32_gte p n) { (a, -1i32) } #else {
+        #let (a, b) = array_get a p;
+        (a, #if i32_eq (i32_from_u8 b) c { i32_add p 1i32 } #else { -1i32 })
+    }
+}
+#fn text : (a : ArrayVL u8) ->
+    (p : i32) ->
+    (text_limit : i32) ->
+    (ArrayVL u8, i32, ArrayVL u8, i32) {
+    #let (a, p) = ws a p;
+    #let (a, n) = array_len a;
+    #if bool_or (i32_lt p 0i32) (i32_gte p n) { (a, -1i32, arrayvl_new u8 0i32, 0i32) } #else {
+        #let (a, b) = array_get a p;
+        #if i32_eq (i32_from_u8 b) 34i32 {
+            #let (a, result) = std_json::json_cursor_bytes_with_limits a p text_limit text_limit;
+            #match result {
+                Result::ok _ _ value =>
+                    {
+                        #let (next, out, size, left) = value;
+                        (a, next, out, size)
+                    },
+                Result::err _ _ e => (a, -1i32, arrayvl_new u8 0i32, 0i32),
+            }
+        } #else { (a, -1i32, arrayvl_new u8 0i32, 0i32) }
+    }
+}
+#pub #fn same : (a : ArrayVL u8) -> (n : i32) -> (s : String) -> (ArrayVL u8, bool) {
+    #let (s, sn) = string_len s;
+    #let (a, s, ok) = #if i32_eq n sn {
+        #loop (a : ArrayVL u8 = a) (s : String = s) (j : i32 = 0i32) (ok : bool = true) {
+            #if i32_eq j n {
+                #break (a, s, ok);
+            };
+            #let (a, b) = array_get a j;
+            #let (s, c) = string_get_u8 s j;
+            #continue a s (i32_add j 1i32) (bool_and ok (u8_eq b c));
+        }
+    } #else { (a, s, false) };
+    string_free s;
+    (a, ok)
+}
+// status: 1 field, 0 closing brace, -1 syntax error. Closing brace after
+// a comma is rejected, as are absent commas and non-string decoded keys.
+#fn field : (a : ArrayVL u8) ->
+    (p : i32) ->
+    (first : bool) ->
+    (text_limit : i32) ->
+    (ArrayVL u8, i32, ArrayVL u8, i32, i32) {
+    #let (a, p) = ws a p;
+    #let (a, n) = array_len a;
+    #if bool_or (i32_lt p 0i32) (i32_gte p n) { (a, -1i32, arrayvl_new u8 0i32, 0i32, -1i32) } #else {
+        #let (a, b) = array_get a p;
+        #if i32_eq (i32_from_u8 b) 125i32 { (a, i32_add p 1i32, arrayvl_new u8 0i32, 0i32, 0i32) }
+            #else {
+            #let (a, p) = #if first { (a, p) } #else { punct a p 44i32 };
+            #let (a, p, key, kn) = text a p 4096i32;
+            #let (a, p) = punct a p 58i32;
+            (a, p, key, kn, #if i32_lt p 0i32 { -1i32 } #else { 1i32 })
+        }
+    }
+}
+#fn messages : (a : ArrayVL u8) ->
+    (p : i32) ->
+    (text_limit : i32) ->
+    (ArrayVL u8, i32, ArrayVL u8, i32) {
+    #let (a, p) = punct a p 91i32;
+    #let (a, p) = punct a p 123i32;
+    #let (a, p, prompt, pn) = #loop
+        (a : ArrayVL u8 = a)
+        (p : i32 = p)
+        (first : bool = true)
+        (role : bool = false)
+        (content : bool = false)
+        (prompt : ArrayVL u8 = arrayvl_new u8 0i32)
+        (pn : i32 = 0i32)
+    {
+        #let (a, p, key, kn, status) = field a p first text_limit;
+        #let (key, is_role) = same key kn (string_from_static "role");
+        #let (key, is_content) = same key kn (string_from_static "content");
+        array_free key;
+        #if i32_eq status 0i32 {
+            #break (a, #if bool_and role content { p } #else { -1i32 }, prompt, pn);
+        };
+        #if bool_or
+            (i32_lt status 0i32)
+            (
+                bool_or
+                    (bool_not (bool_or is_role is_content))
+                    (bool_or (bool_and role is_role) (bool_and content is_content))
+            ) {
+            #break (a, -1i32, prompt, pn);
+        };
+        #let (a, p, value, vn) = text a p (#if is_role { 4096i32 } #else { text_limit });
+        #if is_role {
+            #let (value, ok) = same value vn (string_from_static "user");
+            array_free value;
+            #if bool_not ok {
+                #break (a, -1i32, prompt, pn);
+            };
+            #continue a p false true content prompt pn;
+        } #else {
+            array_free prompt;
+            #continue a p false role true value vn;
+        };
+    };
+    #let (a, p) = punct a p 93i32;
+    (a, p, prompt, pn)
+}
+#fn natural : (a : ArrayVL u8) -> (p : i32) -> (token_limit : i32) -> (ArrayVL u8, i32, i32) {
+    #let (a, p) = ws a p;
+    #let (a, n) = array_len a;
+    #loop (a : ArrayVL u8 = a) (p : i32 = p) (value : i32 = 0i32) (digits : i32 = 0i32) {
+        #if bool_or (i32_lt p 0i32) (i32_gte p n) {
+            #break (a, -1i32, 0i32);
+        };
+        #let (a, b) = array_get a p;
+        #let d = i32_sub (i32_from_u8 b) 48i32;
+        #if bool_or (i32_lt d 0i32) (i32_gt d 9i32) {
+            #break (a, #if i32_gt value 0i32 { p } #else { -1i32 }, value);
+        };
+        #if bool_or (i32_gt digits 0i32) (i32_gt d 0i32) {
+            #if bool_or
+                (i32_gt d token_limit)
+                (i32_gt value (i32_div (i32_sub token_limit d) 10i32)) {
+                #break (a, -1i32, 0i32);
+            };
+            #continue a (i32_add p 1i32) (i32_add (i32_mul value 10i32) d) (i32_add digits 1i32);
+        } #else {
+            #break (a, -1i32, 0i32);
+        };
+    }
+}
+#fn parse : (a : ArrayVL u8) ->
+    (expected : String) ->
+    (token_limit : i32) ->
+    (text_limit : i32) ->
+    (allow_stream : bool) ->
+    (ArrayVL u8, String, ArrayVL u8, i32, i32, bool, bool) {
+    #let (a, valid) = json_cursor_source a;
+    #let (a, p) = punct a (#if valid { 0i32 } #else { -1i32 }) 123i32;
+    #let (a, expected, p, prompt, pn, count, streaming, ok) = #loop
+        (a : ArrayVL u8 = a)
+        (p : i32 = p)
+        (expected : String = expected)
+        (first : bool = true)
+        (model : bool = false)
+        (msgs : bool = false)
+        (max : bool = false)
+        (stream : bool = false)
+        (prompt : ArrayVL u8 = arrayvl_new u8 0i32)
+        (pn : i32 = 0i32)
+        (count : i32 = 1i32)
+        (streaming : bool = false)
+    {
+        #let (a, p, key, kn, status) = field a p first text_limit;
+        #let (key, im) = same key kn (string_from_static "model");
+        #let (key, ims) = same key kn (string_from_static "messages");
+        #let (key, ix) = same key kn (string_from_static "max_tokens");
+        #let (key, ix_completion) = same key kn (string_from_static "max_completion_tokens");
+        #let ix = bool_or ix (bool_and allow_stream ix_completion);
+        #let (key, ist) = same key kn (string_from_static "stream");
+        array_free key;
+        #if i32_eq status 0i32 {
+            #break (a, expected, p, prompt, pn, count, streaming, bool_and model msgs);
+        };
+        #if bool_or
+            (i32_lt status 0i32)
+            (
+                bool_or
+                    (bool_not (bool_or (bool_or im ims) (bool_or ix ist)))
+                    (
+                        bool_or
+                            (bool_or (bool_and im model) (bool_and ims msgs))
+                            (bool_or (bool_and ix max) (bool_and ist stream))
+                    )
+            ) {
+            #break (a, expected, -1i32, prompt, pn, count, streaming, false);
+        };
+        #if im {
+            #let (a, p, value, vn) = text a p 4096i32;
+            #let (value, expected, ok) = compare_model value vn expected;
+            array_free value;
+            #if bool_not ok {
+                #break (a, expected, -1i32, prompt, pn, count, streaming, false);
+            };
+            #continue a p expected false true msgs max stream prompt pn count streaming;
+        };
+        #if ims {
+            #let (a, p, value, vn) = messages a p text_limit;
+            array_free prompt;
+            #continue a p expected false model true max stream value vn count streaming;
+        };
+        #if ix {
+            #let (a, p, value) = natural a p token_limit;
+            #continue a p expected false model msgs true stream prompt pn value streaming;
+        };
+        #let (a, p) = ws a p;
+        #let (a, end) = #if allow_stream { bool_literal a p "true" } #else { (a, -1i32) };
+        #let wants_stream = bool_not (i32_lt end 0i32);
+        #let (a, p) = #if wants_stream { (a, end) } #else { bool_literal a p "false" };
+        #continue a p expected false model msgs max true prompt pn count wants_stream;
+    };
+    #let (a, p) = ws a p;
+    #let (a, n) = array_len a;
+    (
+        a,
+        expected,
+        prompt,
+        pn,
+        count,
+        streaming,
+        bool_and ok (bool_and (i32_eq p n) (i32_gt pn 0i32))
+    )
+}
+#fn append : (a : ArrayVL u8) -> (at : i32) -> (s : String) -> (ArrayVL u8, i32) {
+    #let (s, n) = string_len s;
+    #let (a, s) = #loop (a : ArrayVL u8 = a) (s : String = s) (j : i32 = 0i32) {
+        #if i32_eq j n {
+            #break (a, s);
+        };
+        #let (s, b) = string_get_u8 s j;
+        #continue (array_set a (i32_add at j) b) s (i32_add j 1i32);
+    };
+    string_free s;
+    (a, i32_add at n)
+}
+#pub #fn error_body : (internal : bool) -> (ArrayVL u8, i32) {
+    #let message = #if internal {
+        "{\"error\":{\"message\":\"generation failed\",\"type\":\"server_error\"}}"
+    } #else { "{\"error\":{\"message\":\"invalid request\",\"type\":\"invalid_request_error\"}}" };
+    append (arrayvl_new u8 128i32) 0i32 (string_from_static message)
+}
+// All input owners are returned, including on invalid reason/length/overflow.
+#pub #type ResponseError : Type[0] {
+    #pub invalid_reason : ResponseError,
+    #pub invalid_length : ResponseError,
+    #pub overflow : ResponseError,
+}
+#pub #fn response_with_limits : (bytes : ArrayVL u8) ->
+    (n : i32) ->
+    (reason : StopReason) ->
+    (model : String) ->
+    (text_limit : i32) ->
+    (output_limit : i32) ->
+    (ArrayVL u8, String, Result (ArrayVL u8, i32) ResponseError) {
+    #let valid = #match reason {
+        StopReason::eos => true,
+        StopReason::requested => true,
+        StopReason::continue => false,
+        StopReason::capacity => false,
+    };
+    #let (bytes, size) = array_len bytes;
+    #if bool_not valid {
+        (bytes, model, Result::err (ArrayVL u8, i32) ResponseError ResponseError::invalid_reason)
+    } #else #if bool_or (i32_lt n 0i32) (i32_gt n size) {
+        (bytes, model, Result::err (ArrayVL u8, i32) ResponseError ResponseError::invalid_length)
+    } #else #if bool_or
+        (bool_or (i32_lt text_limit 0i32) (i32_gt text_limit 715827882i32))
+        (bool_or (i32_lt output_limit 144i32) (i32_gt output_limit 2147483519i32)) {
+        (bytes, model, Result::err (ArrayVL u8, i32) ResponseError ResponseError::overflow)
+    } #else #if i32_gt n text_limit {
+        (bytes, model, Result::err (ArrayVL u8, i32) ResponseError ResponseError::overflow)
+    } #else {
+        #let (bytes, replaced) = std_core::utf8::utf8_replace bytes n;
+        #match replaced {
+            Result::err _ _ e =>
+                (bytes, model, Result::err (ArrayVL u8, i32) ResponseError ResponseError::overflow),
+            Result::ok _ _ pair =>
+                {
+                    #let (text, tn) = pair;
+                    #let (model, mn) = string_len model;
+                    #if bool_or (i32_gt tn text_limit) (i32_gt mn text_limit) {
+                        array_free text;
+                        (
+                            bytes,
+                            model,
+                            Result::err (ArrayVL u8, i32) ResponseError ResponseError::overflow
+                        )
+                    } #else {
+                        #let mb = arrayvl_new u8 mn;
+                        #let (model, mb) = #loop
+                            (model : String = model)
+                            (mb : ArrayVL u8 = mb)
+                            (j : i32 = 0i32)
+                        {
+                            #if i32_eq j mn {
+                                #break (model, mb);
+                            };
+                            #let (model, b) = string_get_u8 model j;
+                            #continue model (array_set mb j b) (i32_add j 1i32);
+                        };
+                        #let (out, at) = append
+                            (arrayvl_new u8 output_limit)
+                            0i32
+                            (string_from_static "{\"object\":\"chat.completion\",\"model\":\"");
+                        // Reserve enough suffix space before either transactional escape.
+                        #let (mb, out, mr) = std_json::json_escape_utf8_into
+                            mb
+                            mn
+                            out
+                            at
+                            (i32_sub output_limit 144i32);
+                        array_free mb;
+                        #match mr {
+                            Result::err _ _ e =>
+                                {
+                                    array_free text;
+                                    array_free out;
+                                    (
+                                        bytes,
+                                        model,
+                                        Result::err
+                                            (ArrayVL u8, i32)
+                                            ResponseError
+                                            ResponseError::overflow
+                                    )
+                                },
+                            Result::ok _ _ at =>
+                                {
+                                    #let (out, at) = append
+                                        out
+                                        at
+                                        (
+                                            string_from_static
+                                                "\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\""
+                                        );
+                                    #let (text, out, r) = std_json::json_escape_utf8_into
+                                        text
+                                        tn
+                                        out
+                                        at
+                                        (i32_sub output_limit 44i32);
+                                    array_free text;
+                                    #match r {
+                                        Result::err _ _ e =>
+                                            {
+                                                array_free out;
+                                                (
+                                                    bytes,
+                                                    model,
+                                                    Result::err
+                                                        (ArrayVL u8, i32)
+                                                        ResponseError
+                                                        ResponseError::overflow
+                                                )
+                                            },
+                                        Result::ok _ _ at =>
+                                            {
+                                                #let ending = #match reason {
+                                                    StopReason::eos =>
+                                                        "\"},\"finish_reason\":\"stop\"}]}",
+                                                    StopReason::requested =>
+                                                        "\"},\"finish_reason\":\"length\"}]}",
+                                                    StopReason::continue => "",
+                                                    StopReason::capacity => "",
+                                                };
+                                                #let (out, n) = append
+                                                    out
+                                                    at
+                                                    (string_from_static ending);
+                                                (
+                                                    bytes,
+                                                    model,
+                                                    Result::ok
+                                                        (ArrayVL u8, i32)
+                                                        ResponseError
+                                                        (out, n)
+                                                )
+                                            },
+                                    }
+                                },
+                        }
+                    }
+                },
+        }
+    }
+}
+// Legacy defaults are preserved for every existing caller.
+#pub #fn response : (bytes : ArrayVL u8) ->
+    (n : i32) ->
+    (reason : StopReason) ->
+    (model : String) ->
+    (ArrayVL u8, String, Result (ArrayVL u8, i32) ResponseError) {
+    response_with_limits bytes n reason model 43600i32 262144i32
+}
+#pub #type ChatRequest : Type[0] {
+    chat_request : ArrayVL u8 -> i32 -> i32 -> bool -> ChatRequest,
+}
+#pub #type RequestError : Type[0] {
+    #pub invalid_request : RequestError,
+}
+#fn parse_request_mode : (body : ArrayVL u8) ->
+    (model : String) ->
+    (token_limit : i32) ->
+    (text_limit : i32) ->
+    (allow_stream : bool) ->
+    (ArrayVL u8, String, Result ChatRequest RequestError) {
+    #if bool_or
+        (bool_or (i32_lt token_limit 1i32) (i32_gt token_limit 2147483647i32))
+        (bool_or (i32_lt text_limit 1i32) (i32_gt text_limit 715827882i32)) {
+        (body, model, Result::err ChatRequest RequestError RequestError::invalid_request)
+    } #else {
+        #let (body, model, prompt, n, count, streaming, ok) = parse
+            body
+            model
+            token_limit
+            text_limit
+            allow_stream;
+        #if ok {
+            (
+                body,
+                model,
+                Result::ok
+                    ChatRequest
+                    RequestError
+                    (ChatRequest::chat_request prompt n count streaming)
+            )
+        } #else {
+            array_free prompt;
+            (body, model, Result::err ChatRequest RequestError RequestError::invalid_request)
+        }
+    }
+}
+#pub #fn parse_request_with_limits : (body : ArrayVL u8) ->
+    (model : String) ->
+    (token_limit : i32) ->
+    (text_limit : i32) ->
+    (ArrayVL u8, String, Result ChatRequest RequestError) {
+    parse_request_mode body model token_limit text_limit false
+}
+#pub #fn parse_stream_request_with_limits : (body : ArrayVL u8) ->
+    (model : String) ->
+    (token_limit : i32) ->
+    (text_limit : i32) ->
+    (ArrayVL u8, String, Result ChatRequest RequestError) {
+    parse_request_mode body model token_limit text_limit true
+}
+#pub #fn parse_request : (body : ArrayVL u8) ->
+    (model : String) ->
+    (ArrayVL u8, String, Result ChatRequest RequestError) {
+    parse_request_with_limits body model 32i32 4096i32
+}
+#pub #fn into_parts : (request : ChatRequest) -> (ArrayVL u8, i32, i32) {
+    #match request {
+        ChatRequest::chat_request p n count _ => (p, n, count),
+    }
+}
+#pub #fn into_stream_parts : (request : ChatRequest) -> (ArrayVL u8, i32, i32, bool) {
+    #match request {
+        ChatRequest::chat_request p n count stream => (p, n, count, stream),
+    }
+}
+#pub #fn free : (request : ChatRequest) -> () {
+    #let (p, n, count) = into_parts request;
+    array_free p
+}
+
+#fn bool_literal : (a : ArrayVL u8) -> (p : i32) -> (literal : StaticBytes) -> (ArrayVL u8, i32) {
+    #let (a, n) = array_len a;
+    #let s = string_from_static literal;
+    #let (s, length) = string_len s;
+    #if bool_or (i32_lt p 0i32) (i32_lt (i32_sub n p) length) {
+        string_free s;
+        (a, -1i32)
+    } #else {
+        #let (a, s, ok) = #loop
+            (a : ArrayVL u8 = a)
+            (s : String = s)
+            (j : i32 = 0i32)
+            (ok : bool = true)
+        {
+            #if i32_eq j length {
+                #break (a, s, ok);
+            };
+            #let (a, b) = array_get a (i32_add p j);
+            #let (s, c) = string_get_u8 s j;
+            #continue a s (i32_add j 1i32) (bool_and ok (u8_eq b c));
+        };
+        string_free s;
+        (a, #if ok { i32_add p length } #else { -1i32 })
+    }
+}
+
+#fn byte : (a : ArrayVL u8) -> (i : i32) -> (ArrayVL u8, i32) {
+    #let (a, b) = array_get a i;
+    (a, i32_from_u8 b)
+}
+#fn lower : (b : i32) -> i32 {
+    #if bool_and (i32_gte b 65i32) (i32_lte b 90i32) { i32_add b 32i32 } #else { b }
+}
+#fn same_header : (a : ArrayVL u8) ->
+    (start : i32) ->
+    (end : i32) ->
+    (text : String) ->
+    (ArrayVL u8, bool) {
+    #let (text, n) = string_len text;
+    #let (a, text, ok) = #if i32_eq n (i32_sub end start) {
+        #loop (a : ArrayVL u8 = a) (text : String = text) (i : i32 = 0i32) (ok : bool = true) {
+            #if i32_eq i n {
+                #break (a, text, ok);
+            };
+            #let (a, b) = byte a (i32_add start i);
+            #let (text, c) = string_get_u8 text i;
+            #continue a text (i32_add i 1i32) (bool_and ok (i32_eq (lower b) (i32_from_u8 c)));
+        }
+    } #else { (a, text, false) };
+    string_free text;
+    (a, ok)
+}
+#fn line : (a : ArrayVL u8) -> (start : i32) -> (n : i32) -> (ArrayVL u8, i32, bool) {
+    #loop (a : ArrayVL u8 = a) (i : i32 = start) {
+        #if i32_gte i (i32_sub n 1i32) {
+            #break (a, i, false);
+        };
+        #let (a, b) = byte a i;
+        #if i32_eq b 13i32 {
+            #let (a, next) = byte a (i32_add i 1i32);
+            #break (a, i, i32_eq next 10i32);
+        };
+        #if bool_or (bool_and (i32_lt b 32i32) (bool_not (i32_eq b 9i32))) (i32_eq b 127i32) {
+            #break (a, i, false);
+        };
+        #continue a (i32_add i 1i32);
+    }
+}
+#fn trim : (a : ArrayVL u8) -> (begin : i32) -> (end : i32) -> (ArrayVL u8, i32, i32) {
+    #let (a, begin) = #loop (a : ArrayVL u8 = a) (i : i32 = begin) {
+        #if i32_eq i end {
+            #break (a, i);
+        };
+        #let (a, b) = byte a i;
+        #if bool_not (bool_or (i32_eq b 32i32) (i32_eq b 9i32)) {
+            #break (a, i);
+        };
+        #continue a (i32_add i 1i32);
+    };
+    #let (a, end) = #loop (a : ArrayVL u8 = a) (i : i32 = end) {
+        #if i32_eq i begin {
+            #break (a, i);
+        };
+        #let (a, b) = byte a (i32_sub i 1i32);
+        #if bool_not (bool_or (i32_eq b 32i32) (i32_eq b 9i32)) {
+            #break (a, i);
+        };
+        #continue a (i32_sub i 1i32);
+    };
+    (a, begin, end)
+}
+#fn content_type : (a : ArrayVL u8) -> (n : i32) -> (ArrayVL u8, bool) {
+    #let (a, end, ok) = line a 0i32 n;
+    #loop (a : ArrayVL u8 = a) (p : i32 = i32_add end 2i32) (seen : bool = false) {
+        #let (a, end, ok) = line a p n;
+        #if bool_not ok {
+            #break (a, false);
+        };
+        #if i32_eq p end {
+            #break (a, seen);
+        };
+        #let (a, colon) = #loop (a : ArrayVL u8 = a) (j : i32 = p) {
+            #if i32_eq j end {
+                #break (a, j);
+            };
+            #let (a, b) = byte a j;
+            #if i32_eq b 58i32 {
+                #break (a, j);
+            };
+            #continue a (i32_add j 1i32);
+        };
+        #let (a, is_ct) = same_header a p colon (string_from_static "content-type");
+        #if is_ct {
+            #if seen {
+                #break (a, false);
+            };
+            #let (a, start, stop) = trim a (i32_add colon 1i32) end;
+            #let (a, valid) = same_header a start stop (string_from_static "application/json");
+            #if bool_not valid {
+                #break (a, false);
+            };
+            #continue a (i32_add end 2i32) true;
+        };
+        #continue a (i32_add end 2i32) seen;
+    }
+}
+
+// Request parts from std_http::server::into_parts; framing was already checked.
+#pub #fn route : (method : ArrayVL u8) ->
+    (mn : i32) ->
+    (target : ArrayVL u8) ->
+    (tn : i32) ->
+    (headers : ArrayVL u8) ->
+    (hn : i32) ->
+    (ArrayVL u8, ArrayVL u8, ArrayVL u8, i32) {
+    #let (method, post) = same method mn (string_from_static "POST");
+    #let (target, path) = same target tn (string_from_static "/v1/chat/completions");
+    #let (headers, ct) = content_type headers hn;
+    (
+        method,
+        target,
+        headers,
+        #if bool_not path { 404i32 } #else {
+            #if bool_not post { 405i32 } #else { #if bool_not ct { 415i32 } #else { 200i32 } }
+        }
+    )
+}

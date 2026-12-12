@@ -1,0 +1,7 @@
+#pub #mod schema;
+#pub #mod loader;
+#pub #mod header;
+#pub #fn plamo_embedding_weight_id : (unit : ()) -> i32 {
+    plamo-weights::schema::schema_embedding_id ()
+}
+#pub #fn plamo_lm_head_weight_id : (unit : ()) -> i32 { plamo-weights::schema::schema_head_id () }

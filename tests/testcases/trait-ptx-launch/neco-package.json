@@ -1,0 +1,1 @@
+{"name":"trait-ptx-launch","felis-bin-entrypoints":["src/main.fe"],"native-link-mode":"libc-start","native-libraries":["cuda"]}

@@ -1,0 +1,8 @@
+// 終了コード. Trivia includes non-ASCII text. Byte positions remain offsets into UTF-8.
+#use std_core::io::IO;
+#entrypoint main;
+/* Linux reports the low eight bits of the signed i32 argument. */
+#fn main : () #with IO {
+    #let _ <- IO::sys_exit -2i32;
+    ()
+}

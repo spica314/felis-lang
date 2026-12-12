@@ -1,3 +1,4 @@
+#use std_core::result::Result;
 #use std_core::io::IO;
 #use std_core::io::FileDescriptor;
 #use std_core::path::PathBuf;
@@ -14,9 +15,16 @@
     #let name = string_from_static "created.txt";
     #let (path, name) = pathbuf_push path name;
     string_free name;
-    #let (path, fd) <- IO::sys_open path 577i32 420i32;
+    #let (path, opened) <- IO::sys_open path 577i32 420i32;
     pathbuf_free path;
-    #let _ : i32 <- IO::sys_write fd "open/write/close fixture\n" 25i32;
-    #let _ : () <- IO::sys_close fd;
+    #let fd <- #match opened {
+        Result::ok _ _ fd => fd,
+        Result::err _ _ code =>
+            {
+                #let _ <- IO::sys_exit 101i32;
+            },
+    };
+    #let (fd, _) <- IO::sys_write fd "open/write/close fixture\n" 25i32;
+    #let _ <- IO::sys_close fd;
     ()
 }

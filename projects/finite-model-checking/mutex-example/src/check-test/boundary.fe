@@ -1,0 +1,199 @@
+#use std_core::io::IO;
+#use #package::test_support::bytes_equal;
+#use #package::test_support::expect;
+#use #package::tiny_model::Sample;
+#use #package::tiny_model::Scenario;
+#use finite_model::IncompleteReason;
+#use finite_model::Outcome;
+#use finite_model::Report;
+#use finite_model::Trace;
+#use finite_model::TraceStep;
+#use finite_model::Violation;
+#use finite_model::check;
+#use finite_model::trace_free;
+#use finite_model::trace_len;
+#use finite_model::trace_next;
+#use std_core::option::Option;
+#use std_core::primitive::bool::bool;
+#use std_core::primitive::bool::bool_and;
+#use std_core::primitive::bool::false;
+#use std_core::primitive::bool::true;
+#use std_core::primitive::i32::i32;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::u64::u64_eq;
+
+#fn run_case : (scenario : Scenario) -> (limit : i32) -> (i32, Outcome Sample) {
+    #match check Sample (Sample::settings scenario) limit {
+        Report::report _ _ _ visited outcome => (visited, outcome),
+    }
+}
+
+#fn complete : (scenario : Scenario) -> (limit : i32) -> (expected : i32) -> bool {
+    #let (visited, outcome) = run_case scenario limit;
+    #match outcome {
+        Outcome::complete _ => i32_eq visited expected,
+        Outcome::counterexample _ _ _ trace =>
+            {
+                trace_free Sample trace;
+                false
+            },
+        Outcome::incomplete _ _ => false,
+    }
+}
+
+#fn stopped : (scenario : Scenario) ->
+    (limit : i32) ->
+    (expected : i32) ->
+    (reason : IncompleteReason) ->
+    bool {
+    #let (visited, outcome) = run_case scenario limit;
+    #match outcome {
+        Outcome::complete _ => false,
+        Outcome::counterexample _ _ _ trace =>
+            {
+                trace_free Sample trace;
+                false
+            },
+        Outcome::incomplete _ actual =>
+            {
+                #let matches = #match (reason, actual) {
+                    (IncompleteReason::invalid_limit, IncompleteReason::invalid_limit) => true,
+                    (IncompleteReason::state_limit, IncompleteReason::state_limit) => true,
+                    (
+                        IncompleteReason::evaluation_error expected,
+                        IncompleteReason::evaluation_error actual
+                    ) =>
+                        bytes_equal expected actual,
+                    _ => false,
+                };
+                bool_and matches (i32_eq visited expected)
+            },
+    }
+}
+
+#fn is_node : (state : Sample) -> (expected : i32) -> bool {
+    #match state {
+        Sample::node id => i32_eq id expected,
+        Sample::settings _ => false,
+    }
+}
+
+#fn single_step : (trace : Trace Sample) -> (target : i32) -> bool {
+    #let (trace, length) = trace_len Sample trace;
+    #let (trace, step) = trace_next Sample trace;
+    trace_free Sample trace;
+    #match step {
+        Option::some _ (TraceStep::step _ action ordinal state) =>
+            {
+                #let arg = #match action.argument {
+                    Option::some _ id => i32_eq id target,
+                    Option::none _ => false,
+                };
+                #let edge_ok = bool_and
+                    arg
+                    (bool_and (u64_eq ordinal 0u64) (bytes_equal action.name "move"));
+                bool_and (i32_eq length 1i32) (bool_and (is_node state target) edge_ok)
+            },
+        Option::none _ => false,
+    }
+}
+
+#fn shortest : (unit : ()) -> bool {
+    #let (visited, outcome) = run_case Scenario::multiple_roots 10i32;
+    #match outcome {
+        Outcome::counterexample _ violation start trace =>
+            {
+                #let path_ok = single_step trace 21i32;
+                #let named = #match violation {
+                    Violation::invariant name => bytes_equal name "bad_node",
+                    Violation::deadlock => false,
+                };
+                bool_and
+                    (i32_eq visited 6i32)
+                    (bool_and (is_node start 20i32) (bool_and named path_ok))
+            },
+        Outcome::complete _ => false,
+        Outcome::incomplete _ _ => false,
+    }
+}
+
+#fn initial_failure : (unit : ()) -> bool {
+    #let (visited, outcome) = run_case Scenario::initial_violation 10i32;
+    #match outcome {
+        Outcome::counterexample _ violation start trace =>
+            {
+                #let (trace, length) = trace_len Sample trace;
+                #let (trace, step) = trace_next Sample trace;
+                trace_free Sample trace;
+                #let empty = #match step {
+                    Option::none _ => true,
+                    Option::some _ _ => false,
+                };
+                #let named = #match violation {
+                    Violation::invariant name => bytes_equal name "bad_node",
+                    Violation::deadlock => false,
+                };
+                bool_and
+                    (i32_eq visited 3i32)
+                    (
+                        bool_and
+                            (is_node start 20i32)
+                            (bool_and (i32_eq length 0i32) (bool_and empty named))
+                    )
+            },
+        Outcome::complete _ => false,
+        Outcome::incomplete _ _ => false,
+    }
+}
+
+#fn deadlocks : (unit : ()) -> bool {
+    #let (visited, outcome) = run_case Scenario::deadlock 2i32;
+    #match outcome {
+        Outcome::counterexample _ (Violation::deadlock) start trace =>
+            {
+                #let path_ok = single_step trace 1i32;
+                bool_and (i32_eq visited 2i32) (bool_and (is_node start 0i32) path_ok)
+            },
+        Outcome::counterexample _ _ _ trace =>
+            {
+                trace_free Sample trace;
+                false
+            },
+        Outcome::complete _ => false,
+        Outcome::incomplete _ _ => false,
+    }
+}
+
+#pub #fn verify : (unit : ()) -> () #with IO {
+    #let _ <- expect (complete Scenario::diamond 4i32 4i32) 1i32;
+    #let _ <- expect (complete Scenario::empty 0i32 0i32) 2i32;
+    #let _ <- expect (complete Scenario::self_loop 1i32 1i32) 3i32;
+    #let _ <- expect (shortest ()) 4i32;
+    #let _ <- expect (initial_failure ()) 5i32;
+    #let _ <- expect (deadlocks ()) 6i32;
+    #let _ <- expect (stopped Scenario::diamond 3i32 3i32 IncompleteReason::state_limit) 7i32;
+    #let _ <- expect (stopped Scenario::diamond 0i32 0i32 IncompleteReason::state_limit) 8i32;
+    #let _ <- expect (stopped Scenario::empty -1i32 0i32 IncompleteReason::invalid_limit) 9i32;
+    #let _ <- expect
+        (stopped Scenario::empty 1073741825i32 0i32 IncompleteReason::invalid_limit)
+        10i32;
+    #let _ <- expect
+        (stopped Scenario::initial_error 2i32 0i32 (IncompleteReason::evaluation_error "initial"))
+        11i32;
+    #let _ <- expect
+        (stopped Scenario::next_error 2i32 2i32 (IncompleteReason::evaluation_error "next"))
+        12i32;
+    #let _ <- expect
+        (
+            stopped
+                Scenario::invariant_error
+                2i32
+                1i32
+                (IncompleteReason::evaluation_error "invariant")
+        )
+        13i32;
+    #let _ <- expect
+        (stopped Scenario::terminal_error 2i32 1i32 (IncompleteReason::evaluation_error "terminal"))
+        14i32;
+    ()
+}

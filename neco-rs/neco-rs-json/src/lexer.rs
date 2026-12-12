@@ -32,13 +32,15 @@ pub enum TokenKind {
 pub(crate) struct Lexer {
     source: Vec<char>,
     offset: usize,
+    retain_lexemes: bool,
 }
 
 impl Lexer {
-    pub(crate) fn new(source: &str) -> Self {
+    pub(crate) fn new(source: &str, retain_lexemes: bool) -> Self {
         Self {
             source: source.chars().collect(),
             offset: 0,
+            retain_lexemes,
         }
     }
 
@@ -78,12 +80,12 @@ impl Lexer {
             .bump_char()
             .ok_or_else(|| Error::new("unexpected end of input"))?;
         let token = match ch {
-            '{' => simple_token(TokenKind::LeftBrace, start, self.offset, "{"),
-            '}' => simple_token(TokenKind::RightBrace, start, self.offset, "}"),
-            '[' => simple_token(TokenKind::LeftBracket, start, self.offset, "["),
-            ']' => simple_token(TokenKind::RightBracket, start, self.offset, "]"),
-            ':' => simple_token(TokenKind::Colon, start, self.offset, ":"),
-            ',' => simple_token(TokenKind::Comma, start, self.offset, ","),
+            '{' => self.token(TokenKind::LeftBrace, start),
+            '}' => self.token(TokenKind::RightBrace, start),
+            '[' => self.token(TokenKind::LeftBracket, start),
+            ']' => self.token(TokenKind::RightBracket, start),
+            ':' => self.token(TokenKind::Colon, start),
+            ',' => self.token(TokenKind::Comma, start),
             '"' => return self.string_literal(start),
             't' => return self.keyword(start, 't', "rue", TokenKind::True),
             'f' => return self.keyword(start, 'f', "alse", TokenKind::False),
@@ -106,14 +108,7 @@ impl Lexer {
         while let Some(ch) = self.bump_char() {
             match ch {
                 '"' => {
-                    return Ok(Token {
-                        kind: TokenKind::String(value),
-                        span: Span {
-                            start,
-                            end: self.offset,
-                        },
-                        lexeme: self.slice(start, self.offset),
-                    });
+                    return Ok(self.token(TokenKind::String(value), start));
                 }
                 '\\' => {
                     let escaped = self.bump_char().ok_or_else(|| {
@@ -273,14 +268,7 @@ impl Lexer {
                 }));
             }
         }
-        Ok(Token {
-            kind,
-            span: Span {
-                start,
-                end: self.offset,
-            },
-            lexeme: self.slice(start, self.offset),
-        })
+        Ok(self.token(kind, start))
     }
 
     fn number_literal(&mut self, start: usize, first: char) -> Result<Token> {
@@ -342,14 +330,7 @@ impl Lexer {
             self.consume_digits();
         }
 
-        Ok(Token {
-            kind: TokenKind::Number(self.slice(start, self.offset)),
-            span: Span {
-                start,
-                end: self.offset,
-            },
-            lexeme: self.slice(start, self.offset),
-        })
+        Ok(self.token(TokenKind::Number(self.slice(start, self.offset)), start))
     }
 
     fn consume_digits(&mut self) {
@@ -375,12 +356,17 @@ impl Lexer {
     fn slice(&self, start: usize, end: usize) -> String {
         self.source[start..end].iter().collect()
     }
-}
 
-fn simple_token(kind: TokenKind, start: usize, end: usize, lexeme: &str) -> Token {
-    Token {
-        kind,
-        span: Span { start, end },
-        lexeme: lexeme.to_string(),
+    fn token(&self, kind: TokenKind, start: usize) -> Token {
+        let end = self.offset;
+        Token {
+            kind,
+            span: Span { start, end },
+            lexeme: if self.retain_lexemes {
+                self.slice(start, end)
+            } else {
+                String::new()
+            },
+        }
     }
 }

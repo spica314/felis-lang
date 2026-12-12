@@ -1,0 +1,247 @@
+#use std_core::primitive::array::ArrayVL;
+#use std_core::primitive::array::arrayvl_new;
+#use std_core::primitive::array::array_len;
+#use std_core::primitive::array::array_get;
+#use std_core::primitive::array::array_set;
+#use std_core::primitive::array::array_free;
+#use std_core::primitive::i32::i32;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_sub;
+#use std_core::primitive::i32::i32_mul;
+#use std_core::primitive::i32::i32_div;
+#use std_core::primitive::i32::i32_mod;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_lt;
+#use std_core::primitive::i32::i32_lte;
+#use std_core::primitive::i32::i32_gt;
+#use std_core::primitive::i32::i32_gte;
+#use std_core::primitive::i32::i32_from_u8;
+#use std_core::primitive::i32::i32_from_i64;
+#use std_core::primitive::i64::i64_from_i32;
+#use std_core::primitive::i64::i64_add;
+#use std_core::primitive::i64::i64_mul;
+#use std_core::primitive::i64::i64_mod;
+#use std_core::primitive::u8::u8;
+#use std_core::primitive::bool::bool_and;
+#use std_core::primitive::bool::bool_or;
+#use std_core::primitive::bool::bool_not;
+#use std_core::result::Result;
+#use std_core::io::IO;
+#use std_core::primitive::u8::u8_from_i32;
+#use std_tokenizers::byte_bpe::ByteBpe;
+#use std_tokenizers::byte_bpe::BpeError;
+#use std_tokenizers::byte_bpe::BpeBuildError;
+#fn require : (ok : bool) -> () #with IO {
+    #if bool_not ok {
+        #let _ <- IO::panic "BPE fixture mismatch";
+    };
+    ()
+}
+#fn unwrap : (result : Result ByteBpe BpeBuildError) -> ByteBpe #with IO {
+    #match result {
+        Result::ok _ _ table => table,
+        Result::err _ _ e =>
+            {
+                #let _ <- IO::panic "BPE build";
+            },
+    }
+}
+#fn encoded : (result : Result (ArrayVL i32, i32) BpeError) -> (ArrayVL i32, i32) #with IO {
+    #match result {
+        Result::ok _ _ value => value,
+        Result::err _ _ e =>
+            {
+                #let _ <- IO::panic "BPE encode";
+            },
+    }
+}
+#fn decoded : (result : Result (ArrayVL u8, i32) BpeError) -> (ArrayVL u8, i32) #with IO {
+    #match result {
+        Result::ok _ _ value => value,
+        Result::err _ _ e =>
+            {
+                #let _ <- IO::panic "BPE decode";
+            },
+    }
+}
+#fn make : (mode : i32) -> Result ByteBpe BpeBuildError {
+    #let offsets = arrayvl_new i32 262i32;
+    #let raw = arrayvl_new u8 269i32;
+    #let ids = arrayvl_new i32 256i32;
+    #let records = arrayvl_new i32 20i32;
+    #let (offsets, raw, ids) = #loop
+        (offsets : ArrayVL i32 = offsets)
+        (raw : ArrayVL u8 = raw)
+        (ids : ArrayVL i32 = ids)
+        (j : i32 = 0i32)
+    {
+        #if i32_eq j 256i32 {
+            #break (offsets, raw, ids);
+        };
+        #continue
+            (array_set offsets j j)
+            (array_set raw j (u8_from_i32 j))
+            (array_set ids j j)
+            (i32_add j 1i32);
+    };
+    #let offsets = array_set offsets 256i32 256i32;
+    #let offsets = array_set offsets 257i32 258i32;
+    #let offsets = array_set offsets 258i32 260i32;
+    #let offsets = array_set offsets 259i32 262i32;
+    #let offsets = array_set offsets 260i32 265i32;
+    #let offsets = array_set offsets 261i32 269i32;
+    #let raw = array_set raw 256i32 97u8;
+    #let raw = array_set raw 257i32 98u8;
+    #let raw = array_set raw 258i32 98u8;
+    #let raw = array_set raw 259i32 99u8;
+    #let raw = array_set raw 260i32 97u8;
+    #let raw = array_set raw 261i32 97u8;
+    #let raw = array_set raw 262i32 97u8;
+    #let raw = array_set raw 263i32 97u8;
+    #let raw = array_set raw 264i32 98u8;
+    #let raw = array_set raw 265i32 97u8;
+    #let raw = array_set raw 266i32 98u8;
+    #let raw = array_set raw 267i32 97u8;
+    #let raw = array_set raw 268i32 98u8;
+    #let records = array_set records 0i32 97i32;
+    #let records = array_set records 1i32 98i32;
+    #let records = array_set records 2i32 256i32;
+    #let records = array_set records 3i32 1i32;
+    #let records = array_set records 4i32 98i32;
+    #let records = array_set records 5i32 99i32;
+    #let records = array_set records 6i32 257i32;
+    #let records = array_set records 7i32 0i32;
+    #let records = array_set records 8i32 97i32;
+    #let records = array_set records 9i32 97i32;
+    #let records = array_set records 10i32 258i32;
+    #let records = array_set records 11i32 2i32;
+    #let records = array_set records 12i32 258i32;
+    #let records = array_set records 13i32 98i32;
+    #let records = array_set records 14i32 259i32;
+    #let records = array_set records 15i32 3i32;
+    #let records = array_set records 16i32 256i32;
+    #let records = array_set records 17i32 256i32;
+    #let records = array_set records 18i32 260i32;
+    #let records = array_set records 19i32 2147483647i32;
+    #let offsets = #if i32_eq mode 1i32 { array_set offsets 0i32 1i32 } #else { offsets };
+    #let offsets = #if i32_eq mode 2i32 { array_set offsets 100i32 -1i32 } #else { offsets };
+    #let offsets = #if i32_eq mode 3i32 { array_set offsets 261i32 0i32 } #else { offsets };
+    #let ids = #if i32_eq mode 4i32 { array_set ids 255i32 0i32 } #else { ids };
+    #let records = #if i32_eq mode 5i32 { array_set records 7i32 1i32 } #else { records };
+    #let records = #if i32_eq mode 6i32 {
+        array_set (array_set (array_set records 4i32 97i32) 5i32 98i32) 6i32 256i32
+    } #else { records };
+    #let records = #if i32_eq mode 7i32 { array_set records 0i32 -1i32 } #else { records };
+    #let records = #if i32_eq mode 8i32 { array_set records 2i32 257i32 } #else { records };
+    #let slots = #if i32_eq mode 9i32 { 4i32 } #else {
+        #if i32_eq mode 10i32 { 536870912i32 } #else { 5i32 }
+    };
+    #let ids = #if bool_or (i32_eq mode 11i32) (i32_eq mode 12i32) { array_set ids 255i32 261i32 }
+        #else { ids };
+    #if i32_eq mode 12i32 {
+        std_tokenizers::byte_bpe::new_sparse offsets raw ids records (261i32, 5i32, 269i32, slots)
+    } #else { std_tokenizers::byte_bpe::new offsets raw ids records (261i32, 5i32, 269i32, slots) }
+}
+#entrypoint main;
+#fn main : () #with IO {
+    #let ok = #match make 1i32 {
+        Result::err _ _ e => true,
+        Result::ok _ _ table =>
+            {
+                std_tokenizers::byte_bpe::free table;
+                false
+            },
+    };
+    #let _ <- require ok;
+    #let ok = #match make 2i32 {
+        Result::err _ _ e => true,
+        Result::ok _ _ table =>
+            {
+                std_tokenizers::byte_bpe::free table;
+                false
+            },
+    };
+    #let _ <- require ok;
+    #let ok = #match make 3i32 {
+        Result::err _ _ e => true,
+        Result::ok _ _ table =>
+            {
+                std_tokenizers::byte_bpe::free table;
+                false
+            },
+    };
+    #let _ <- require ok;
+    #let ok = #match make 4i32 {
+        Result::err _ _ e => true,
+        Result::ok _ _ table =>
+            {
+                std_tokenizers::byte_bpe::free table;
+                false
+            },
+    };
+    #let _ <- require ok;
+    #let ok = #match make 5i32 {
+        Result::err _ _ e => true,
+        Result::ok _ _ table =>
+            {
+                std_tokenizers::byte_bpe::free table;
+                false
+            },
+    };
+    #let _ <- require ok;
+    #let ok = #match make 6i32 {
+        Result::err _ _ e => true,
+        Result::ok _ _ table =>
+            {
+                std_tokenizers::byte_bpe::free table;
+                false
+            },
+    };
+    #let _ <- require ok;
+    #let ok = #match make 7i32 {
+        Result::err _ _ e => true,
+        Result::ok _ _ table =>
+            {
+                std_tokenizers::byte_bpe::free table;
+                false
+            },
+    };
+    #let _ <- require ok;
+    #let ok = #match make 8i32 {
+        Result::err _ _ e => true,
+        Result::ok _ _ table =>
+            {
+                std_tokenizers::byte_bpe::free table;
+                false
+            },
+    };
+    #let _ <- require ok;
+    #let ok = #match make 9i32 {
+        Result::err _ _ e => true,
+        Result::ok _ _ table =>
+            {
+                std_tokenizers::byte_bpe::free table;
+                false
+            },
+    };
+    #let _ <- require ok;
+    #let ok = #match make 10i32 {
+        Result::err _ _ e => true,
+        Result::ok _ _ table =>
+            {
+                std_tokenizers::byte_bpe::free table;
+                false
+            },
+    };
+    #let _ <- require ok;
+    #let ok = #match make 11i32 {
+        Result::err _ _ e => true,
+        Result::ok _ _ table =>
+            {
+                std_tokenizers::byte_bpe::free table;
+                false
+            },
+    };
+    #let _ <- require ok;
+    ()
+}

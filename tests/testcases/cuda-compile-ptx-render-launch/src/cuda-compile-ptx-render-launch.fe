@@ -54,7 +54,15 @@
     #let host = array_set host 2i32 0i32;
     #let (array_status, view) <- IO::arrayvlptx_new i32 framebuffer_len;
     #let (host, view, copy_to_status) <- IO::arrayvl_to_ptx host view framebuffer_len;
-    #let (view, launch_status) <- IO::cu_launch_kernel function view image_width 1i32 1i32 image_height 1i32 1i32;
+    #let (view, launch_status) <- IO::cu_launch_kernel
+        function
+        view
+        image_width
+        1i32
+        1i32
+        image_height
+        1i32
+        1i32;
     #let (view, host, copy_from_status) <- IO::arrayvl_from_ptx view host framebuffer_len;
     #let (host, blue) = array_get host 2i32;
     array_free host;

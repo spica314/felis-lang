@@ -1,0 +1,212 @@
+// Module selection is a session-preparation operation, before the first launch.
+#use std_core::io::IO;
+#use std_core::primitive::bool::bool;
+#use std_core::primitive::bool::true;
+#use std_core::primitive::bool::false;
+#use std_core::primitive::u8::u8_eq;
+#use std_core::primitive::static_bytes::static_bytes_len;
+#use std_core::primitive::static_bytes::static_bytes_get;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_gte;
+#use std_core::primitive::i32::i32_lt;
+#use std_core::primitive::bool::bool_and;
+#use std_core::primitive::bool::bool_or;
+#use std_core::primitive::static_bytes::StaticBytes;
+#use std_core::result::Result;
+
+#pub #type Bf16Mode : Type[0] {
+    #pub scalar : Bf16Mode,
+    #pub automatic : Bf16Mode,
+    #pub tensor_core : Bf16Mode,
+}
+#pub #type Bf16Fallback : Type[0] {
+    #pub none : Bf16Fallback,
+    #pub scalar_requested : Bf16Fallback,
+    // stage 0=current context, 1=major, 2=minor; original Driver status.
+    #pub query_failed : i32 -> i32 -> Bf16Fallback,
+    #pub unsupported : i32 -> i32 -> Bf16Fallback,
+    #pub incompatible_ptx : i32 -> Bf16Fallback,
+}
+#pub #type Bf16LoadError : Type[0] {
+    #pub invalid_artifact : bool -> Bf16LoadError,
+    #pub query_failed : i32 -> i32 -> Bf16LoadError,
+    #pub unsupported : i32 -> i32 -> Bf16LoadError,
+    // bool identifies the candidate (true) or scalar (false) module.
+    #pub load_failed : bool -> i32 -> Bf16LoadError,
+}
+#pub #struct Bf16Module : Type[0] {
+    #pub module : i64,
+    #pub tensor_core : bool,
+    #pub fallback : Bf16Fallback,
+}
+
+#fn artifact_matches : (bytes : StaticBytes) -> (candidate : bool) -> bool {
+    #if i32_gte (static_bytes_len bytes) 27i32 {
+        #let prefix = ".version 7.0\n.target sm_";
+        #let matches = #loop (i : i32 = 0i32) {
+            #if i32_eq i 24i32 {
+                #break true;
+            };
+            #if u8_eq (static_bytes_get bytes i) (static_bytes_get prefix i) {
+                #continue (i32_add i 1i32);
+            } #else {
+                #break false;
+            };
+        };
+        bool_and
+            matches
+            (
+                bool_and
+                    (u8_eq (static_bytes_get bytes 24i32) (#if candidate { 56u8 } #else { 53u8 }))
+                    (
+                        bool_and
+                            (
+                                u8_eq
+                                    (static_bytes_get bytes 25i32)
+                                    (#if candidate { 48u8 } #else { 50u8 })
+                            )
+                            (u8_eq (static_bytes_get bytes 26i32) 10u8)
+                    )
+            )
+    } #else { false }
+}
+
+#fn load_scalar : (scalar : StaticBytes) ->
+    (reason : Bf16Fallback) ->
+    Result Bf16Module Bf16LoadError
+    #with IO
+{
+    #if artifact_matches scalar false {
+        #let (status, module) <- IO::cu_module_load_data scalar;
+        #if i32_eq status 0i32 {
+            Result::ok
+                Bf16Module
+                Bf16LoadError
+                (
+                    Bf16Module {
+                        module = module,
+                        tensor_core = false,
+                        fallback = reason
+                    }
+                )
+        } #else { Result::err Bf16Module Bf16LoadError (Bf16LoadError::load_failed false status) }
+    } #else { Result::err Bf16Module Bf16LoadError (Bf16LoadError::invalid_artifact false) }
+}
+#fn unknown : (scalar : StaticBytes) ->
+    (forced : bool) ->
+    (stage : i32) ->
+    (status : i32) ->
+    Result Bf16Module Bf16LoadError
+    #with IO
+{
+    #if forced { Result::err Bf16Module Bf16LoadError (Bf16LoadError::query_failed stage status) }
+        #else {
+        #let result <- load_scalar scalar (Bf16Fallback::query_failed stage status);
+        result
+    }
+}
+#fn load_candidate : (scalar : StaticBytes) ->
+    (candidate : StaticBytes) ->
+    (forced : bool) ->
+    Result Bf16Module Bf16LoadError
+    #with IO
+{
+    #if artifact_matches candidate true {
+        #let (status, module) <- IO::cu_module_load_data candidate;
+        #if i32_eq status 0i32 {
+            Result::ok
+                Bf16Module
+                Bf16LoadError
+                (
+                    Bf16Module {
+                        module = module,
+                        tensor_core = true,
+                        fallback = Bf16Fallback::none
+                    }
+                )
+        } #else {
+            // Only PTX compatibility failures permit a pre-execution fallback.
+            #let compatible_error = bool_or
+                (i32_eq status 209i32)
+                (bool_or (i32_eq status 218i32) (i32_eq status 222i32));
+            #if forced {
+                Result::err Bf16Module Bf16LoadError (Bf16LoadError::load_failed true status)
+            } #else {
+                #if compatible_error {
+                    #let result <- load_scalar scalar (Bf16Fallback::incompatible_ptx status);
+                    result
+                } #else {
+                    Result::err Bf16Module Bf16LoadError (Bf16LoadError::load_failed true status)
+                }
+            }
+        }
+    } #else { Result::err Bf16Module Bf16LoadError (Bf16LoadError::invalid_artifact true) }
+}
+#fn select_candidate : (scalar : StaticBytes) ->
+    (candidate : StaticBytes) ->
+    (forced : bool) ->
+    Result Bf16Module Bf16LoadError
+    #with IO
+{
+    #let (status, device) <- IO::cu_ctx_get_device;
+    #if i32_eq status 0i32 {
+        #let (status, major) <- IO::cu_device_get_attribute device 75i32;
+        #if i32_eq status 0i32 {
+            #let (status, minor) <- IO::cu_device_get_attribute device 76i32;
+            #if i32_eq status 0i32 {
+                #if bool_and
+                    (i32_gte major 8i32)
+                    (bool_and (i32_gte minor 0i32) (i32_lt minor 10i32)) {
+                    #let result <- load_candidate scalar candidate forced;
+                    result
+                } #else {
+                    #if forced {
+                        Result::err
+                            Bf16Module
+                            Bf16LoadError
+                            (Bf16LoadError::unsupported major minor)
+                    } #else {
+                        #let result <- load_scalar scalar (Bf16Fallback::unsupported major minor);
+                        result
+                    }
+                }
+            } #else {
+                #let result <- unknown scalar forced 2i32 status;
+                result
+            }
+        } #else {
+            #let result <- unknown scalar forced 1i32 status;
+            result
+        }
+    } #else {
+        #let result <- unknown scalar forced 0i32 status;
+        result
+    }
+}
+// Candidate must be a PTX 7.0/sm_80 BF16 module; scalar must remain sm_52.
+// The current context must remain current until load, lookup and launch finish.
+#pub #fn load_bf16_module : (scalar : StaticBytes) ->
+    (candidate : StaticBytes) ->
+    (mode : Bf16Mode) ->
+    Result Bf16Module Bf16LoadError
+    #with IO
+{
+    #match mode {
+        Bf16Mode::scalar =>
+            {
+                #let result <- load_scalar scalar Bf16Fallback::scalar_requested;
+                result
+            },
+        Bf16Mode::automatic =>
+            {
+                #let result <- select_candidate scalar candidate false;
+                result
+            },
+        Bf16Mode::tensor_core =>
+            {
+                #let result <- select_candidate scalar candidate true;
+                result
+            },
+    }
+}

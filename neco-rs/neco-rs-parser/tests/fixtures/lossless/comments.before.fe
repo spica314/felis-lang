@@ -1,0 +1,8 @@
+// URL https://example.invalid/a // code  
+#fn f : () {  
+	/* block
+   keep  */ ()   
+}   
+ 
+
+// tail

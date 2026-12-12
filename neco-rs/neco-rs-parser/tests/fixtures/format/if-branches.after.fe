@@ -1,0 +1,27 @@
+#fn f : () {
+    #let x = #if
+        aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa { b } /* comment */
+    #else { x };
+    x
+}
+#fn nested : () {
+    #if outer {
+        #let chosen = #if
+            long_condition_that_requires_wrapping_inside_the_nested_branch_header_of_this_if { b } /* 一 */ /* two */
+        #else #if fallback_condition { c } /* three */ #else { third };
+        chosen
+    } #else { fallback }
+}
+#fn commented : () {
+    #let x = #if
+        aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa { b } /* attached */
+    /* standalone */
+    #else { x };
+    x
+}
+#fn argument : () {
+    call
+        #if aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa { b } /* attached */
+        #else { x }
+        extra
+}

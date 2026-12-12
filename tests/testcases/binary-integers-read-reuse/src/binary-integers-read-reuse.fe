@@ -1,0 +1,10 @@
+#use std_core::binary::read_u32_le;
+#use std_core::string::string_from_static;
+#use std_core::io::IO;
+#entrypoint main;
+#fn main : () #with IO {
+    #let owner = string_from_static "1234";
+    #let (returned, result) = read_u32_le owner 0i32;
+    #let (again, result) = read_u32_le owner 0i32;
+    ()
+}

@@ -1,0 +1,6 @@
+{
+  "name": "book-reject-type-metadata",
+  "felis-bin-entrypoints": [
+    "src/main.fe"
+  ]
+}

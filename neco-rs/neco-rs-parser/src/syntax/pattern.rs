@@ -1,6 +1,7 @@
 use crate::lexer::{
-    TokenDoubleColon, TokenIdentifier, TokenKeyword, TokenKeywordKind, TokenLeftBracket,
-    TokenRightBracket, TokenUnderscore,
+    TokenComma, TokenDoubleColon, TokenEquals, TokenIdentifier, TokenKeyword, TokenKeywordKind,
+    TokenLeftBrace, TokenLeftBracket, TokenLeftParen, TokenRightBrace, TokenRightBracket,
+    TokenRightParen, TokenUnderscore,
 };
 use crate::{Error, Parse, Result, Token};
 
@@ -8,6 +9,11 @@ use super::{PathExpression, Term};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Pattern {
+    Tuple(Vec<Pattern>),
+    Struct {
+        path: PathExpression,
+        fields: Vec<(String, Pattern)>,
+    },
     Wildcard,
     Bind(String),
     Constructor {
@@ -26,6 +32,29 @@ impl Parse for Pattern {
     ) -> Result<Option<Self>> {
         let mut k = *i;
 
+        if TokenLeftParen::parse(tokens, &mut k)?.is_some() {
+            let expected = || Error::Message("expected parenthesized pattern".into());
+            if TokenRightParen::parse(tokens, &mut k)?.is_some() {
+                *i = k;
+                return Ok(Some(Self::Tuple(vec![])));
+            }
+            let first = Self::parse(tokens, &mut k)?.ok_or_else(expected)?;
+            if TokenComma::parse(tokens, &mut k)?.is_none() {
+                TokenRightParen::parse(tokens, &mut k)?.ok_or_else(expected)?;
+                *i = k;
+                return Ok(Some(first));
+            }
+            let mut fields = vec![first];
+            while TokenRightParen::parse(tokens, &mut k)?.is_none() {
+                fields.push(Self::parse(tokens, &mut k)?.ok_or_else(expected)?);
+                if TokenComma::parse(tokens, &mut k)?.is_none() {
+                    TokenRightParen::parse(tokens, &mut k)?.ok_or_else(expected)?;
+                    break;
+                }
+            }
+            *i = k;
+            return Ok(Some(Self::Tuple(fields)));
+        }
         if TokenUnderscore::parse(tokens, &mut k)?.is_some() {
             *i = k;
             return Ok(Some(Self::Wildcard));
@@ -35,6 +64,24 @@ impl Parse for Pattern {
             return Ok(None);
         };
 
+        if TokenLeftBrace::parse(tokens, &mut k)?.is_some() {
+            let expected = || Error::Message("expected complete named struct pattern".into());
+            let mut fields = vec![];
+            while TokenRightBrace::parse(tokens, &mut k)?.is_none() {
+                let field = TokenIdentifier::parse(tokens, &mut k)?.ok_or_else(expected)?;
+                TokenEquals::parse(tokens, &mut k)?.ok_or_else(expected)?;
+                fields.push((
+                    field.lexeme,
+                    Self::parse(tokens, &mut k)?.ok_or_else(expected)?,
+                ));
+                if TokenComma::parse(tokens, &mut k)?.is_none() {
+                    TokenRightBrace::parse(tokens, &mut k)?.ok_or_else(expected)?;
+                    break;
+                }
+            }
+            *i = k;
+            return Ok(Some(Self::Struct { path, fields }));
+        }
         if path.token_keyword_package.is_none() && path.segments.len() == 1 {
             *i = k;
             return Ok(Some(Self::Bind(path.segments[0].lexeme.clone())));
@@ -88,6 +135,13 @@ fn parse_constructor_pattern_path(
 
     *i = k;
     Ok(Some(PathExpression {
+        span: Some(crate::Span {
+            start: token_keyword_package
+                .as_ref()
+                .map(|t| t.span.start)
+                .unwrap_or(segments[0].span.start),
+            end: segments.last().unwrap().span.end,
+        }),
         token_keyword_package,
         segments,
     }))
@@ -112,7 +166,7 @@ fn parse_ignored_suffixes(tokens: &[Token], i: &mut usize) -> Result<()> {
 pub(crate) fn is_pattern_start(tokens: &[Token], i: usize) -> bool {
     matches!(
         tokens.get(i),
-        Some(Token::Underscore(_)) | Some(Token::Identifier(_))
+        Some(Token::Underscore(_)) | Some(Token::Identifier(_)) | Some(Token::LeftParen(_))
     ) || matches!(
         tokens.get(i),
         Some(Token::Keyword(keyword)) if keyword.kind == TokenKeywordKind::Package

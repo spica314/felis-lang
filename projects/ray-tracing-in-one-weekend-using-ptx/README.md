@@ -27,9 +27,10 @@ added for threads accessing a shared view.
 
 ## Build and Render
 
-Run these commands from `felis-lang/`. Building requires a system C toolchain
-and a linkable CUDA driver library (`libcuda.so`); rendering also requires a
-working CUDA device and driver. The compiler applies ownership checking by
+Run these commands from `felis-lang/`. Felis emits the host ELF directly, so building needs no C toolchain, CUDA
+SDK or development `libcuda.so` link. Rendering requires Linux x86-64/glibc,
+`/lib64/ld-linux-x86-64.so.2`, the runtime Driver `libcuda.so.1` and a working
+CUDA device. Rust compiler builds still require Rust's host toolchain. The compiler applies ownership checking by
 default.
 
 The regular Rust tests lower the complete project (including PTX generation)
@@ -44,3 +45,8 @@ projects/ray-tracing-in-one-weekend-using-ptx/ray-tracing-in-one-weekend-using-p
 ## References
 
 - <https://raytracing.github.io/>
+
+`CC` and C linker search settings do not affect Felis builds. Driver libraries
+and symbols are resolved by the runtime loader; missing dependencies fail at
+execution. A successful build does not guarantee CUDA availability. Musl, other
+interpreters and cross targets are outside the supported dynamic target.

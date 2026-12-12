@@ -1,0 +1,72 @@
+#use std_core::io::IO;
+#use std_core::primitive::array::ArrayVL;
+#use std_core::primitive::array::arrayvl_new;
+#use std_core::primitive::array::array_set;
+#use std_core::primitive::array::array_get;
+#use std_core::primitive::array::array_len;
+#use std_core::primitive::array::array_free;
+#use std_core::primitive::i32::i32;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_bits_from_f32;
+#use std_core::primitive::f32_bytes::f32_from_le_bytes;
+#use std_core::primitive::f32_bytes::F32DecodeError;
+#use std_core::result::Result;
+
+#fn check : (b0 : u8) -> (b1 : u8) -> (b2 : u8) -> (b3 : u8) -> (bits : i32) -> i32 {
+    #let bytes = arrayvl_new u8 5i32;
+    #let bytes = array_set bytes 0i32 99u8;
+    #let bytes = array_set bytes 1i32 b0;
+    #let bytes = array_set bytes 2i32 b1;
+    #let bytes = array_set bytes 3i32 b2;
+    #let bytes = array_set bytes 4i32 b3;
+    #let (bytes, decoded) = f32_from_le_bytes bytes 1i32;
+    #let (bytes, len) = array_len bytes;
+    #let (bytes, marker) = array_get bytes 0i32;
+    array_free bytes;
+    #match decoded {
+        Result::ok _ _ value =>
+            #if i32_eq (i32_bits_from_f32 value) bits {
+                #if i32_eq len 5i32 {
+                    #if i32_eq (std_core::primitive::i32::i32_from_u8 marker) 99i32 { 0i32 } #else {
+                        1i32
+                    }
+                } #else { 1i32 }
+            } #else { 1i32 },
+        Result::err _ _ _ => 1i32,
+    }
+}
+
+#fn invalid : (length : i32) -> (offset : i32) -> i32 {
+    #let bytes = arrayvl_new u8 length;
+    #let (bytes, result) = f32_from_le_bytes bytes offset;
+    #let (bytes, kept_len) = array_len bytes;
+    array_free bytes;
+    #match result {
+        Result::ok _ _ _ => 1i32,
+        Result::err _ _ error =>
+            #match error {
+                F32DecodeError::invalid_offset =>
+                    #if i32_eq kept_len length { 0i32 } #else { 1i32 },
+            },
+    }
+}
+
+#entrypoint main;
+#fn main : () #with IO {
+    #let errors = check 0u8 0u8 0u8 0u8 0i32;
+    #let errors = i32_add errors (check 0u8 0u8 0u8 128u8 -2147483648i32);
+    #let errors = i32_add errors (check 0u8 0u8 128u8 63u8 1065353216i32);
+    #let errors = i32_add errors (check 0u8 0u8 32u8 192u8 -1071644672i32);
+    #let errors = i32_add errors (check 1u8 0u8 0u8 0u8 1i32);
+    #let errors = i32_add errors (check 255u8 255u8 127u8 127u8 2139095039i32);
+    #let errors = i32_add errors (check 0u8 0u8 128u8 127u8 2139095040i32);
+    #let errors = i32_add errors (check 69u8 35u8 193u8 127u8 2143363909i32);
+    #let errors = i32_add errors (invalid 4i32 -1i32);
+    #let errors = i32_add errors (invalid 3i32 0i32);
+    #let errors = i32_add errors (invalid 4i32 1i32);
+    #let errors = i32_add errors (invalid 4i32 5i32);
+    #let code = #if i32_eq errors 0i32 { 42i32 } #else { 1i32 };
+    #let _ <- IO::sys_exit code;
+    ()
+}

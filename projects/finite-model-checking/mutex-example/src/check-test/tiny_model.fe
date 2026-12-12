@@ -1,0 +1,175 @@
+#use finite_model::Action;
+#use finite_model::Model;
+#use std_core::option::Option;
+#use std_core::primitive::bool::bool;
+#use std_core::primitive::bool::bool_or;
+#use std_core::primitive::bool::false;
+#use std_core::primitive::i32::i32;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::static_bytes::StaticBytes;
+#use std_core::primitive::u64::u64;
+#use std_core::primitive::u64::u64_eq;
+#use std_core::result::Result;
+
+#pub #type Scenario : Type[0] {
+    #pub diamond : Scenario,
+    #pub multiple_roots : Scenario,
+    #pub initial_violation : Scenario,
+    #pub deadlock : Scenario,
+    #pub self_loop : Scenario,
+    #pub empty : Scenario,
+    #pub initial_error : Scenario,
+    #pub next_error : Scenario,
+    #pub invariant_error : Scenario,
+    #pub terminal_error : Scenario,
+}
+
+#pub #type Sample : Type[0] {
+    #pub settings : Scenario -> Sample,
+    #pub node : i32 -> Sample,
+}
+
+#fn scenario_of : (settings : Sample) -> Scenario {
+    #match settings {
+        Sample::settings scenario => scenario,
+        Sample::node _ => Scenario::empty,
+    }
+}
+
+#fn id_of : (state : Sample) -> i32 {
+    #match state {
+        Sample::node id => id,
+        Sample::settings _ => -1i32,
+    }
+}
+
+#fn root : (ordinal : u64) -> Option Sample {
+    #if u64_eq ordinal 0u64 { Option::some Sample (Sample::node 0i32) } #else {
+        Option::none Sample
+    }
+}
+
+#fn multiple_roots : (ordinal : u64) -> Option Sample {
+    #if bool_or (u64_eq ordinal 0u64) (u64_eq ordinal 1u64) {
+        Option::some Sample (Sample::node 10i32)
+    } #else #if u64_eq ordinal 2u64 { Option::some Sample (Sample::node 20i32) } #else {
+        Option::none Sample
+    }
+}
+
+// Negative targets are the end of the local edge list.
+#fn edge : (target : i32) -> Option (Action, Sample) {
+    #if i32_eq target -1i32 { Option::none (Action, Sample) } #else {
+        Option::some
+            (Action, Sample)
+            (
+                Action {
+                    name = "move",
+                    argument = Option::some i32 target
+                },
+                Sample::node target
+            )
+    }
+}
+
+#fn diamond_target : (id : i32) -> (ordinal : u64) -> i32 {
+    #if u64_eq ordinal 0u64 {
+        #if i32_eq id 0i32 { 1i32 } #else #if i32_eq id 1i32 { 0i32 } #else #if i32_eq id 2i32 {
+            3i32
+        } #else { -1i32 }
+    } #else #if u64_eq ordinal 1u64 {
+        #if i32_eq id 0i32 { 2i32 } #else #if i32_eq id 1i32 { 3i32 } #else { -1i32 }
+    } #else { -1i32 }
+}
+
+#fn multiple_roots_target : (id : i32) -> (ordinal : u64) -> i32 {
+    #if u64_eq ordinal 0u64 {
+        #if i32_eq id 10i32 { 11i32 } #else #if i32_eq id 11i32 { 12i32 } #else #if i32_eq id 20i32 {
+            21i32
+        } #else { -1i32 }
+    } #else #if u64_eq ordinal 1u64 { #if i32_eq id 20i32 { 22i32 } #else { -1i32 } } #else {
+        -1i32
+    }
+}
+
+#fn single_edge : (id : i32) -> (ordinal : u64) -> i32 {
+    #if i32_eq id 0i32 { #if u64_eq ordinal 0u64 { 1i32 } #else { -1i32 } } #else { -1i32 }
+}
+
+#impl Model Sample {
+    #fn initial_at : (settings : Sample) -> (ordinal : u64) -> Result (Option Sample) StaticBytes {
+        #let scenario = scenario_of settings;
+        #match scenario {
+            Scenario::initial_error => Result::err (Option Sample) StaticBytes "initial",
+            _ =>
+                {
+                    #let states = #match scenario {
+                        Scenario::multiple_roots => multiple_roots ordinal,
+                        Scenario::initial_violation => multiple_roots ordinal,
+                        Scenario::empty => Option::none Sample,
+                        _ => root ordinal,
+                    };
+                    Result::ok (Option Sample) StaticBytes states
+                },
+        }
+    }
+
+    #fn next_at : (settings : Sample) ->
+        (state : Sample) ->
+        (ordinal : u64) ->
+        Result (Option (Action, Sample)) StaticBytes {
+        #let scenario = scenario_of settings;
+        #let id = id_of state;
+        #let error = #match scenario {
+            Scenario::next_error => u64_eq ordinal 1u64,
+            _ => false,
+        };
+        #if error { Result::err (Option (Action, Sample)) StaticBytes "next" } #else {
+            #let target = #match scenario {
+                Scenario::diamond => diamond_target id ordinal,
+                Scenario::multiple_roots => multiple_roots_target id ordinal,
+                Scenario::initial_violation =>
+                    #if i32_eq id 20i32 { -1i32 } #else { multiple_roots_target id ordinal },
+                Scenario::deadlock => single_edge id ordinal,
+                Scenario::next_error => single_edge id ordinal,
+                Scenario::self_loop => #if u64_eq ordinal 0u64 { 0i32 } #else { -1i32 },
+                _ => -1i32,
+            };
+            Result::ok (Option (Action, Sample)) StaticBytes (edge target)
+        }
+    }
+
+    #fn same_state : (a : Sample) -> (b : Sample) -> bool { i32_eq (id_of a) (id_of b) }
+
+    #fn invariant_failure : (settings : Sample) ->
+        (state : Sample) ->
+        Result (Option StaticBytes) StaticBytes {
+        #let scenario = scenario_of settings;
+        #let id = id_of state;
+        #match scenario {
+            Scenario::invariant_error => Result::err (Option StaticBytes) StaticBytes "invariant",
+            _ =>
+                {
+                    #let bad = #match scenario {
+                        Scenario::multiple_roots =>
+                            bool_or (i32_eq id 12i32) (bool_or (i32_eq id 21i32) (i32_eq id 22i32)),
+                        Scenario::initial_violation => i32_eq id 20i32,
+                        _ => false,
+                    };
+                    #let failure = #if bad { Option::some StaticBytes "bad_node" } #else {
+                        Option::none StaticBytes
+                    };
+                    Result::ok (Option StaticBytes) StaticBytes failure
+                },
+        }
+    }
+
+    #fn terminal : (settings : Sample) -> (state : Sample) -> Result bool StaticBytes {
+        #match scenario_of settings {
+            Scenario::diamond => Result::ok bool StaticBytes (i32_eq (id_of state) 3i32),
+            Scenario::self_loop => Result::err bool StaticBytes "self-loop has an edge",
+            Scenario::terminal_error => Result::err bool StaticBytes "terminal",
+            _ => Result::ok bool StaticBytes false,
+        }
+    }
+}

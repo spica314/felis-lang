@@ -1,0 +1,4 @@
+{
+    "name": "hello-http",
+    "felis-bin-entrypoints": ["src/main.fe"]
+}

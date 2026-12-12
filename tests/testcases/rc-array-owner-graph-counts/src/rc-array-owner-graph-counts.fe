@@ -1,0 +1,73 @@
+#use std_core::primitive::array::Array;
+#use std_core::primitive::array::ArrayVL;
+#use std_core::primitive::array::array_new;
+#use std_core::primitive::array::arrayvl_new;
+#use std_core::primitive::array::arrayvl_resize;
+#use std_core::primitive::array::array_set;
+#use std_core::primitive::array::array_len;
+#use std_core::primitive::array::array_free;
+#use std_core::primitive::array::array_share_get;
+#use std_core::primitive::array::array_share_clone;
+#use std_core::primitive::rc::Rc;
+#use std_core::primitive::rc::rc_new;
+#use std_core::primitive::rc::rc_share;
+#use std_core::primitive::rc::rc_read;
+#use std_core::primitive::rc::rc_release;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_gte;
+#use std_core::primitive::vec::Vec;
+#use std_core::primitive::vec::vec_new;
+#use std_core::primitive::vec::vec_push;
+#use std_core::primitive::vec::vec_set;
+#use std_core::primitive::vec::vec_len;
+#use std_core::primitive::vec::vec_capacity;
+#use std_core::primitive::vec::vec_arrayvl;
+#use std_core::primitive::vec::vec_free;
+#use std_core::primitive::vec::vec_share_get;
+#use std_core::primitive::vec::vec_share_copy_into;
+#use rc-array-owner-graph-counts::seed;
+#fn seed : Rc i32 { rc_new i32 37i32 }
+#struct Cell : Type[0] {
+    child : Rc i32,
+}
+#bind_builtin "rc_read:Cell" #as cell_read;
+#fn relay : (p : Rc Cell) -> (n : i32) -> Rc Cell {
+    #if i32_eq n 0i32 { p } #else { relay p (i32_add n -1i32) }
+}
+#entrypoint main;
+#fn main : () #with IO {
+    #let alias_parent = rc_new
+        Cell
+        (
+            Cell {
+                child = seed
+            }
+        );
+    #let (original, child) = rc_share i32 seed;
+    #let owning_parent = rc_new
+        Cell
+        (
+            Cell {
+                child = child
+            }
+        );
+    #let a = arrayvl_new (Rc Cell) 3i32;
+    #let a = array_set a 0i32 alias_parent;
+    #let a = array_set a 2i32 owning_parent;
+    #let (a, p) = array_share_get a 0i32;
+    #let p = relay p 2i32;
+    #let (a, b) = array_share_clone a;
+    array_free a;
+    #let (p, cell) = cell_read p;
+    #let child = cell.child;
+    #let (child, n) = rc_read i32 child;
+    rc_release i32 child;
+    array_free b;
+    rc_release Cell p;
+    // Both parents are gone; the process owner remains valid.
+    #let (s, m) = rc_read i32 original;
+    rc_release i32 s;
+    #let _ : () <- IO::sys_exit (i32_add (i32_add n m) -74i32);
+    ()
+}

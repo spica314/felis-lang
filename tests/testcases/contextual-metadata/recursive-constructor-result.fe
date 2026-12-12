@@ -1,0 +1,4 @@
+#fn constructor : (n : i32) -> (Type[0] -> Type[0]) { #if i32_eq n 0i32 { Rc } #else { constructor (i32_sub n 1i32) } }
+#fn ignore : (F : Type[0] -> Type[0]) -> (n : i32) -> i32 { n }
+#entrypoint main;
+#fn main : () #with IO { #let F = constructor 2i32; #let n = ignore F 37i32; #let _ : () <- IO::sys_exit n; () }

@@ -5,3 +5,29 @@
 #pub #mod path;
 #pub #mod option;
 #pub #mod result;
+#pub #mod ascii;
+#pub #mod integer_text;
+#pub #mod binary;
+#pub #mod random;
+#pub #mod base64;
+#pub #mod clone;
+#pub #use std_core::clone::Clone;
+#pub #use std_core::clone::Copy;
+#pub #mod net;
+#pub #mod file;
+#pub #mod finish;
+#pub #use std_core::finish::Finish;
+
+#pub #mod owned_slots;
+
+#pub #mod owned_vec;
+
+#pub #mod key;
+
+#pub #mod collections;
+
+#pub #mod arena;
+
+#pub #mod utf8;
+
+#pub #mod cuda;

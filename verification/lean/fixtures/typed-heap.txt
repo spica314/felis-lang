@@ -1,0 +1,630 @@
+ownership-typed-heap 1
+case copy_payload accept
+schemas
+type c
+end-schemas
+objects
+object 0 c
+end-objects
+frames
+frame
+value r 0 0 0
+end-frame
+end-frames
+temporary
+end-temporary
+handles
+handle 0 0
+end-handles
+dead-rights
+next-right 1
+counts 1
+dead-objects
+hosts -
+native 1 1 0 1
+oom sigill
+endcase
+case same_layout_distinct_schema accept
+schemas
+type c
+type c
+end-schemas
+objects
+object 0 c
+object 1 c
+end-objects
+frames
+frame
+value r 0 0 0
+value r 1 1 1
+end-frame
+end-frames
+temporary
+end-temporary
+handles
+handle 0 0
+handle 1 1
+end-handles
+dead-rights
+next-right 2
+counts 1 1
+dead-objects
+hosts - -
+native 2 2 0 2
+oom sigill sigill
+endcase
+case shared_copy accept
+schemas
+type c
+end-schemas
+objects
+object 0 c
+end-objects
+frames
+frame
+value r 0 0 0
+value r 0 1 0
+end-frame
+end-frames
+temporary
+end-temporary
+handles
+handle 0 0
+handle 1 0
+end-handles
+dead-rights
+next-right 2
+counts 2
+dead-objects
+hosts - -
+native 1 1 1 2
+oom sigill
+endcase
+case nested_pair accept
+schemas
+type c
+type p c r 0
+end-schemas
+objects
+object 0 c
+object 1 p c r 0 0 0
+end-objects
+frames
+frame
+value r 1 1 1
+end-frame
+end-frames
+temporary
+end-temporary
+handles
+handle 1 1
+handle 0 0
+end-handles
+dead-rights
+next-right 2
+counts 1 1
+dead-objects
+hosts 1 -
+native 2 2 1 3
+oom sigill sigill
+endcase
+case recursive_sum accept
+schemas
+type s c r 0
+end-schemas
+objects
+object 0 l r 0 c
+object 0 q c r 0 0 0
+end-objects
+frames
+frame
+value r 0 1 1
+end-frame
+end-frames
+temporary
+end-temporary
+handles
+handle 1 1
+handle 0 0
+end-handles
+dead-rights
+next-right 2
+counts 1 1
+dead-objects
+hosts 1 -
+native 5 2 1 3
+oom sigill sigill sigill sigill sigill
+endcase
+case recursive_depth4 accept
+schemas
+type s c r 0
+end-schemas
+objects
+object 0 l r 0 c
+object 0 q c r 0 0 0
+object 0 q c r 0 1 1
+object 0 q c r 0 2 2
+end-objects
+frames
+frame
+value r 0 3 3
+end-frame
+end-frames
+temporary
+end-temporary
+handles
+handle 3 3
+handle 0 0
+handle 1 1
+handle 2 2
+end-handles
+dead-rights
+next-right 4
+counts 1 1 1 1
+dead-objects
+hosts 1 2 3 -
+native 9 4 1 5
+oom sigill sigill sigill sigill sigill sigill sigill sigill sigill
+endcase
+case root_sum accept
+schemas
+type c
+end-schemas
+objects
+object 0 c
+end-objects
+frames
+frame
+value l c r 0 0 0
+end-frame
+end-frames
+temporary
+end-temporary
+handles
+handle 0 0
+end-handles
+dead-rights
+next-right 1
+counts 1
+dead-objects
+hosts -
+native 2 1 0 1
+oom sigill sigill
+endcase
+case saved_frame_and_callback accept
+schemas
+type c
+type p c r 0
+end-schemas
+objects
+object 0 c
+object 1 p c r 0 0 0
+object 0 c
+object 0 c
+end-objects
+frames
+frame
+value r 1 1 1
+end-frame
+frame
+value r 0 2 2
+end-frame
+end-frames
+temporary
+value r 0 3 3
+end-temporary
+handles
+handle 1 1
+handle 2 2
+handle 3 3
+handle 0 0
+end-handles
+dead-rights
+next-right 4
+counts 1 1 1 1
+dead-objects
+hosts 1 - - -
+native 4 4 1 5
+oom sigill sigill sigill sigill
+endcase
+case wrong_nominal_schema reject
+schemas
+type c
+type c
+end-schemas
+objects
+object 0 c
+end-objects
+frames
+frame
+value r 1 0 0
+end-frame
+end-frames
+temporary
+end-temporary
+handles
+handle 0 0
+end-handles
+dead-rights
+next-right 1
+counts 1
+dead-objects
+hosts -
+native 0 0 0 0
+oom
+endcase
+case missing_payload_handle reject
+schemas
+type s c r 0
+end-schemas
+objects
+object 0 l r 0 c
+object 0 q c r 0 0 0
+end-objects
+frames
+frame
+value r 0 1 1
+end-frame
+end-frames
+temporary
+end-temporary
+handles
+handle 1 1
+end-handles
+dead-rights
+next-right 2
+counts 0 1
+dead-objects
+hosts 1 -
+native 0 0 0 0
+oom
+endcase
+case duplicate_saved_right reject
+schemas
+type c
+end-schemas
+objects
+object 0 c
+end-objects
+frames
+frame
+value r 0 0 0
+end-frame
+frame
+value r 0 0 0
+end-frame
+end-frames
+temporary
+end-temporary
+handles
+handle 0 0
+end-handles
+dead-rights
+next-right 1
+counts 1
+dead-objects
+hosts -
+native 0 0 0 0
+oom
+endcase
+case wrong_host reject
+schemas
+type s c r 0
+end-schemas
+objects
+object 0 l r 0 c
+object 0 q c r 0 0 0
+end-objects
+frames
+frame
+value r 0 1 1
+end-frame
+end-frames
+temporary
+end-temporary
+handles
+handle 1 1
+handle 0 0
+end-handles
+dead-rights
+next-right 2
+counts 1 1
+dead-objects
+hosts - -
+native 0 0 0 0
+oom
+endcase
+case self_cycle reject
+schemas
+type r 0
+end-schemas
+objects
+object 0 r 0 0 0
+end-objects
+frames
+frame
+value r 0 1 0
+end-frame
+end-frames
+temporary
+end-temporary
+handles
+handle 0 0
+handle 1 0
+end-handles
+dead-rights
+next-right 2
+counts 2
+dead-objects
+hosts 0 -
+native 0 0 0 0
+oom
+endcase
+case stale_retired reject
+schemas
+type c
+end-schemas
+objects
+retired
+end-objects
+frames
+frame
+value r 0 0 0
+end-frame
+end-frames
+temporary
+end-temporary
+handles
+handle 0 0
+end-handles
+dead-rights
+next-right 1
+counts 1
+dead-objects 0
+hosts -
+native 0 0 0 0
+oom
+endcase
+case unrooted_live_object reject
+schemas
+type c
+end-schemas
+objects
+object 0 c
+end-objects
+frames
+frame
+end-frame
+end-frames
+temporary
+end-temporary
+handles
+end-handles
+dead-rights
+next-right 0
+counts 0
+dead-objects
+hosts 
+native 0 0 0 0
+oom
+endcase
+case wrong_count reject
+schemas
+type c
+end-schemas
+objects
+object 0 c
+end-objects
+frames
+frame
+value r 0 0 0
+end-frame
+end-frames
+temporary
+end-temporary
+handles
+handle 0 0
+end-handles
+dead-rights
+next-right 1
+counts 2
+dead-objects
+hosts -
+native 0 0 0 0
+oom
+endcase
+case retired_live_right reject
+schemas
+type c
+end-schemas
+objects
+object 0 c
+end-objects
+frames
+frame
+value r 0 0 0
+end-frame
+end-frames
+temporary
+end-temporary
+handles
+handle 0 0
+end-handles
+dead-rights 0
+next-right 1
+counts 1
+dead-objects
+hosts -
+native 0 0 0 0
+oom
+endcase
+case ghost_live_marked_retired reject
+schemas
+type c
+end-schemas
+objects
+object 0 c
+end-objects
+frames
+frame
+end-frame
+end-frames
+temporary
+end-temporary
+handles
+end-handles
+dead-rights
+next-right 0
+counts 0
+dead-objects 0
+hosts 
+native 0 0 0 0
+oom
+endcase
+case inactive_unknown_schema reject
+schemas
+type s c r 1
+end-schemas
+objects
+object 0 l r 0 c
+object 0 q c r 0 0 0
+end-objects
+frames
+frame
+value r 0 1 1
+end-frame
+end-frames
+temporary
+end-temporary
+handles
+handle 1 1
+handle 0 0
+end-handles
+dead-rights
+next-right 2
+counts 1 1
+dead-objects
+hosts 1 -
+native 0 0 0 0
+oom
+endcase
+case wrong_field_order reject
+schemas
+type c
+type p c r 0
+end-schemas
+objects
+object 0 c
+object 1 p r 0 0 0 c
+end-objects
+frames
+frame
+value r 1 1 1
+end-frame
+end-frames
+temporary
+end-temporary
+handles
+handle 1 1
+handle 0 0
+end-handles
+dead-rights
+next-right 2
+counts 1 1
+dead-objects
+hosts 1 -
+native 0 0 0 0
+oom
+endcase
+case mutual_recursive_schemas accept
+schemas
+type s c r 1
+type s c r 0
+end-schemas
+objects
+object 0 l r 1 c
+object 1 q c r 0 0 0
+object 0 q c r 1 1 1
+object 1 q c r 0 2 2
+end-objects
+frames
+frame
+value r 1 3 3
+end-frame
+end-frames
+temporary
+end-temporary
+handles
+handle 3 3
+handle 0 0
+handle 1 1
+handle 2 2
+end-handles
+dead-rights
+next-right 4
+counts 1 1 1 1
+dead-objects
+hosts 1 2 3 -
+native 9 4 1 5
+oom sigill sigill sigill sigill sigill sigill sigill sigill sigill
+endcase
+case shared_child_saved_root accept
+schemas
+type c
+type p c r 0
+end-schemas
+objects
+object 0 c
+object 1 p c r 0 0 0
+end-objects
+frames
+frame
+value r 1 3 1
+end-frame
+frame
+value r 0 4 0
+end-frame
+end-frames
+temporary
+end-temporary
+handles
+handle 3 1
+handle 4 0
+handle 0 0
+end-handles
+dead-rights 1 2
+next-right 5
+counts 2 1
+dead-objects
+hosts 1 - - - -
+native 2 2 2 4
+oom sigill sigill
+endcase
+case nested_product_depth32 accept
+schemas
+type c
+type p c p c p c p c p c p c p c p c p c p c p c p c p c p c p c p c p c p c p c p c p c p c p c p c p c p c p c p c p c p c p c p c r 0
+end-schemas
+objects
+object 0 c
+object 1 p c p c p c p c p c p c p c p c p c p c p c p c p c p c p c p c p c p c p c p c p c p c p c p c p c p c p c p c p c p c p c p c r 0 0 0
+end-objects
+frames
+frame
+value r 1 1 1
+end-frame
+end-frames
+temporary
+end-temporary
+handles
+handle 1 1
+handle 0 0
+end-handles
+dead-rights
+next-right 2
+counts 1 1
+dead-objects
+hosts 1 -
+native 2 2 1 3
+oom sigill sigill
+endcase

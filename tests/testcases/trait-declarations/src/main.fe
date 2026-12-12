@@ -1,0 +1,20 @@
+#pub #mod contracts;
+#pub #mod facade;
+#pub #mod foreign;
+#use #package::facade::Duplicate;
+#use #package::contracts::Inspect;
+#use std_core::primitive::i32::i32;
+#use std_core::primitive::i32::i32_add;
+#use std_core::io::IO;
+#trait Local : (t : Type[0]) -> Type[0] {
+    duplicate : t -> (t, t),
+}
+#fn duplicate : (x : i32) -> i32 { i32_add x 1i32 }
+#fn kernel : (view : DeviceView i32) -> DeviceView i32 #with PTX { view }
+#compile_ptx kernel #to kernel_ptx;
+#entrypoint main;
+#fn main : () #with IO {
+    #let Local = 36i32;
+    #let _ <- IO::sys_exit (duplicate Local);
+    ()
+}

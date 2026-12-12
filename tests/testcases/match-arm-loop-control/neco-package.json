@@ -1,0 +1,4 @@
+{
+    "name": "match-arm-loop-control",
+    "felis-bin-entrypoints": ["src/main.fe"]
+}

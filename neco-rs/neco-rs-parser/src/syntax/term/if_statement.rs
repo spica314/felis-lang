@@ -6,6 +6,8 @@ use crate::{Parse, Result, Token};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IfStatement {
+    /// Exact parser range; None for generated syntax.
+    pub span: Option<crate::Span>,
     pub condition: Box<Term>,
     pub then_block: Block,
     pub else_branch: Option<ElseBranch>,
@@ -19,6 +21,13 @@ impl Parse for IfStatement {
         i: &mut usize,
         _: Option<Self::ParseOption>,
     ) -> Result<Option<Self>> {
+        let start = if *i > 0
+            && matches!(&tokens[*i - 1], Token::Keyword(t) if t.kind == crate::TokenKeywordKind::If)
+        {
+            *i - 1
+        } else {
+            *i
+        };
         let mut k = *i;
         let Some(condition) = Term::parse_with_option(
             tokens,
@@ -55,6 +64,10 @@ impl Parse for IfStatement {
             };
         *i = k;
         Ok(Some(Self {
+            span: Some(crate::Span {
+                start: tokens[start].span().start,
+                end: tokens[k - 1].span().end,
+            }),
             condition: Box::new(condition),
             then_block,
             else_branch,

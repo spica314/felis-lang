@@ -1,0 +1,31 @@
+#use std_core::owned_slots::OwnedSlots;
+#use std_core::owned_slots::owned_slots_new;
+#use std_core::owned_slots::owned_slots_take;
+#use std_core::owned_slots::owned_slots_put;
+#use std_core::owned_slots::owned_slots_len;
+#use std_core::owned_slots::owned_slots_free_empty;
+#use std_core::option::Option;
+#use std_core::primitive::i32::i32;
+#use std_core::primitive::i32::i32_add;
+#use std_core::io::IO;
+#fn extract : (value : Option i32) -> i32 {
+    #match value { Option::none _ => 0i32, Option::some _ n => n, }
+}
+#entrypoint main;
+#fn main : () #with IO {
+    #let slots = owned_slots_new i32 3i32;
+    #let (slots, empty) = owned_slots_take i32 slots 1i32;
+    #let zero = extract empty;
+    #let (slots, old) = owned_slots_put i32 slots 1i32 13i32;
+    #let zero = i32_add zero (extract old);
+    #let (slots, old) = owned_slots_put i32 slots 1i32 24i32;
+    #let first = extract old;
+    #let (slots, value) = owned_slots_take i32 slots 1i32;
+    #let second = extract value;
+    #let (slots, empty) = owned_slots_take i32 slots 1i32;
+    #let zero = i32_add zero (extract empty);
+    #let (slots, capacity) = owned_slots_len slots;
+    owned_slots_free_empty slots;
+    #let _ : () <- IO::sys_exit (i32_add zero (i32_add first second));
+    ()
+}

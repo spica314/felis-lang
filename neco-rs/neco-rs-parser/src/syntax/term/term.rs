@@ -9,9 +9,9 @@ use crate::{Parse, Result, Token};
 pub enum Term {
     Unit,
     Tuple(Vec<Term>),
-    StringLiteral(String),
-    CharLiteral(char),
-    IntegerLiteral(String),
+    StringLiteral(super::Literal<String>),
+    CharLiteral(super::Literal<char>),
+    IntegerLiteral(super::Literal<String>),
     Path(PathExpression),
     Group(Box<Term>),
     TypedBinder(TypedBinder),

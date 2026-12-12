@@ -1,0 +1,11 @@
+{
+  "name": "book-library-errors",
+  "dependencies": {
+    "book-bytes": {
+      "workspace": true
+    }
+  },
+  "felis-bin-entrypoints": [
+    "src/main.fe"
+  ]
+}

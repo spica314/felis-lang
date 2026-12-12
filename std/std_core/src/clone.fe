@@ -1,0 +1,100 @@
+#use std_core::primitive::u64::u64;
+#use std_core::primitive::u32::u32;
+#use std_core::primitive::i32::i32;
+#use std_core::primitive::i64::i64;
+#use std_core::primitive::f32::f32;
+#use std_core::primitive::u8::u8;
+#use std_core::primitive::bool::bool;
+#use std_core::primitive::rc::Rc;
+#use std_core::primitive::rc::rc_share;
+// Copy has a structural implementation set enforced by the compiler.
+// Copy implies the prescribed value-copy Clone; owned clones are explicit.
+#pub #trait Clone : (t : Type[0]) -> Type[0] {
+    clone : t -> (t, t),
+}
+#pub #trait Copy : (t : Type[0]) -> Type[0] {}
+#use std_core::primitive::vec::Vec;
+#use std_core::string::String;
+// Explicit supported Vec instances preserve logical length and capacity.
+#impl Clone (Vec i32) {
+    #fn clone : (value : Vec i32) -> (Vec i32, Vec i32) {
+        #let (value, capacity) = std_core::primitive::vec::vec_capacity i32 value;
+        #let (value, len) = std_core::primitive::vec::vec_len i32 value;
+        #let destination = std_core::primitive::array::arrayvl_new i32 capacity;
+        #let (value, destination) = std_core::primitive::vec::vec_copy_into i32 value destination;
+        (value, std_core::primitive::vec::vec_from_arrayvl i32 destination len)
+    }
+}
+#impl Clone (Vec i64) {
+    #fn clone : (value : Vec i64) -> (Vec i64, Vec i64) {
+        #let (value, capacity) = std_core::primitive::vec::vec_capacity i64 value;
+        #let (value, len) = std_core::primitive::vec::vec_len i64 value;
+        #let destination = std_core::primitive::array::arrayvl_new i64 capacity;
+        #let (value, destination) = std_core::primitive::vec::vec_copy_into i64 value destination;
+        (value, std_core::primitive::vec::vec_from_arrayvl i64 destination len)
+    }
+}
+#impl Clone (Vec f32) {
+    #fn clone : (value : Vec f32) -> (Vec f32, Vec f32) {
+        #let (value, capacity) = std_core::primitive::vec::vec_capacity f32 value;
+        #let (value, len) = std_core::primitive::vec::vec_len f32 value;
+        #let destination = std_core::primitive::array::arrayvl_new f32 capacity;
+        #let (value, destination) = std_core::primitive::vec::vec_copy_into f32 value destination;
+        (value, std_core::primitive::vec::vec_from_arrayvl f32 destination len)
+    }
+}
+#impl Clone (Vec u8) {
+    #fn clone : (value : Vec u8) -> (Vec u8, Vec u8) {
+        #let (value, capacity) = std_core::primitive::vec::vec_capacity u8 value;
+        #let (value, len) = std_core::primitive::vec::vec_len u8 value;
+        #let destination = std_core::primitive::array::arrayvl_new u8 capacity;
+        #let (value, destination) = std_core::primitive::vec::vec_copy_into u8 value destination;
+        (value, std_core::primitive::vec::vec_from_arrayvl u8 destination len)
+    }
+}
+#impl Clone String {
+    #fn clone : (value : String) -> (String, String) {
+        #let (original, copy) = Clone::clone (Vec u8) (std_core::string::string_as_vec value);
+        (std_core::string::string_from_vec original, std_core::string::string_from_vec copy)
+    }
+}
+// Rc clones explicitly share immutable payloads and retain one owner count.
+#impl Clone (Rc i32) {
+    #fn clone : (value : Rc i32) -> (Rc i32, Rc i32) { rc_share i32 value }
+}
+#impl Clone (Rc i64) {
+    #fn clone : (value : Rc i64) -> (Rc i64, Rc i64) { rc_share i64 value }
+}
+#impl Clone (Rc f32) {
+    #fn clone : (value : Rc f32) -> (Rc f32, Rc f32) { rc_share f32 value }
+}
+#impl Clone (Rc u8) {
+    #fn clone : (value : Rc u8) -> (Rc u8, Rc u8) { rc_share u8 value }
+}
+#impl Clone (Rc bool) {
+    #fn clone : (value : Rc bool) -> (Rc bool, Rc bool) { rc_share bool value }
+}
+#impl Clone (Vec u32) {
+    #fn clone : (value : Vec u32) -> (Vec u32, Vec u32) {
+        #let (value, capacity) = std_core::primitive::vec::vec_capacity u32 value;
+        #let (value, len) = std_core::primitive::vec::vec_len u32 value;
+        #let destination = std_core::primitive::array::arrayvl_new u32 capacity;
+        #let (value, destination) = std_core::primitive::vec::vec_copy_into u32 value destination;
+        (value, std_core::primitive::vec::vec_from_arrayvl u32 destination len)
+    }
+}
+#impl Clone (Rc u32) {
+    #fn clone : (value : Rc u32) -> (Rc u32, Rc u32) { rc_share u32 value }
+}
+#impl Clone (Vec u64) {
+    #fn clone : (value : Vec u64) -> (Vec u64, Vec u64) {
+        #let (value, capacity) = std_core::primitive::vec::vec_capacity u64 value;
+        #let (value, len) = std_core::primitive::vec::vec_len u64 value;
+        #let destination = std_core::primitive::array::arrayvl_new u64 capacity;
+        #let (value, destination) = std_core::primitive::vec::vec_copy_into u64 value destination;
+        (value, std_core::primitive::vec::vec_from_arrayvl u64 destination len)
+    }
+}
+#impl Clone (Rc u64) {
+    #fn clone : (value : Rc u64) -> (Rc u64, Rc u64) { rc_share u64 value }
+}

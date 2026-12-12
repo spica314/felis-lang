@@ -1,0 +1,183 @@
+// Imports use the same standard declarations checked by the theorems below.
+#use std_math::math::list::list::List;
+#use std_math::math::list::list::append;
+#use std_math::math::list::list::reverse;
+#use std_math::math::list::list::reverse_reverse;
+#use std_math::math::list::list::length;
+#use std_math::math::list::list::length_owner;
+#use std_math::math::list::list::append_length;
+#use std_math::math::list::list::reverse_length;
+#use std_math::math::nat::nat_add::nat_add;
+#use std_math::math::eq::eq::Eq;
+#use std_math::math::nat::nat::Nat;
+#use std_core::io::IO;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_mul;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_from_u8;
+
+#pub #theorem twice : (a : Type[0]) ->
+    (xs : List a) ->
+    Eq[0] (List a) (reverse a (reverse a xs)) xs {
+    #fn proof : (a : Type[0]) -> (xs : List a) -> Eq[0] (List a) (reverse a (reverse a xs)) xs {
+        reverse_reverse a xs
+    }
+}
+#pub #theorem returned_owner : (a : Type[0]) ->
+    (xs : List a) ->
+    Eq
+        [0]
+        (List a)
+        (
+            {
+                #let (ys, _) = length a xs;
+                ys
+            }
+        )
+        xs {
+    #fn proof : (a : Type[0]) ->
+        (xs : List a) ->
+        Eq
+            [0]
+            (List a)
+            (
+                {
+                    #let (ys, _) = length a xs;
+                    ys
+                }
+            )
+            xs { length_owner a xs }
+}
+// These projections exist only inside erased theorem statements/proofs.
+#pub #theorem appended_length : (a : Type[0]) ->
+    (xs : List a) ->
+    (ys : List a) ->
+    Eq
+        [0]
+        Nat
+        (
+            {
+                #let (_, n) = length a (append a xs ys);
+                n
+            }
+        )
+        (
+            nat_add
+                (
+                    {
+                        #let (_, n) = length a xs;
+                        n
+                    }
+                )
+                (
+                    {
+                        #let (_, n) = length a ys;
+                        n
+                    }
+                )
+        ) {
+    #fn proof : (a : Type[0]) ->
+        (xs : List a) ->
+        (ys : List a) ->
+        Eq
+            [0]
+            Nat
+            (
+                {
+                    #let (_, n) = length a (append a xs ys);
+                    n
+                }
+            )
+            (
+                nat_add
+                    (
+                        {
+                            #let (_, n) = length a xs;
+                            n
+                        }
+                    )
+                    (
+                        {
+                            #let (_, n) = length a ys;
+                            n
+                        }
+                    )
+            ) { append_length a xs ys }
+}
+#pub #theorem reversed_length : (a : Type[0]) ->
+    (xs : List a) ->
+    Eq
+        [0]
+        Nat
+        (
+            {
+                #let (_, n) = length a (reverse a xs);
+                n
+            }
+        )
+        (
+            {
+                #let (_, n) = length a xs;
+                n
+            }
+        ) {
+    #fn proof : (a : Type[0]) ->
+        (xs : List a) ->
+        Eq
+            [0]
+            Nat
+            (
+                {
+                    #let (_, n) = length a (reverse a xs);
+                    n
+                }
+            )
+            (
+                {
+                    #let (_, n) = length a xs;
+                    n
+                }
+            ) { reverse_length a xs }
+}
+#fn count : (n : Nat) -> i32 {
+    #match n {
+        Nat::zero => 0i32,
+        Nat::succ p => i32_add 1i32 (count p),
+    }
+}
+// These consumers read every element in order and release every list shell.
+#fn digits : (xs : List i32) -> i32 {
+    #match xs {
+        List::nil => 0i32,
+        List::cons x tail => i32_add x (i32_mul 10i32 (digits tail)),
+    }
+}
+#fn bytes : (xs : List u8) -> i32 {
+    #match xs {
+        List::nil => 0i32,
+        List::cons x tail => i32_add (i32_from_u8 x) (i32_mul 10i32 (bytes tail)),
+    }
+}
+#entrypoint main;
+#fn main : () #with IO {
+    #let (empty, n0) = length i32 (reverse i32 (List::nil i32));
+    #let empty = i32_add (digits empty) (count n0);
+    #let (single, n1) = length u8 (reverse u8 (List::cons u8 7u8 (List::nil u8)));
+    #let single = i32_add (bytes single) (count n1);
+    #let xs = List::cons i32 1i32 (List::cons i32 2i32 (List::nil i32));
+    #let ys = List::cons i32 3i32 (List::nil i32);
+    #let (reversed, n3) = length i32 (reverse i32 (append i32 xs ys));
+    #let reversed = i32_add (digits reversed) (count n3);
+    #let zs = List::cons u8 4u8 (List::cons u8 5u8 (List::nil u8));
+    #let (twice, n2) = length u8 (reverse u8 (reverse u8 zs));
+    #let twice = i32_add (bytes twice) (count n2);
+    #let code = #if i32_eq empty 0i32 {
+        #if i32_eq single 8i32 {
+            #if i32_eq reversed 126i32 { #if i32_eq twice 56i32 { 0i32 } #else { 4i32 } } #else {
+                3i32
+            }
+        } #else { 2i32 }
+    } #else { 1i32 };
+    #let _ <- IO::sys_exit code;
+    ()
+}

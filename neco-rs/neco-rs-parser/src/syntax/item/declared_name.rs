@@ -6,6 +6,8 @@ use crate::syntax::Term;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeclaredName {
+    /// Identifier token range, excluding generic suffixes.
+    pub span: Option<crate::Span>,
     pub name: String,
     pub suffixes: Vec<Term>,
 }
@@ -23,6 +25,7 @@ impl Parse for DeclaredName {
         };
         let suffixes = parse_suffixes(tokens, i)?;
         Ok(Some(Self {
+            span: Some(name.span),
             name: name.lexeme,
             suffixes,
         }))

@@ -1,0 +1,85 @@
+#use std_core::file::read_file_bytes;
+#use std_core::file::ReadFileError;
+#use std_core::result::Result;
+#use std_core::io::file_descriptor_code;
+#use std_core::primitive::i32::i32_lt;
+#use std_core::primitive::i32::i32_gt;
+#use std_core::primitive::i32::i32_gte;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_sub;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_mul;
+#use std_core::primitive::array::arrayvl_new;
+#use std_core::primitive::array::arrayvl_resize;
+#use std_core::primitive::array::array_len;
+#use std_core::primitive::array::array_get;
+#use std_core::primitive::array::array_set;
+#use std_core::primitive::array::array_free;
+// Harness arguments are produced by the Rust test driver, always valid decimal i32s.
+// Negative accumulation permits -2147483648 without positive overflow.
+#use std_core::io::IO;
+#use std_core::string::String;
+#use std_core::string::string_len;
+#use std_core::string::string_get_u8;
+#use std_core::string::string_free;
+
+#fn harness_parse_i32 : (text : String) -> i32 {
+    #let (text, len) = string_len text;
+    #let (text, first) = string_get_u8 text 0i32;
+    #let negative = u8_eq first '-';
+    #let start = #if negative { 1i32 } #else { 0i32 };
+    #let (text, value) = #loop (text : String = text) (index : i32 = start) (value : i32 = 0i32) {
+        #if i32_gte index len {
+            #break (text, value);
+        };
+        #let (text, digit) = string_get_u8 text index;
+        #let value = i32_sub (i32_mul value 10i32) (i32_sub (i32_from_u8 digit) 48i32);
+        #continue text (i32_add index 1i32) value;
+    };
+    string_free text;
+    #if negative { value } #else { i32_sub 0i32 value }
+}
+
+#use std_core::path::pathbuf_new;
+#use std_core::path::pathbuf_push;
+#use std_core::path::pathbuf_free;
+#entrypoint main;
+#fn main : () #with IO {
+    #let text <- IO::arg 1i32;
+    #let limit_text <- IO::arg 2i32;
+    #let maximum = harness_parse_i32 limit_text;
+    #let path = pathbuf_new 0i32;
+    #let (path, text) = pathbuf_push path text;
+    string_free text;
+    #let (path, result) <- read_file_bytes path maximum;
+    // Reopen the returned path, independently of inherited descriptor numbers.
+    #let (path, opened) <- IO::sys_open path 0i32 0i32;
+    pathbuf_free path;
+    #match opened {
+        Result::ok _ _ fd =>
+            {
+                #let _ <- IO::sys_close fd;
+                ()
+            },
+        Result::err _ _ code => (),
+    };
+    #let status <- #match result {
+        Result::ok _ _ bytes =>
+            {
+                #let (bytes, length) = array_len bytes;
+                #let out <- IO::stdout;
+                #let (bytes, count) <- IO::sys_write out bytes length;
+                array_free bytes;
+                #if i32_eq count length { 0i32 } #else { 8i32 }
+            },
+        Result::err _ _ error =>
+            #match error {
+                ReadFileError::invalid_limit => 1i32,
+                ReadFileError::open_failed errno => i32_sub 0i32 errno,
+                ReadFileError::read_failed errno => i32_sub 0i32 errno,
+                ReadFileError::limit_exceeded => 4i32,
+            },
+    };
+    #let _ <- IO::sys_exit status;
+    ()
+}

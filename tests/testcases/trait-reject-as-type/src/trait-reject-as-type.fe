@@ -1,0 +1,6 @@
+#trait Contract : (t : Type[0]) -> Type[0] {}
+#trait Unused : (t : Type[0]) -> Type[0] {
+    method : Contract t,
+}
+#entrypoint main;
+#fn main : () #with IO { () }

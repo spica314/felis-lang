@@ -1,0 +1,6 @@
+#trait Duplicate : (t : Type[0]) -> Type[0] {
+    duplicate : t -> t,
+    duplicate : t -> (t, t),
+}
+#entrypoint main;
+#fn main : () #with IO { () }

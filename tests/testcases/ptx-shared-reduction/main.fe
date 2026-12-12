@@ -1,0 +1,62 @@
+#use std_core::ptx::PTX;
+#use std_core::ptx::DeviceView;
+#use std_core::ptx::SharedView;
+#use std_core::ptx::device_get;
+#use std_core::ptx::device_set;
+#use std_core::ptx::shared_i32;
+#use std_core::ptx::shared_f32;
+#use std_core::ptx::shared_get;
+#use std_core::ptx::shared_set;
+#use std_core::ptx::shared_end;
+#use std_core::ptx::block_barrier;
+#use std_core::ptx::tid_x;
+#use std_core::ptx::tid_y;
+#use std_core::ptx::tid_z;
+#use std_core::ptx::ntid_x;
+#use std_core::ptx::ntid_y;
+#use std_core::ptx::ctaid_x;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_sub;
+#use std_core::primitive::i32::i32_mul;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_lt;
+#use std_core::primitive::f32::f32_add;
+// Three input planes v[0:3*n], output v[3*n:4*n]. Exactly 64 threads/block.
+// Every output lane gets the sum of its block's three 64-element tiles.
+#fn kernel : (v : DeviceView f32) -> (n : i32) -> DeviceView f32 #with PTX {
+    #let s <- shared_f32 64i32;
+    #let t = i32_add tid_x (i32_mul ntid_x (i32_add tid_y (i32_mul ntid_y tid_z)));
+    #let g = i32_add (i32_mul ctaid_x 64i32) t;
+    #let (s, v, acc) = #loop
+        (s : SharedView f32 = s)
+        (v : DeviceView f32 = v)
+        (phase : i32 = 0i32)
+        (acc : f32 = 0.0f32)
+    {
+        #if i32_eq phase 3i32 {
+            #break (s, v, acc);
+        };
+        #let (v, x) = #if i32_lt g n { device_get v (i32_add (i32_mul phase n) g) } #else {
+            (v, 0.0f32)
+        };
+        #let s <- shared_set s t x;
+        #let _ <- block_barrier ();
+        #let (s, sum) = #loop (s : SharedView f32 = s) (j : i32 = 0i32) (sum : f32 = 0.0f32) {
+            #if i32_eq j 64i32 {
+                #break (s, sum);
+            };
+            #let (s, x) <- shared_get s j;
+            #continue s (i32_add j 1i32) (f32_add sum x);
+        };
+        // All reads finish before any thread overwrites the scratch for the next phase.
+        #let _ <- block_barrier ();
+        #continue s v (i32_add phase 1i32) (f32_add acc sum);
+    };
+    #let _ <- shared_end s;
+    #let v = #if i32_lt g n { device_set v (i32_add (i32_mul 3i32 n) g) acc } #else { v };
+    v
+}
+
+#compile_ptx kernel #to code;
+#entrypoint main;
+#fn main : () { () }

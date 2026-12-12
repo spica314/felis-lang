@@ -1,0 +1,6 @@
+{
+    "name": "rc-array-trap-reexpanded",
+    "felis-bin-entrypoints": [
+        "src/rc-array-trap-reexpanded.fe"
+    ]
+}

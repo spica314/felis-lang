@@ -1,0 +1,284 @@
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_sub;
+#use std_core::primitive::i32::i32_mul;
+#use std_core::primitive::i32::i32_div;
+#use std_core::primitive::i32::i32_mod;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_lt;
+#use std_core::primitive::i32::i32_lte;
+#use std_core::primitive::i32::i32_gt;
+#use std_core::primitive::i32::i32_gte;
+#use std_core::primitive::i32::i32_from_u8;
+#use std_core::primitive::i32::i32_from_i64;
+#use std_core::primitive::i64::i64_add;
+#use std_core::primitive::i64::i64_mul;
+#use std_core::primitive::i64::i64_div;
+#use std_core::primitive::i64::i64_mod;
+#use std_core::primitive::i64::i64_gt;
+#use std_core::primitive::i64::i64_from_i32;
+#use std_core::primitive::u8::u8_from_i32;
+#use std_core::primitive::bool::bool_or;
+#use std_core::primitive::bool::bool_and;
+#use std_core::primitive::bool::true;
+#use std_core::primitive::bool::false;
+#use std_core::primitive::array::ArrayVL;
+#use std_core::primitive::array::array_len;
+#use std_core::primitive::array::array_set;
+#use std_core::string::String;
+#use std_core::string::string_len;
+#use std_core::string::string_get_u8;
+#use std_core::result::Result;
+
+#pub #type Base64Alphabet : Type[0] {
+    #pub standard : Base64Alphabet,
+    #pub url_safe : Base64Alphabet,
+}
+#pub #type Base64Padding : Type[0] {
+    #pub required : Base64Padding,
+    #pub omitted : Base64Padding,
+}
+#pub #type Base64Error : Type[0] {
+    #pub invalid_offset : Base64Error,
+    #pub invalid_input : Base64Error,
+    #pub output_too_large : Base64Error,
+    #pub insufficient_capacity : Base64Error,
+}
+#fn is_required : (padding : Base64Padding) -> bool {
+    #match padding {
+        Base64Padding::required => true,
+        Base64Padding::omitted => false,
+    }
+}
+#fn is_url : (alphabet : Base64Alphabet) -> bool {
+    #match alphabet {
+        Base64Alphabet::standard => false,
+        Base64Alphabet::url_safe => true,
+    }
+}
+#fn encode_digit : (digit : i32) -> (url : bool) -> u8 {
+    u8_from_i32
+        (
+            #if i32_lt digit 26i32 { i32_add digit 65i32 } #else #if i32_lt digit 52i32 {
+                i32_add digit 71i32
+            } #else #if i32_lt digit 62i32 { i32_sub digit 4i32 } #else #if i32_eq digit 62i32 {
+                #if url { 45i32 } #else { 43i32 }
+            } #else { #if url { 95i32 } #else { 47i32 } }
+        )
+}
+#fn decode_digit : (byte : u8) -> (url : bool) -> i32 {
+    #let b = i32_from_u8 byte;
+    #if bool_and (i32_gte b 65i32) (i32_lte b 90i32) { i32_sub b 65i32 } #else #if bool_and
+        (i32_gte b 97i32)
+        (i32_lte b 122i32) { i32_sub b 71i32 } #else #if bool_and
+        (i32_gte b 48i32)
+        (i32_lte b 57i32) { i32_add b 4i32 } #else #if i32_eq b (#if url { 45i32 } #else { 43i32 }) {
+        62i32
+    } #else #if i32_eq b (#if url { 95i32 } #else { 47i32 }) { 63i32 } #else { -1i32 }
+}
+#fn base64_encoded_len : (length : i32) -> (padding : Base64Padding) -> Result i32 Base64Error {
+    #let required = is_required padding;
+    #if i32_lt length 0i32 { Result::err i32 Base64Error Base64Error::invalid_input } #else {
+        #let length = i64_from_i32 length;
+        #let r = i64_mod length 3i64;
+        #let extra = #if i64_gt r 0i64 { #if required { 4i64 } #else { i64_add r 1i64 } } #else {
+            0i64
+        };
+        #let result = i64_add (i64_mul (i64_div length 3i64) 4i64) extra;
+        #if i64_gt result 2147483647i64 {
+            Result::err i32 Base64Error Base64Error::output_too_large
+        } #else { Result::ok i32 Base64Error (i32_from_i64 result) }
+    }
+}
+// A single validation rule is shared by length and decode. No writes here.
+#fn validate : (source : String) ->
+    (url : bool) ->
+    (required : bool) ->
+    (String, Result i32 Base64Error) {
+    #let (source, len) = string_len source;
+    #let remainder = i32_mod len 4i32;
+    #if required {
+        #if i32_eq remainder 0i32 { validate_bytes source url required len } #else {
+            (source, Result::err i32 Base64Error Base64Error::invalid_input)
+        }
+    } #else {
+        #if i32_eq remainder 1i32 {
+            (source, Result::err i32 Base64Error Base64Error::invalid_input)
+        } #else { validate_bytes source url required len }
+    }
+}
+#fn validate_bytes : (source : String) ->
+    (url : bool) ->
+    (required : bool) ->
+    (len : i32) ->
+    (String, Result i32 Base64Error) {
+    #loop (source : String = source) (i : i32 = 0i32) (pads : i32 = 0i32) (last : i32 = 0i32) {
+        #if i32_eq i len {
+            #let symbols = i32_sub len pads;
+            #let remainder = i32_mod symbols 4i32;
+            #let canonical = #if i32_eq remainder 2i32 { i32_eq (i32_mod last 16i32) 0i32 } #else
+                #if i32_eq remainder 3i32 { i32_eq (i32_mod last 4i32) 0i32 } #else {
+                i32_eq remainder 0i32
+            };
+            #if canonical {
+                #let count = i64_add
+                    (i64_mul (i64_div (i64_from_i32 symbols) 4i64) 3i64)
+                    (
+                        #if i32_eq remainder 0i32 { 0i64 } #else {
+                            i64_from_i32 (i32_sub remainder 1i32)
+                        }
+                    );
+                #break (source, Result::ok i32 Base64Error (i32_from_i64 count));
+            } #else {
+                #break (source, Result::err i32 Base64Error Base64Error::invalid_input);
+            };
+        };
+        #let (source, byte) = string_get_u8 source i;
+        #if i32_eq (i32_from_u8 byte) 61i32 {
+            #if bool_and required (bool_and (i32_lt pads 2i32) (i32_gte (i32_mod i 4i32) 2i32)) {
+                #continue source (i32_add i 1i32) (i32_add pads 1i32) last;
+            } #else {
+                #break (source, Result::err i32 Base64Error Base64Error::invalid_input);
+            };
+        };
+        #let digit = decode_digit byte url;
+        #if bool_or (i32_gt pads 0i32) (i32_lt digit 0i32) {
+            #break (source, Result::err i32 Base64Error Base64Error::invalid_input);
+        };
+        #continue source (i32_add i 1i32) pads digit;
+    }
+}
+#fn base64_decoded_len : (source : String) ->
+    (alphabet : Base64Alphabet) ->
+    (padding : Base64Padding) ->
+    (String, Result i32 Base64Error) { validate source (is_url alphabet) (is_required padding) }
+#fn base64_encode_into : (source : String) ->
+    (dest : ArrayVL u8) ->
+    (offset : i32) ->
+    (alphabet : Base64Alphabet) ->
+    (padding : Base64Padding) ->
+    (String, ArrayVL u8, Result i32 Base64Error) {
+    #let url = is_url alphabet;
+    #let (dest, capacity) = array_len dest;
+    #if bool_or (i32_lt offset 0i32) (i32_gt offset capacity) {
+        #let _ = is_required padding;
+        (source, dest, Result::err i32 Base64Error Base64Error::invalid_offset)
+    } #else {
+        #let (source, len) = string_len source;
+        #match base64_encoded_len len padding {
+            Result::err _ _ error => (source, dest, Result::err i32 Base64Error error),
+            Result::ok _ _ count =>
+                #if i32_gt count (i32_sub capacity offset) {
+                    (source, dest, Result::err i32 Base64Error Base64Error::insufficient_capacity)
+                } #else {
+                    // Emit 6-bit digits from a bounded (< 2^12) accumulator; no byte scratch storage.
+                    #let (source, dest, position, bits, value) = #loop
+                        (source : String = source)
+                        (dest : ArrayVL u8 = dest)
+                        (i : i32 = 0i32)
+                        (position : i32 = offset)
+                        (bits : i32 = 0i32)
+                        (value : i32 = 0i32)
+                    {
+                        #if i32_eq i len {
+                            #break (source, dest, position, bits, value);
+                        };
+                        #let (source, byte) = string_get_u8 source i;
+                        #let value = i32_add (i32_mul value 256i32) (i32_from_u8 byte);
+                        #let bits = i32_add bits 8i32;
+                        #let (dest, position, bits, value) = #loop
+                            (dest : ArrayVL u8 = dest)
+                            (position : i32 = position)
+                            (bits : i32 = bits)
+                            (value : i32 = value)
+                        {
+                            #if i32_lt bits 6i32 {
+                                #break (dest, position, bits, value);
+                            };
+                            #let remaining = i32_sub bits 6i32;
+                            #let factor = #if i32_eq remaining 0i32 { 1i32 } #else #if i32_eq
+                                remaining
+                                2i32 { 4i32 } #else #if i32_eq remaining 4i32 { 16i32 } #else {
+                                64i32
+                            };
+                            #let dest = array_set
+                                dest
+                                position
+                                (encode_digit (i32_div value factor) url);
+                            #continue dest (i32_add position 1i32) remaining (i32_mod value factor);
+                        };
+                        #continue source dest (i32_add i 1i32) position bits value;
+                    };
+                    #let (dest, position) = #if i32_gt bits 0i32 {
+                        #let digit = i32_mul value (#if i32_eq bits 2i32 { 16i32 } #else { 4i32 });
+                        (array_set dest position (encode_digit digit url), i32_add position 1i32)
+                    } #else { (dest, position) };
+                    #let dest = #loop (dest : ArrayVL u8 = dest) (position : i32 = position) {
+                        #if i32_eq (i32_sub position offset) count {
+                            #break dest;
+                        };
+                        #continue (array_set dest position 61u8) (i32_add position 1i32);
+                    };
+                    (source, dest, Result::ok i32 Base64Error count)
+                },
+        }
+    }
+}
+#fn base64_decode_into : (source : String) ->
+    (dest : ArrayVL u8) ->
+    (offset : i32) ->
+    (alphabet : Base64Alphabet) ->
+    (padding : Base64Padding) ->
+    (String, ArrayVL u8, Result i32 Base64Error) {
+    #let url = is_url alphabet;
+    #let required = is_required padding;
+    #let (dest, capacity) = array_len dest;
+    #if bool_or (i32_lt offset 0i32) (i32_gt offset capacity) {
+        (source, dest, Result::err i32 Base64Error Base64Error::invalid_offset)
+    } #else {
+        #let (source, result) = validate source url required;
+        #match result {
+            Result::err _ _ error => (source, dest, Result::err i32 Base64Error error),
+            Result::ok _ _ count =>
+                #if i32_gt count (i32_sub capacity offset) {
+                    (source, dest, Result::err i32 Base64Error Base64Error::insufficient_capacity)
+                } #else {
+                    #let (source, dest) = #loop
+                        (source : String = source)
+                        (dest : ArrayVL u8 = dest)
+                        (i : i32 = 0i32)
+                        (written : i32 = 0i32)
+                        (bits : i32 = 0i32)
+                        (value : i32 = 0i32)
+                    {
+                        #if i32_eq written count {
+                            #break (source, dest);
+                        };
+                        #let (source, byte) = string_get_u8 source i;
+                        #let value = i32_add (i32_mul value 64i32) (decode_digit byte url);
+                        #let bits = i32_add bits 6i32;
+                        #let (dest, written, bits, value) = #if i32_gte bits 8i32 {
+                            #let remaining = i32_sub bits 8i32;
+                            #let factor = #if i32_eq remaining 0i32 { 1i32 } #else #if i32_eq
+                                remaining
+                                2i32 { 4i32 } #else { 16i32 };
+                            (
+                                array_set
+                                    dest
+                                    (i32_add offset written)
+                                    (u8_from_i32 (i32_div value factor)),
+                                i32_add written 1i32,
+                                remaining,
+                                i32_mod value factor
+                            )
+                        } #else { (dest, written, bits, value) };
+                        #continue source dest (i32_add i 1i32) written bits value;
+                    };
+                    (source, dest, Result::ok i32 Base64Error count)
+                },
+        }
+    }
+}
+#pub #use base64_encoded_len;
+#pub #use base64_decoded_len;
+#pub #use base64_encode_into;
+#pub #use base64_decode_into;

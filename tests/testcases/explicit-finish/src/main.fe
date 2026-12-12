@@ -1,0 +1,92 @@
+#use std_core::Finish;
+#use std_core::Clone;
+#use std_core::string::String;
+#use std_core::string::string_new;
+#use std_core::primitive::i32::i32;
+#use std_core::primitive::array::ArrayVL;
+#use std_core::primitive::array::arrayvl_new;
+#use std_core::primitive::vec::Vec;
+#use std_core::primitive::vec::vec_new;
+#use std_core::primitive::rc::Rc;
+#use std_core::primitive::rc::rc_new;
+#use std_core::io::IO;
+#type Message : Type[0] {
+    message : (String, Rc i32, i32) -> Message,
+}
+#impl Finish Message {
+    #fn finish : (value : Message) -> () {
+        #match value {
+            Message::message payload =>
+                {
+                    #let (text, shared, code) = payload;
+                    #let _ = Finish::finish String text;
+                    Finish::finish (Rc i32) shared
+                },
+        }
+    }
+}
+#fn finish_value : (t : Type[0]) -> (value : t) -> () #requires Finish t { Finish::finish t value }
+#fn forward : (t : Type[0]) -> (value : t) -> () #requires Finish t { finish_value t value }
+#entrypoint main;
+#fn main : () #with IO {
+    #let shared = rc_new i32 37i32;
+    #let (shared, other) = Clone::clone (Rc i32) shared;
+    #let _ = forward Message (Message::message (string_new 2i32, shared, 37i32));
+    #let _ = finish_value (Rc i32) other;
+    #let _ = finish_value
+        (Rc std_core::primitive::i32::i32)
+        (rc_new std_core::primitive::i32::i32 0i32);
+    #let _ = finish_value
+        (ArrayVL std_core::primitive::i32::i32)
+        (arrayvl_new std_core::primitive::i32::i32 2i32);
+    #let _ = finish_value
+        (Vec std_core::primitive::i32::i32)
+        (vec_new std_core::primitive::i32::i32 2i32);
+    #let _ = finish_value
+        (Rc std_core::primitive::i64::i64)
+        (rc_new std_core::primitive::i64::i64 0i64);
+    #let _ = finish_value
+        (ArrayVL std_core::primitive::i64::i64)
+        (arrayvl_new std_core::primitive::i64::i64 2i32);
+    #let _ = finish_value
+        (Vec std_core::primitive::i64::i64)
+        (vec_new std_core::primitive::i64::i64 2i32);
+    #let _ = finish_value (Rc std_core::primitive::u8::u8) (rc_new std_core::primitive::u8::u8 0u8);
+    #let _ = finish_value
+        (ArrayVL std_core::primitive::u8::u8)
+        (arrayvl_new std_core::primitive::u8::u8 2i32);
+    #let _ = finish_value
+        (Vec std_core::primitive::u8::u8)
+        (vec_new std_core::primitive::u8::u8 2i32);
+    #let _ = finish_value
+        (Rc std_core::primitive::u32::u32)
+        (rc_new std_core::primitive::u32::u32 0u32);
+    #let _ = finish_value
+        (ArrayVL std_core::primitive::u32::u32)
+        (arrayvl_new std_core::primitive::u32::u32 2i32);
+    #let _ = finish_value
+        (Vec std_core::primitive::u32::u32)
+        (vec_new std_core::primitive::u32::u32 2i32);
+    #let _ = finish_value
+        (Rc std_core::primitive::u64::u64)
+        (rc_new std_core::primitive::u64::u64 0u64);
+    #let _ = finish_value
+        (ArrayVL std_core::primitive::u64::u64)
+        (arrayvl_new std_core::primitive::u64::u64 2i32);
+    #let _ = finish_value
+        (Vec std_core::primitive::u64::u64)
+        (vec_new std_core::primitive::u64::u64 2i32);
+    #let _ = finish_value
+        (Rc std_core::primitive::f32::f32)
+        (rc_new std_core::primitive::f32::f32 0.0f32);
+    #let _ = finish_value
+        (ArrayVL std_core::primitive::f32::f32)
+        (arrayvl_new std_core::primitive::f32::f32 2i32);
+    #let _ = finish_value
+        (Vec std_core::primitive::f32::f32)
+        (vec_new std_core::primitive::f32::f32 2i32);
+    #let _ = finish_value
+        (Rc std_core::primitive::bool::bool)
+        (rc_new std_core::primitive::bool::bool true);
+    ()
+}

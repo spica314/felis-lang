@@ -1,286 +1,20 @@
+pub(crate) mod format;
+mod selection;
+
+pub(crate) use selection::{
+    default_output_path, select_package_for_build, select_package_for_default_build,
+    select_package_for_run, select_packages_for_test, test_output_path,
+};
+
+#[cfg(test)]
+pub(crate) use selection::select_binary_from_package;
+
 use std::fs;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use neco_rs_parser::{Item, ParsedPackage, ParsedRoot, ParsedSourceFile, ParsedWorkspace};
-
 use crate::{Error, Result};
-
-pub(crate) fn select_package_for_build(parsed: ParsedRoot, output: &Path) -> Result<ParsedPackage> {
-    match parsed {
-        ParsedRoot::Package(package) => select_binary_from_package(package, output),
-        ParsedRoot::Workspace(workspace) => {
-            let mut binary_packages = workspace_binary_packages(workspace);
-
-            match binary_packages.len() {
-                0 => Err(Error::Unsupported(
-                    "workspace root does not contain a binary package".to_string(),
-                )),
-                1 => select_binary_from_package(binary_packages.remove(0), output),
-                _ => {
-                    let output_name = output_selection_name(output);
-                    let matches = binary_packages
-                        .into_iter()
-                        .filter_map(|package| {
-                            output_name_match_score(&output_name, &package.manifest.name)
-                                .map(|score| (score, package))
-                        })
-                        .collect::<Vec<_>>();
-                    if let Some(package) = select_unique_best_match(matches) {
-                        return select_binary_from_package(package, output);
-                    }
-
-                    Err(Error::Unsupported(
-                        "workspace root resolves to multiple binary packages; choose an output path that identifies the target package".to_string(),
-                    ))
-                }
-            }
-        }
-    }
-}
-
-pub(crate) fn select_package_for_default_build(parsed: ParsedRoot) -> Result<ParsedPackage> {
-    match parsed {
-        ParsedRoot::Package(package) => select_default_binary_from_package(package),
-        ParsedRoot::Workspace(workspace) => {
-            let mut binary_packages = workspace_binary_packages(workspace);
-
-            match binary_packages.len() {
-                0 => Err(Error::Unsupported(
-                    "workspace root does not contain a binary package".to_string(),
-                )),
-                1 => select_default_binary_from_package(binary_packages.remove(0)),
-                _ => Err(Error::Unsupported(
-                    "workspace root resolves to multiple binary packages; choose an output path that identifies the target package".to_string(),
-                )),
-            }
-        }
-    }
-}
-
-pub(crate) fn select_package_for_run(
-    parsed: ParsedRoot,
-    binary_name: Option<&str>,
-) -> Result<ParsedPackage> {
-    match binary_name {
-        Some(binary_name) => select_package_for_named_binary(parsed, binary_name),
-        None => select_package_for_default_build(parsed),
-    }
-}
-
-pub(crate) fn select_packages_for_test(parsed: ParsedRoot) -> Vec<ParsedPackage> {
-    match parsed {
-        ParsedRoot::Package(package) => select_test_entrypoints_from_package(package),
-        ParsedRoot::Workspace(workspace) => workspace
-            .packages
-            .into_iter()
-            .flat_map(select_test_entrypoints_from_package)
-            .collect(),
-    }
-}
-
-fn select_test_entrypoints_from_package(package: ParsedPackage) -> Vec<ParsedPackage> {
-    package
-        .manifest
-        .felis_test_entrypoints
-        .clone()
-        .into_iter()
-        .filter_map(|selected| select_binary_entrypoint(package.clone(), selected).ok())
-        .collect()
-}
-
-fn select_package_for_named_binary(parsed: ParsedRoot, binary_name: &str) -> Result<ParsedPackage> {
-    match parsed {
-        ParsedRoot::Package(package) => select_named_binary_from_package(package, binary_name),
-        ParsedRoot::Workspace(workspace) => {
-            let matches = workspace_binary_packages(workspace)
-                .into_iter()
-                .filter_map(|package| select_named_binary_from_package(package, binary_name).ok())
-                .collect::<Vec<_>>();
-
-            match matches.len() {
-                0 => Err(Error::Unsupported(format!(
-                    "workspace does not contain binary `{binary_name}`"
-                ))),
-                1 => Ok(matches.into_iter().next().expect("one match")),
-                _ => Err(Error::Unsupported(format!(
-                    "workspace contains multiple binaries named `{binary_name}`"
-                ))),
-            }
-        }
-    }
-}
-
-fn workspace_binary_packages(workspace: ParsedWorkspace) -> Vec<ParsedPackage> {
-    workspace
-        .packages
-        .into_iter()
-        .filter(|package| !package.manifest.felis_bin_entrypoints.is_empty())
-        .collect()
-}
-
-fn select_named_binary_from_package(
-    package: ParsedPackage,
-    binary_name: &str,
-) -> Result<ParsedPackage> {
-    let selected = package
-        .manifest
-        .felis_bin_entrypoints
-        .iter()
-        .find(|path| binary_name_from_path(path) == binary_name)
-        .cloned()
-        .ok_or_else(|| {
-            Error::Unsupported(format!("package does not contain binary `{binary_name}`"))
-        })?;
-
-    select_binary_entrypoint(package, selected)
-}
-
-pub(crate) fn select_binary_from_package(
-    package: ParsedPackage,
-    output: &Path,
-) -> Result<ParsedPackage> {
-    match package.manifest.felis_bin_entrypoints.len() {
-        0 => Ok(package),
-        1 => {
-            let selected = package.manifest.felis_bin_entrypoints[0].clone();
-            select_binary_entrypoint(package, selected)
-        }
-        _ => {
-            let output_name = output_selection_name(output);
-            let matches = package
-                .manifest
-                .felis_bin_entrypoints
-                .iter()
-                .filter_map(|path| {
-                    let name = binary_name_from_path(path);
-                    output_name_match_score(&output_name, &name).map(|score| (score, path.clone()))
-                })
-                .collect::<Vec<_>>();
-            let Some(selected) = select_unique_best_match(matches) else {
-                return Err(Error::Unsupported(
-                    "package contains multiple binary entrypoints; choose an output path that identifies the target binary".to_string(),
-                ));
-            };
-            select_binary_entrypoint(package, selected)
-        }
-    }
-}
-
-fn select_binary_entrypoint(package: ParsedPackage, selected: PathBuf) -> Result<ParsedPackage> {
-    let selected_path = package.root_dir.join(&selected);
-    let reachable_paths = reachable_binary_source_paths(&package.source_files, &selected_path);
-    let source_files = package
-        .source_files
-        .into_iter()
-        .filter(|file| reachable_paths.contains(&file.path))
-        .collect();
-    let mut manifest = package.manifest;
-    manifest.felis_bin_entrypoints = vec![selected];
-
-    Ok(ParsedPackage {
-        root_dir: package.root_dir,
-        manifest_path: package.manifest_path,
-        manifest,
-        source_files,
-    })
-}
-
-fn reachable_binary_source_paths(
-    source_files: &[ParsedSourceFile],
-    selected_binary_path: &Path,
-) -> std::collections::HashSet<PathBuf> {
-    let mut reachable = std::collections::HashSet::new();
-    for file in source_files {
-        if file.role == neco_rs_parser::SourceFileRole::LibraryEntrypoint
-            || file.path == selected_binary_path
-        {
-            collect_reachable_source_paths(source_files, &file.path, &mut reachable);
-        }
-    }
-    reachable
-}
-
-fn collect_reachable_source_paths(
-    source_files: &[ParsedSourceFile],
-    path: &Path,
-    reachable: &mut std::collections::HashSet<PathBuf>,
-) {
-    if !reachable.insert(path.to_path_buf()) {
-        return;
-    }
-    let Some(file) = source_files.iter().find(|file| file.path == path) else {
-        return;
-    };
-    for module_name in file.syntax.items.iter().filter_map(|item| match item {
-        Item::Mod(decl) => Some(decl.name.as_str()),
-        _ => None,
-    }) {
-        let child_path = module_source_path(path, module_name);
-        collect_reachable_source_paths(source_files, &child_path, reachable);
-    }
-}
-
-fn module_source_path(current_file: &Path, module_name: &str) -> PathBuf {
-    let parent = current_file.parent().unwrap_or_else(|| Path::new("."));
-    let stem = current_file
-        .file_stem()
-        .and_then(|stem| stem.to_str())
-        .unwrap_or("");
-    let module_dir = match stem {
-        "lib" | "main" => parent.to_path_buf(),
-        _ => parent.join(stem),
-    };
-    module_dir.join(format!("{module_name}.fe"))
-}
-
-fn select_default_binary_from_package(package: ParsedPackage) -> Result<ParsedPackage> {
-    match package.manifest.felis_bin_entrypoints.len() {
-        0 => Ok(package),
-        1 => {
-            let selected = package.manifest.felis_bin_entrypoints[0].clone();
-            select_binary_entrypoint(package, selected)
-        }
-        _ => Err(Error::Unsupported(
-            "package contains multiple binary entrypoints; choose an output path that identifies the target binary".to_string(),
-        )),
-    }
-}
-
-fn binary_name_from_path(path: &Path) -> String {
-    path.file_stem()
-        .and_then(|stem| stem.to_str())
-        .unwrap_or_default()
-        .to_string()
-}
-
-fn output_selection_name(output: &Path) -> String {
-    output
-        .file_name()
-        .or_else(|| output.file_stem())
-        .and_then(|name| name.to_str())
-        .unwrap_or_default()
-        .to_string()
-}
-
-fn output_name_match_score(output_name: &str, candidate: &str) -> Option<usize> {
-    (output_name == candidate || output_name.contains(candidate)).then_some(candidate.len())
-}
-
-fn select_unique_best_match<T>(matches: Vec<(usize, T)>) -> Option<T> {
-    let best_score = matches.iter().map(|(score, _)| *score).max()?;
-    let mut best = matches
-        .into_iter()
-        .filter(|(score, _)| *score == best_score)
-        .map(|(_, value)| value);
-    let selected = best.next()?;
-    if best.next().is_some() {
-        None
-    } else {
-        Some(selected)
-    }
-}
 
 pub(crate) fn set_output_executable(output: &Path) -> Result<()> {
     #[cfg(unix)]
@@ -306,6 +40,8 @@ pub(crate) struct CliOptions {
     pub(crate) input: PathBuf,
     pub(crate) output: Option<PathBuf>,
     pub(crate) binary_name: Option<String>,
+    pub(crate) sysroot: Option<PathBuf>,
+    pub(crate) source_map: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -313,6 +49,7 @@ pub(crate) enum CliCommand {
     Build,
     Run,
     Test,
+    CheckProofs,
 }
 
 impl CliOptions {
@@ -323,6 +60,11 @@ impl CliOptions {
         let mut args = args.into_iter();
         let _program = args.next();
 
+        let mut args = args.peekable();
+        let mut sysroot = None;
+        if args.next_if(|arg| arg == "--sysroot").is_some() {
+            sysroot = Some(parse_sysroot(args.next())?);
+        }
         let Some(subcommand) = args.next() else {
             return Err(Error::Usage(usage().to_string()));
         };
@@ -330,6 +72,7 @@ impl CliOptions {
             "build" => CliCommand::Build,
             "run" => CliCommand::Run,
             "test" => CliCommand::Test,
+            "check-proofs" => CliCommand::CheckProofs,
             "--help" | "-h" => {
                 return Err(Error::Usage(usage().to_string()));
             }
@@ -346,9 +89,16 @@ impl CliOptions {
         let mut input = None;
         let mut output = None;
         let mut binary_name = None;
+        let mut source_map = None;
 
         while let Some(arg) = args.next() {
             match arg.as_str() {
+                "--sysroot" => {
+                    if sysroot.is_some() {
+                        return Err(Error::Usage("expected a single --sysroot option".into()));
+                    }
+                    sysroot = Some(parse_sysroot(args.next())?);
+                }
                 "-o" | "--output" => {
                     if command != CliCommand::Build {
                         return Err(Error::Usage(
@@ -359,6 +109,19 @@ impl CliOptions {
                         return Err(Error::Usage("missing value for --output".to_string()));
                     };
                     output = Some(PathBuf::from(path));
+                }
+                "--source-map" => {
+                    if command != CliCommand::Build {
+                        return Err(Error::Usage(
+                            "--source-map is only supported by `build`".into(),
+                        ));
+                    }
+                    let path = args
+                        .next()
+                        .ok_or_else(|| Error::Usage("missing value for --source-map".into()))?;
+                    if source_map.replace(PathBuf::from(path)).is_some() {
+                        return Err(Error::Usage("expected a single --source-map option".into()));
+                    }
                 }
                 "--bin" => {
                     if command != CliCommand::Run {
@@ -388,42 +151,30 @@ impl CliOptions {
             }
         }
 
+        if sysroot.is_some() && command == CliCommand::CheckProofs {
+            return Err(Error::Usage("--sysroot requires build, run or test".into()));
+        }
         let input = input.ok_or_else(|| Error::Usage("missing package root path".to_string()))?;
         Ok(Self {
             command,
             input,
             output,
             binary_name,
+            source_map,
+            sysroot,
         })
     }
 }
 
+fn parse_sysroot(value: Option<String>) -> Result<PathBuf> {
+    value
+        .filter(|s| !s.is_empty() && !s.starts_with('-'))
+        .map(PathBuf::from)
+        .ok_or_else(|| Error::Usage("missing value for --sysroot".into()))
+}
+
 fn usage() -> &'static str {
-    "usage: neco-rs build <package-root> [-o <output-elf>]\n       neco-rs run <package-root> [--bin <binary-name>]\n       neco-rs test <package-root>"
-}
-
-pub(crate) fn default_output_path(package: &ParsedPackage) -> PathBuf {
-    let name = package
-        .manifest
-        .felis_bin_entrypoints
-        .first()
-        .and_then(|path| path.file_stem())
-        .filter(|name| !name.is_empty())
-        .unwrap_or_else(|| std::ffi::OsStr::new("a.out"));
-
-    package.root_dir.join(".neco").join(name)
-}
-
-pub(crate) fn test_output_path(package: &ParsedPackage) -> PathBuf {
-    let name = package
-        .manifest
-        .felis_bin_entrypoints
-        .first()
-        .and_then(|path| path.file_stem())
-        .filter(|name| !name.is_empty())
-        .unwrap_or_else(|| std::ffi::OsStr::new("test"));
-
-    package.root_dir.join(".neco").join("test").join(name)
+    "usage: neco-rs build <package-root> [--sysroot <root>] [-o <output-elf>] [--source-map <json>]\n       neco-rs run <package-root> [--sysroot <root>] [--bin <binary-name>]\n       neco-rs test <package-root> [--sysroot <root>]\n       neco-rs check-proofs <package-root>\n       neco-rs fmt [<package-or-workspace-root>] [--check]"
 }
 
 #[cfg(test)]
@@ -437,6 +188,7 @@ mod tests {
                     CliCommand::Build => "build",
                     CliCommand::Run => "run",
                     CliCommand::Test => "test",
+                    CliCommand::CheckProofs => "check-proofs",
                 };
                 format!(
                     "command={},input={},output={},bin={}",
@@ -495,7 +247,9 @@ mod tests {
 
     #[test]
     fn rejects_missing_or_misplaced_build_subcommand() {
-        assert!(parse(&["neco-rs"]).contains("usage: neco-rs build <package-root>"));
+        assert!(
+            parse(&["neco-rs"]).contains("usage: neco-rs build <package-root> [--sysroot <root>]")
+        );
         assert!(
             parse(&["neco-rs", "pkg"]).contains("expected `build`, `run`, or `test` subcommand")
         );

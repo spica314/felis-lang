@@ -1,0 +1,33 @@
+#type Nat : Type[0] { zero : Nat, succ : Nat -> Nat, }
+#prop Eq : (a : Type[0]) -> a -> a -> Prop[0] {
+    refl : (a : Type[0]) -> (x : a) -> Eq a x x,
+}
+#fn identity : (n : Nat) -> Nat {
+    #let _ : Eq Nat n n = Eq::refl Nat n;
+    #match n { Nat::zero => Nat::zero, Nat::succ p => Nat::succ (identity p), }
+}
+#fn count : (n : Nat) -> i32 {
+    #let _ : Eq Nat n n = Eq::refl Nat n;
+    #match n { Nat::zero => 35i32, Nat::succ p => { #let _ : Eq Nat p p = Eq::refl Nat p; std_core::primitive::i32::i32_add 1i32 (count p) }, }
+}
+#theorem reflexive : (n : Nat) -> Eq Nat (identity n) n {
+    #fn proof : (n : Nat) -> Eq Nat (identity n) n {
+        #fn congruence : (x : Nat) -> (y : Nat) -> (e : Eq Nat x y) -> Eq Nat (Nat::succ x) (Nat::succ y) {
+            #fn motive : (l : Nat) -> (r : Nat) -> (p : Eq Nat l r) -> Prop[0] { Eq Nat (Nat::succ l) (Nat::succ r) }
+            #fn branch : (x : Nat) -> Eq Nat (Nat::succ x) (Nat::succ x) { Eq::refl Nat (Nat::succ x) }
+            proof_eliminate motive e branch
+        }
+        #match n {
+            Nat::zero => Eq::refl Nat Nat::zero,
+            Nat::succ p => congruence (identity p) p (proof p),
+        }
+    }
+}
+#entrypoint main;
+#fn main : () #with IO {
+    #let n : Nat = Nat::succ (Nat::succ Nat::zero);
+    #let _ : Eq Nat (identity n) n = reflexive n;
+    #let result = count (identity n);
+    #let _ <- std_core::io::IO::sys_exit result;
+    ()
+}

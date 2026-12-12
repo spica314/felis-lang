@@ -1,10 +1,6 @@
 #entrypoint main;
 #entrypoint fallback;
 
-#fn main : () {
-    ()
-}
+#fn main : () { () }
 
-#fn fallback : () {
-    ()
-}
+#fn fallback : () { () }

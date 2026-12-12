@@ -1,3 +1,78 @@
 #pub #prop Eq[u] : (t : Type[u]) -> t -> t -> Prop[0] {
-    eq_refl : (t : Type[u]) -> (x : t) -> Eq[u] t x x,
+    #pub eq_refl : (t : Type[u]) -> (x : t) -> Eq[u] t x x,
+}
+
+// These helpers are checked logical theorems; they provide no runtime closures.
+#pub #theorem eq_sym[u] : (a : Type[u]) -> (x : a) -> (y : a) -> (e : Eq[u] a x y) -> Eq[u] a y x {
+    #fn proof : (a : Type[u]) -> (x : a) -> (y : a) -> (e : Eq[u] a x y) -> Eq[u] a y x {
+        #fn motive : (l : a) -> (r : a) -> (p : Eq[u] a l r) -> Prop[0] { Eq[u] a r l }
+        #fn branch : (n : a) -> Eq[u] a n n { Eq[u]::eq_refl a n }
+        proof_eliminate motive e branch
+    }
+}
+
+#pub #theorem eq_trans[u] : (a : Type[u]) ->
+    (x : a) ->
+    (y : a) ->
+    (z : a) ->
+    (e : Eq[u] a x y) ->
+    (f : Eq[u] a y z) ->
+    Eq[u] a x z {
+    #fn proof : (a : Type[u]) ->
+        (x : a) ->
+        (y : a) ->
+        (z : a) ->
+        (e : Eq[u] a x y) ->
+        (f : Eq[u] a y z) ->
+        Eq[u] a x z {
+        #fn motive : (l : a) -> (r : a) -> (p : Eq[u] a l r) -> Prop[0] {
+            Eq[u] a x l -> Eq[u] a x r
+        }
+        #fn branch : (n : a) -> (p : Eq[u] a x n) -> Eq[u] a x n { p }
+        #let result : Eq[u] a x y -> Eq[u] a x z = proof_eliminate motive f branch;
+        result e
+    }
+}
+
+#pub #theorem eq_congr[u][v] : (a : Type[u]) ->
+    (b : Type[v]) ->
+    (f : a -> b) ->
+    (x : a) ->
+    (y : a) ->
+    (e : Eq[u] a x y) ->
+    Eq[v] b (f x) (f y) {
+    #fn proof : (a : Type[u]) ->
+        (b : Type[v]) ->
+        (f : a -> b) ->
+        (x : a) ->
+        (y : a) ->
+        (e : Eq[u] a x y) ->
+        Eq[v] b (f x) (f y) {
+        #fn motive : (l : a) -> (r : a) -> (p : Eq[u] a l r) -> Prop[0] { Eq[v] b (f l) (f r) }
+        #fn branch : (n : a) -> Eq[v] b (f n) (f n) { Eq[v]::eq_refl b (f n) }
+        proof_eliminate motive e branch
+    }
+}
+
+#pub #theorem eq_transport[u] : (a : Type[u]) ->
+    (family : a -> Prop[0]) ->
+    (x : a) ->
+    (y : a) ->
+    (e : Eq[u] a x y) ->
+    (px : family x) ->
+    family y {
+    #fn proof : (a : Type[u]) ->
+        (family : a -> Prop[0]) ->
+        (x : a) ->
+        (y : a) ->
+        (e : Eq[u] a x y) ->
+        (px : family x) ->
+        family y {
+        #fn motive : (l : a) -> (r : a) -> (p : Eq[u] a l r) -> Prop[0] {
+            family l -> family r
+        }
+        #fn branch : (n : a) -> (p : family n) -> family n { p }
+        #let result : family x -> family y = proof_eliminate motive e branch;
+        result px
+    }
 }

@@ -1,0 +1,338 @@
+#use std_core::io::IO;
+#use std_core::primitive::bool::bool_and;
+#use std_core::primitive::bool::bool_not;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_div;
+#use std_core::primitive::i32::i32_gte;
+#use std_core::primitive::i32::i32_mul;
+#use std_core::primitive::i32::i32_sub;
+#use std_core::primitive::i64::i64_eq;
+#use std_core::primitive::i64::i64_sub;
+#use std_core::string::String;
+#use std_core::string::string_free;
+#use std_core::string::string_from_static;
+#use std_core::string::string_push_u8;
+#use std_json::Json;
+#use std_json::JsonArray;
+#use std_json::JsonObject;
+#use std_json::JsonParseError;
+#use std_json::JsonString;
+#use std_json::json_header_max_depth;
+#use std_json::json_header_max_input_len;
+#use std_json::json_header_max_array_values;
+#use std_json::json_header_max_object_values;
+#use std_json::json_header_max_string_len;
+#use std_json::json_header_max_values;
+#use std_json::json_parse;
+#use std_json::json_parse_header;
+#use std_core::primitive::u8::u8_eq;
+#use std_core::primitive::u8::u8_from_i32;
+
+#entrypoint main;
+
+#fn parse_success : (source : String) -> i32 {
+    #let (source, result) = json_parse source;
+    string_free source;
+    #match result {
+        Result::ok _ _ value => { 1i32 },
+        Result::err _ _ _ => 0i32,
+    }
+}
+
+#fn parse_failure : (source : String) -> i32 {
+    #let success = parse_success source;
+    #if i32_eq success 0i32 { 1i32 } #else { 0i32 }
+}
+
+#fn header_error_kind : (source : String) -> i32 {
+    #let (source, result) = json_parse_header source;
+    string_free source;
+    #match result {
+        Result::ok _ _ value => { 0i32 },
+        Result::err _ _ error =>
+            #match error {
+                JsonParseError::unknown_error => 3i32,
+                JsonParseError::invalid_json => 1i32,
+                JsonParseError::resource_limit_exceeded => 2i32,
+            },
+    }
+}
+
+#fn header_rejects_invalid : (source : String) -> i32 {
+    #let kind = header_error_kind source;
+    #if i32_eq kind 1i32 { 1i32 } #else { 0i32 }
+}
+
+#fn header_rejects_limit : (source : String) -> i32 {
+    #let kind = header_error_kind source;
+    #if i32_eq kind 2i32 { 1i32 } #else { 0i32 }
+}
+
+#fn header_number_equals : (source : String) -> (expected : i64) -> i32 {
+    #let (source, result) = json_parse_header source;
+    string_free source;
+    #match result {
+        Result::err _ _ _ => 0i32,
+        Result::ok _ _ value =>
+            {
+                #let fields = leak_box_read Json value;
+                #match fields {
+                    Json::number_i64 number => #if i64_eq number expected { 1i32 } #else { 0i32 },
+                    Json::null => 0i32,
+                    Json::json_true => 0i32,
+                    Json::json_false => 0i32,
+                    Json::number_i32 _ => 0i32,
+                    Json::string _ => 0i32,
+                    Json::array _ => 0i32,
+                    Json::object _ => 0i32,
+                }
+            },
+    }
+}
+
+#fn emoji_bytes_match : (text : LeakBox JsonString) -> (index : i32) -> i32 {
+    #let fields = leak_box_read JsonString text;
+    #match fields {
+        JsonString::string_empty => #if i32_eq index 4i32 { 1i32 } #else { 0i32 },
+        JsonString::string_cons byte tail =>
+            {
+                #let expected = #if i32_eq index 0i32 { 240i32 } #else {
+                    #if i32_eq index 1i32 { 159i32 } #else {
+                        #if i32_eq index 2i32 { 152i32 } #else { 128i32 }
+                    }
+                };
+                #let matches = #if u8_eq byte (u8_from_i32 expected) { 1i32 } #else { 0i32 };
+                i32_mul matches (emoji_bytes_match tail (i32_add index 1i32))
+            },
+    }
+}
+
+#fn euro_bytes_match : (text : LeakBox JsonString) -> (index : i32) -> i32 {
+    #let fields = leak_box_read JsonString text;
+    #match fields {
+        JsonString::string_empty => #if i32_eq index 3i32 { 1i32 } #else { 0i32 },
+        JsonString::string_cons byte tail =>
+            {
+                #let expected = #if i32_eq index 0i32 { 226i32 } #else {
+                    #if i32_eq index 1i32 { 130i32 } #else { 172i32 }
+                };
+                #let matches = #if u8_eq byte (u8_from_i32 expected) { 1i32 } #else { 0i32 };
+                i32_mul matches (euro_bytes_match tail (i32_add index 1i32))
+            },
+    }
+}
+
+#fn header_string_matches_emoji : (source : String) -> i32 {
+    #let (source, result) = json_parse_header source;
+    string_free source;
+    #match result {
+        Result::err _ _ _ => 0i32,
+        Result::ok _ _ value =>
+            {
+                #let fields = leak_box_read Json value;
+                #match fields {
+                    Json::string text => emoji_bytes_match text 0i32,
+                    Json::null => 0i32,
+                    Json::json_true => 0i32,
+                    Json::json_false => 0i32,
+                    Json::number_i32 _ => 0i32,
+                    Json::number_i64 _ => 0i32,
+                    Json::array _ => 0i32,
+                    Json::object _ => 0i32,
+                }
+            },
+    }
+}
+
+#fn header_string_matches_euro : (source : String) -> i32 {
+    #let (source, result) = json_parse_header source;
+    string_free source;
+    #match result {
+        Result::err _ _ _ => 0i32,
+        Result::ok _ _ value =>
+            {
+                #let fields = leak_box_read Json value;
+                #match fields {
+                    Json::string text => euro_bytes_match text 0i32,
+                    Json::null => 0i32,
+                    Json::json_true => 0i32,
+                    Json::json_false => 0i32,
+                    Json::number_i32 _ => 0i32,
+                    Json::number_i64 _ => 0i32,
+                    Json::array _ => 0i32,
+                    Json::object _ => 0i32,
+                }
+            },
+    }
+}
+
+#fn count_object_entries : (items : LeakBox JsonObject) -> i32 {
+    #let fields = leak_box_read JsonObject items;
+    #match fields {
+        JsonObject::object_empty => 0i32,
+        JsonObject::object_cons key value tail => { i32_add 1i32 (count_object_entries tail) },
+    }
+}
+
+#fn header_duplicate_key_count : (source : String) -> i32 {
+    #let (source, result) = json_parse_header source;
+    string_free source;
+    #match result {
+        Result::err _ _ _ => 0i32,
+        Result::ok _ _ value =>
+            {
+                #let fields = leak_box_read Json value;
+                #match fields {
+                    Json::object entries => count_object_entries entries,
+                    Json::null => 0i32,
+                    Json::json_true => 0i32,
+                    Json::json_false => 0i32,
+                    Json::number_i32 _ => 0i32,
+                    Json::number_i64 _ => 0i32,
+                    Json::string _ => 0i32,
+                    Json::array _ => 0i32,
+                }
+            },
+    }
+}
+
+#fn nested_array_source : (source : String) -> (count : i32) -> String {
+    #let source = #loop (source : String = source) (count : i32 = count) {
+        #if i32_eq count 0i32 {
+            #break source;
+        };
+        #continue (string_push_u8 source '[') (i32_sub count 1i32);
+    };
+    #loop (source : String = source) (count : i32 = count) {
+        #if i32_eq count 0i32 {
+            #break source;
+        };
+        #continue (string_push_u8 source ']') (i32_sub count 1i32);
+    }
+}
+
+#fn many_value_array_source : (count : i32) -> String {
+    #let source = string_push_u8 (string_from_static "") '[';
+    #let source = #loop (source : String = source) (index : i32 = 0i32) {
+        #if i32_gte index count {
+            #break source;
+        };
+        #let source = #if i32_eq index 0i32 { source } #else { string_push_u8 source ',' };
+        #let source = string_push_u8 source '0';
+        #continue source (i32_add index 1i32);
+    };
+    string_push_u8 source ']'
+}
+
+#fn many_value_object_source : (count : i32) -> String {
+    #let source = string_push_u8 (string_from_static "") '{';
+    #let source = #loop (source : String = source) (index : i32 = 0i32) {
+        #if i32_gte index count {
+            #break source;
+        };
+        #let source = #if i32_eq index 0i32 { source } #else { string_push_u8 source ',' };
+        #let source = string_push_u8 source '"';
+        #let source = string_push_u8 source 'a';
+        #let source = string_push_u8 source '"';
+        #let source = string_push_u8 source ':';
+        #let source = string_push_u8 source '0';
+        #continue source (i32_add index 1i32);
+    };
+    string_push_u8 source '}'
+}
+
+#fn nested_many_value_arrays_source : (groups : i32) -> String {
+    #let max_array_values = json_header_max_array_values ();
+    #let source = string_push_u8 (string_from_static "") '[';
+    #let source = #loop (source : String = source) (group : i32 = 0i32) {
+        #if i32_gte group groups {
+            #break source;
+        };
+        #let source = #if i32_eq group 0i32 { source } #else { string_push_u8 source ',' };
+        #let source = string_push_u8 source '[';
+        #let source = #loop (source : String = source) (index : i32 = 0i32) {
+            #if i32_gte index max_array_values {
+                #break source;
+            };
+            #let source = #if i32_eq index 0i32 { source } #else { string_push_u8 source ',' };
+            #continue (string_push_u8 source '0') (i32_add index 1i32);
+        };
+        #let source = string_push_u8 source ']';
+        #continue source (i32_add group 1i32);
+    };
+    string_push_u8 source ']'
+}
+
+#fn whitespace_source : (count : i32) -> String {
+    #let bytes = std_core::primitive::array::arrayvl_new u8 count;
+    #let bytes = #loop (bytes : ArrayVL u8 = bytes) (index : i32 = 0i32) {
+        #if i32_gte index count {
+            #break bytes;
+        };
+        #continue (std_core::primitive::array::array_set bytes index ' ') (i32_add index 1i32);
+    };
+    std_core::string::string_from_arrayvl bytes count
+}
+
+#fn long_string_source : (count : i32) -> String {
+    #let source = string_push_u8 (string_from_static "") '"';
+    #let source = #loop (source : String = source) (index : i32 = 0i32) {
+        #if i32_gte index count {
+            #break source;
+        };
+        #continue (string_push_u8 source 'a') (i32_add index 1i32);
+    };
+    string_push_u8 source '"'
+}
+
+#fn invalid_utf8_source : (unit : ()) -> String {
+    #let bytes = std_core::primitive::array::arrayvl_new u8 2i32;
+    #let bytes = std_core::primitive::array::array_set bytes 0i32 192u8;
+    #let bytes = std_core::primitive::array::array_set bytes 1i32 128u8;
+    std_core::string::string_from_arrayvl bytes 2i32
+}
+
+#fn strict_subset_checks : (unit : ()) -> i32 {
+    #let pair_kind = header_error_kind (string_from_static "[0,-0]");
+    #let checks = #if i32_eq pair_kind 0i32 { 1i32 } #else { 0i32 };
+    #let bounds_kind = header_error_kind (string_from_static "[2147483647,-2147483648]");
+    #let checks = i32_add checks (#if i32_eq bounds_kind 0i32 { 1i32 } #else { 0i32 });
+    #let literals_kind = header_error_kind (string_from_static "[true,false,null]");
+    #let checks = i32_add checks (#if i32_eq literals_kind 0i32 { 1i32 } #else { 0i32 });
+    #let object_kind = header_error_kind (string_from_static "[{\"x\":\"ok\"}]");
+    #let checks = i32_add checks (#if i32_eq object_kind 0i32 { 1i32 } #else { 0i32 });
+    #let mixed_kind = header_error_kind (string_from_static "[0,true]");
+    #let checks = i32_add checks (#if i32_eq mixed_kind 0i32 { 1i32 } #else { 0i32 });
+    checks
+}
+
+#fn object_limit_checks : (unit : ()) -> i32 {
+    #let object_limit_kind = header_error_kind
+        (many_value_object_source (i32_sub (json_header_max_object_values ()) 1i32));
+    #let checks = #if i32_eq object_limit_kind 0i32 { 1i32 } #else { 0i32 };
+    #let checks = i32_add
+        checks
+        (
+            header_rejects_limit
+                (many_value_object_source (i32_add (json_header_max_object_values ()) 1i32))
+        );
+    checks
+}
+
+#fn header_checks_6 : (unit : ()) -> i32 {
+    #let checks = 0i32;
+    #let checks = i32_add checks (header_rejects_invalid (string_from_static "01"));
+    #let checks = i32_add checks (header_rejects_invalid (string_from_static "-01"));
+    #let checks = i32_add checks (header_rejects_invalid (string_from_static "-"));
+    #let checks = i32_add checks (header_rejects_invalid (string_from_static ""));
+    #let checks = i32_add checks (header_rejects_invalid (string_from_static "1x"));
+    checks
+}
+
+#fn main : () #with IO {
+    #let checks = header_checks_6 ();
+    #let code = #if i32_eq checks 5i32 { 251i32 } #else { 1i32 };
+    #let _ : () <- IO::sys_exit code;
+    ()
+}

@@ -4,7 +4,81 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+// Opt-in detail measurements are kept out of full-suite budget runs.
+struct FixtureTimer {
+    phase: &'static str,
+    label: String,
+    start: Option<Instant>,
+}
+
+impl FixtureTimer {
+    fn new(phase: &'static str, label: impl Into<String>) -> Self {
+        Self {
+            phase,
+            label: label.into(),
+            start: std::env::var_os("NECO_RS_TEST_TIMINGS").map(|_| Instant::now()),
+        }
+    }
+}
+
+impl Drop for FixtureTimer {
+    fn drop(&mut self) {
+        if let Some(start) = self.start {
+            eprintln!(
+                "fixture-time phase={} label={:?} seconds={:.6}",
+                self.phase,
+                self.label,
+                start.elapsed().as_secs_f64()
+            );
+        }
+    }
+}
+
+fn unique_temp_dir(prefix: &str) -> PathBuf {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    loop {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("system time")
+            .as_nanos();
+        let serial = NEXT.fetch_add(1, Ordering::Relaxed);
+        let path =
+            std::env::temp_dir().join(format!("{prefix}-{}-{stamp}-{serial}", std::process::id()));
+        match fs::create_dir(&path) {
+            Ok(()) => return path,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => panic!("create fixture temp dir: {error}"),
+        }
+    }
+}
+
+#[test]
+fn fixture_temp_directories_are_independent() {
+    let outputs = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..8)
+            .map(|value| {
+                scope.spawn(move || {
+                    let dir = unique_temp_dir("neco-rs-independent-fixtures");
+                    fs::write(dir.join("output"), value.to_string()).unwrap();
+                    (dir, value.to_string())
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|handle| handle.join().unwrap())
+            .collect::<Vec<_>>()
+    });
+    let paths: std::collections::BTreeSet<_> = outputs.iter().map(|(dir, _)| dir).collect();
+    assert_eq!(paths.len(), outputs.len());
+    for (dir, expected) in outputs {
+        assert_eq!(fs::read_to_string(dir.join("output")).unwrap(), expected);
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
 
 pub(super) fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -14,12 +88,8 @@ pub(super) fn repo_root() -> PathBuf {
 }
 
 pub(super) fn compile_fixture(root: &Path, name: &str) -> PathBuf {
-    let unique = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("system time")
-        .as_nanos();
-    let output_dir = std::env::temp_dir().join(format!("neco-rs-build-{name}-{unique}"));
-    fs::create_dir_all(&output_dir).expect("create build temp dir");
+    let _timer = FixtureTimer::new("compile", root.display().to_string());
+    let output_dir = unique_temp_dir(&format!("neco-rs-build-{name}"));
     let output = output_dir.join(name);
 
     compile_path_to_elf(root, &output).expect("compile fixture");
@@ -28,12 +98,8 @@ pub(super) fn compile_fixture(root: &Path, name: &str) -> PathBuf {
 }
 
 pub(super) fn compile_fixture_error(root: &Path, name: &str) -> String {
-    let unique = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("system time")
-        .as_nanos();
-    let output_dir = std::env::temp_dir().join(format!("neco-rs-build-{name}-{unique}"));
-    fs::create_dir_all(&output_dir).expect("create build temp dir");
+    let _timer = FixtureTimer::new("compile-error", root.display().to_string());
+    let output_dir = unique_temp_dir(&format!("neco-rs-build-{name}"));
     let output = output_dir.join(name);
 
     let error = compile_path_to_elf(root, &output).expect_err("compile fixture must fail");
@@ -45,13 +111,7 @@ pub(super) fn compile_fixture_error(root: &Path, name: &str) -> String {
 }
 
 pub(super) fn runtime_temp_dir(name: &str) -> PathBuf {
-    let unique = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("system time")
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!("neco-rs-runtime-{name}-{unique}"));
-    fs::create_dir_all(&dir).expect("create runtime temp dir");
-    dir
+    unique_temp_dir(&format!("neco-rs-runtime-{name}"))
 }
 
 fn runtime_test_runner(binary: &Path) -> Command {
@@ -82,7 +142,7 @@ pub(super) fn compile_and_spawn_fixture(
     (output, child)
 }
 
-fn spawn_runtime_command(command: &mut Command, context: &str) -> Child {
+pub(super) fn spawn_runtime_command(command: &mut Command, context: &str) -> Child {
     const TEXT_FILE_BUSY: i32 = 26;
     const MAX_ATTEMPTS: usize = 20;
 

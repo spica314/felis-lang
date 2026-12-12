@@ -1,0 +1,51 @@
+#use std_core::primitive::i32::i32_sub;
+#use std_core::primitive::i32::i32_lt;
+#use std_core::primitive::i32::i32_lte;
+#use std_core::primitive::i32::i32_gt;
+#use std_core::primitive::i32::i32_gte;
+#use std_core::primitive::bool::bool_or;
+#use std_core::primitive::bool::bool_and;
+#use std_core::result::Result;
+
+#pub #type StopReason : Type[0] {
+    #pub continue : StopReason,
+    #pub requested : StopReason,
+    #pub eos : StopReason,
+    #pub capacity : StopReason,
+}
+#pub #type ControlError : Type[0] {
+    #pub invalid_arguments : ControlError,
+}
+// Check requested before subtracting: even MIN/MAX inputs cannot overflow.
+#pub #fn budget_fits : (prompt : i32) ->
+    (requested : i32) ->
+    (capacity : i32) ->
+    (allow_zero : bool) ->
+    bool {
+    #if bool_or (i32_lte capacity 0i32) (i32_lte prompt 0i32) { false } #else #if #if allow_zero {
+        i32_lt requested 0i32
+    } #else { i32_lte requested 0i32 }
+    { false } #else #if i32_gt requested capacity { false } #else {
+        i32_lte prompt (i32_sub capacity requested)
+    }
+}
+#pub #fn stop_reason : (tokens : i32) ->
+    (generated : i32) ->
+    (requested : i32) ->
+    (capacity : i32) ->
+    (generated_eos : bool) ->
+    Result StopReason ControlError {
+    #if bool_or
+        (bool_or (i32_lt tokens 0i32) (i32_lt generated 0i32))
+        (
+            bool_or
+                (i32_lt requested 0i32)
+                (bool_or (i32_lte capacity 0i32) (i32_gt generated tokens))
+        ) { Result::err StopReason ControlError ControlError::invalid_arguments } #else {
+        #let reason = #if bool_and (i32_gt generated 0i32) generated_eos { StopReason::eos } #else
+            #if i32_gte generated requested { StopReason::requested } #else #if i32_gte
+                tokens
+                capacity { StopReason::capacity } #else { StopReason::continue };
+        Result::ok StopReason ControlError reason
+    }
+}

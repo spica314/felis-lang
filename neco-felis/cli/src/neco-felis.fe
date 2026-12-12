@@ -1,0 +1,126 @@
+#use neco-felis-compiler::elf::emit;
+#use neco-felis-compiler::frontend::Diagnostic;
+#use neco-felis-compiler::frontend::ErrorKind;
+#use neco-felis-compiler::frontend::parse_and_check;
+#use std_core::file::ReadFileError;
+#use std_core::file::read_file_bytes;
+#use std_core::file::write_all_standard;
+#use std_core::integer_text::write_i32_decimal_into;
+#use std_core::io::IO;
+#use std_core::path::pathbuf_free;
+#use std_core::path::pathbuf_new;
+#use std_core::path::pathbuf_push;
+#use std_core::primitive::array::array_free;
+#use std_core::primitive::array::array_len;
+#use std_core::primitive::array::arrayvl_new;
+#use std_core::primitive::bool::bool_not;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::result::Result;
+#use std_core::string::String;
+#use std_core::string::string_eq;
+#use std_core::string::string_free;
+#use std_core::string::string_from_arrayvl;
+#use std_core::string::string_from_static;
+#use std_felis_parser::max_source_bytes;
+
+#entrypoint main;
+
+#fn print_error : (message : StaticBytes) -> () #with IO {
+    #let stderr <- IO::stderr;
+    #let _ <- IO::sys_write stderr message (static_bytes_len message);
+    ()
+}
+
+#fn report : (error : Diagnostic) -> () #with IO {
+    #let Diagnostic {
+        kind = kind,
+        byte_offset = at
+    }
+    = error;
+    #match kind {
+        ErrorKind::lexical => print_error "neco-felis: lexical error at byte ",
+        ErrorKind::syntax => print_error "neco-felis: unsupported entrypoint syntax at byte ",
+        ErrorKind::entrypoint_name =>
+            print_error "neco-felis: entrypoint name does not match function at byte ",
+        ErrorKind::exit_literal =>
+            print_error "neco-felis: expected a signed decimal i32 exit status at byte ",
+    };
+    #let buffer = arrayvl_new u8 11i32;
+    #let (buffer, formatted) = write_i32_decimal_into buffer 0i32 at;
+    #let buffer <- #match formatted {
+        Result::ok _ _ len =>
+            {
+                #let stderr <- IO::stderr;
+                #let (buffer, _) <- write_all_standard stderr buffer len;
+                buffer
+            },
+        Result::err _ _ _ => buffer,
+    };
+    array_free buffer;
+    print_error "\n";
+    ()
+}
+
+#fn build : (filename : String) -> i32 #with IO {
+    #let (path, filename) = pathbuf_push (pathbuf_new 256i32) filename;
+    string_free filename;
+    #let (path, input) <- read_file_bytes path (max_source_bytes ());
+    pathbuf_free path;
+    #match input {
+        Result::err _ _ error =>
+            {
+                #match error {
+                    ReadFileError::limit_exceeded =>
+                        print_error "neco-felis: source exceeds 1048576 bytes\n",
+                    _ => print_error "neco-felis: could not read source\n",
+                };
+                1i32
+            },
+        Result::ok _ _ bytes =>
+            {
+                #let (bytes, length) = array_len bytes;
+                #match (parse_and_check (string_from_arrayvl bytes length)) {
+                    Result::err _ _ error =>
+                        {
+                            report error;
+                            1i32
+                        },
+                    Result::ok _ _ program =>
+                        {
+                            #let (image, length) = array_len (emit program);
+                            #let stdout <- IO::stdout;
+                            #let (image, written) <- write_all_standard stdout image length;
+                            array_free image;
+                            #match written {
+                                Result::ok _ _ _ => 0i32,
+                                Result::err _ _ _ =>
+                                    {
+                                        print_error "neco-felis: could not write ELF\n";
+                                        1i32
+                                    },
+                            }
+                        },
+                }
+            },
+    }
+}
+
+#fn main : () #with IO {
+    #let argc <- IO::argc ();
+    #if bool_not (i32_eq argc 3i32) {
+        print_error "usage: neco-felis build SOURCE > PROGRAM\n";
+        #let _ <- IO::sys_exit 2i32;
+    };
+    #let command : String <- IO::arg 1i32;
+    #let (command, expected, is_build) = string_eq command (string_from_static "build");
+    string_free command;
+    string_free expected;
+    #if bool_not is_build {
+        print_error "usage: neco-felis build SOURCE > PROGRAM\n";
+        #let _ <- IO::sys_exit 2i32;
+    };
+    #let filename : String <- IO::arg 2i32;
+    #let status <- build filename;
+    #let _ <- IO::sys_exit status;
+    ()
+}

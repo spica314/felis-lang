@@ -1,16 +1,25 @@
 #use std_core::io::IO;
 #use std_core::primitive::i32::i32_add;
 
-#struct Span : Type[0] { start : i32, end : i32, }
+#struct Span : Type[0] {
+    start : i32,
+    end : i32,
+}
 
 #entrypoint main;
 
 #fn main : () #with IO {
-    #let original = Span { start = 1i32, end = 2i32 };
+    #let original = Span {
+        start = 1i32,
+        end = 2i32
+    };
     #let updated = {
         #let start = i32_add original.start 19i32;
         #let end = i32_add original.end 20i32;
-        Span { start = start, end = end }
+        Span {
+            start = start,
+            end = end
+        }
     };
     #let code = i32_add updated.start updated.end;
     #let _ : () <- IO::sys_exit code;

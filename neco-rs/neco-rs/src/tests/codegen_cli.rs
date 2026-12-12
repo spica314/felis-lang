@@ -6,16 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use neco_rs_parser::{NativeLinkMode, ParsedPackage, ParsedRoot, parse_root};
 
 use crate::cli::{default_output_path, select_binary_from_package, set_output_executable};
-use crate::codegen::{
-    EntryAbi, LINUX_X86_64_EXECUTABLE_LAYOUT, build_linux_x86_64_program_executable,
-    build_linux_x86_64_program_image,
-};
-use crate::ir::{
-    ArrayAllocation, ArrayElementType, ArrayKind, ComparisonKind, ConditionExpr, ExitCodeExpr,
-    I32Expr, I64Expr, InternalAbiValue, InternalCallArgument, LoweredProgram, Operation, U8Expr,
-};
-use crate::lowering::lower_package_to_program;
-use crate::run_cli;
+use crate::{Error, run_cli};
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -54,8 +45,10 @@ pub(super) fn parse_inline_binary_package(name: &str, source: &str) -> ParsedPac
             felis_test_entrypoints: Vec::new(),
             native_link_mode: NativeLinkMode::KernelStart,
             native_libraries: Vec::new(),
+            native_library_sonames: Default::default(),
         },
         source_files: vec![neco_rs_parser::ParsedSourceFile {
+            source: None,
             path: source_path,
             role: neco_rs_parser::SourceFileRole::BinaryEntrypoint,
             tokens,
@@ -64,516 +57,67 @@ pub(super) fn parse_inline_binary_package(name: &str, source: &str) -> ParsedPac
     }
 }
 
-pub(super) fn run_lowered_program(program: &LoweredProgram, name: &str) -> i32 {
-    const TEXT_FILE_BUSY: i32 = 26;
-    const MAX_ATTEMPTS: usize = 20;
+pub(crate) fn source_bytes(program: &crate::lowering::source_ssa::SourceModule) -> Vec<u8> {
+    let verified = crate::core_ir::verify(&program.module).unwrap();
+    crate::core_ir::verify_owned(&program.module).unwrap();
+    crate::codegen::common_ir::executable_with_data(&verified, program.entry, &program.data)
+        .unwrap()
+        .to_bytes()
+        .unwrap()
+}
 
+pub(crate) fn source_image(
+    program: &crate::lowering::source_ssa::SourceModule,
+    abi: crate::codegen::EntryAbi,
+) -> crate::codegen::ProgramImage {
+    let verified = crate::core_ir::verify(&program.module).unwrap();
+    crate::core_ir::verify_owned(&program.module).unwrap();
+    crate::codegen::common_ir::image(&verified, program.entry, &program.data, abi).unwrap()
+}
+
+pub(super) fn run_source_module(
+    program: &crate::lowering::source_ssa::SourceModule,
+    name: &str,
+) -> i32 {
     let temp_dir = unique_temp_dir(name);
-    fs::create_dir_all(&temp_dir).expect("create temp dir");
+    fs::create_dir_all(&temp_dir).unwrap();
     let output = temp_dir.join(name);
-    let elf = build_linux_x86_64_program_executable(program)
-        .to_bytes()
-        .expect("serialize ELF");
-    fs::write(&output, elf).expect("write executable");
-    set_output_executable(&output).expect("chmod executable");
-    let status = 'retry: {
-        for attempt in 1..=MAX_ATTEMPTS {
-            match Command::new(&output).status() {
-                Ok(status) => break 'retry status,
-                Err(error)
-                    if error.raw_os_error() == Some(TEXT_FILE_BUSY) && attempt < MAX_ATTEMPTS =>
-                {
-                    std::thread::sleep(std::time::Duration::from_millis(10));
-                }
-                Err(error) => panic!("run executable: {error}"),
-            }
-        }
-        unreachable!("run retry loop always returns or breaks")
-    };
-    let _ = fs::remove_dir_all(&temp_dir);
-    status.code().expect("process exit code")
+    fs::write(&output, source_bytes(program)).unwrap();
+    set_output_executable(&output).unwrap();
+    let result = super::common_ir_artifacts::command_output(&mut Command::new(&output));
+    fs::remove_dir_all(temp_dir).unwrap();
+    result.status.code().expect("process exit code")
 }
 
 #[test]
-fn lowers_fn_call_fixture_to_runtime_expression_tree() {
-    let root = repo_root().join("tests/testcases/fn-call");
-    let ParsedRoot::Package(package) = parse_root(&root).expect("fixture parses") else {
-        panic!("expected package root");
-    };
-
-    let program = lower_package_to_program(&package).expect("lower fixture");
-    assert_eq!(
-        program.operations,
-        vec![Operation::Exit(ExitCodeExpr::I32(I32Expr::Mod(
-            Box::new(I32Expr::Div(
-                Box::new(I32Expr::Mul(
-                    Box::new(I32Expr::Sub(
-                        Box::new(I32Expr::Add(
-                            Box::new(I32Expr::Literal(3)),
-                            Box::new(I32Expr::Literal(7)),
-                        )),
-                        Box::new(I32Expr::Literal(4)),
-                    )),
-                    Box::new(I32Expr::Literal(61)),
-                )),
-                Box::new(I32Expr::Literal(3)),
-            )),
-            Box::new(I32Expr::Literal(80)),
-        )))]
-    );
-    assert!(program.data.is_empty());
-    assert!(program.arrays.is_empty());
-    assert_eq!(program.i32_slots, 0);
-}
-
-#[test]
-fn runs_internal_i32_function_call() {
-    let program = LoweredProgram {
-        operations: vec![
-            Operation::CallInternal {
-                name: "add_one".to_string(),
-                arguments: vec![InternalCallArgument::I32(I32Expr::Literal(41))],
-                result: Some(InternalAbiValue::I32(0)),
-            },
-            Operation::Exit(ExitCodeExpr::I32(I32Expr::Local(0))),
-            Operation::InternalFunction {
-                name: "add_one".to_string(),
-                parameters: vec![InternalAbiValue::I32(0)],
-                body_operations: vec![Operation::ReturnInternal {
-                    value: Some(InternalCallArgument::I32(I32Expr::Add(
-                        Box::new(I32Expr::Local(0)),
-                        Box::new(I32Expr::Literal(1)),
-                    ))),
-                }],
-            },
-        ],
-        data: Vec::new(),
-        compiled_ptx: Vec::new(),
-        arrays: Vec::new(),
-        heap_slots: 0,
-        i32_slots: 1,
-        i64_slots: 0,
-        f32_slots: 0,
-        u8_slots: 0,
-        bool_slots: 0,
-        requires_argv: false,
-    };
-
-    assert_eq!(run_lowered_program(&program, "internal-add-one"), 42);
-}
-
-#[test]
-fn runs_recursive_internal_i32_function_with_isolated_frames() {
-    let program = LoweredProgram {
-        operations: vec![
-            Operation::CallInternal {
-                name: "sum_to".to_string(),
-                arguments: vec![InternalCallArgument::I32(I32Expr::Literal(4))],
-                result: Some(InternalAbiValue::I32(0)),
-            },
-            Operation::Exit(ExitCodeExpr::I32(I32Expr::Local(0))),
-            Operation::InternalFunction {
-                name: "sum_to".to_string(),
-                parameters: vec![InternalAbiValue::I32(0)],
-                body_operations: vec![Operation::If {
-                    condition: ConditionExpr::I32 {
-                        kind: ComparisonKind::Eq,
-                        lhs: I32Expr::Local(0),
-                        rhs: I32Expr::Literal(0),
-                    },
-                    then_operations: vec![Operation::ReturnInternal {
-                        value: Some(InternalCallArgument::I32(I32Expr::Literal(0))),
-                    }],
-                    else_operations: vec![
-                        Operation::StoreI32 {
-                            slot: 1,
-                            value: I32Expr::Sub(
-                                Box::new(I32Expr::Local(0)),
-                                Box::new(I32Expr::Literal(1)),
-                            ),
-                        },
-                        Operation::CallInternal {
-                            name: "sum_to".to_string(),
-                            arguments: vec![InternalCallArgument::I32(I32Expr::Local(1))],
-                            result: Some(InternalAbiValue::I32(1)),
-                        },
-                        Operation::ReturnInternal {
-                            value: Some(InternalCallArgument::I32(I32Expr::Add(
-                                Box::new(I32Expr::Local(0)),
-                                Box::new(I32Expr::Local(1)),
-                            ))),
-                        },
-                    ],
-                }],
-            },
-        ],
-        data: Vec::new(),
-        compiled_ptx: Vec::new(),
-        arrays: Vec::new(),
-        heap_slots: 0,
-        i32_slots: 2,
-        i64_slots: 0,
-        f32_slots: 0,
-        u8_slots: 0,
-        bool_slots: 0,
-        requires_argv: false,
-    };
-
-    assert_eq!(run_lowered_program(&program, "internal-sum-to"), 10);
-}
-
-#[test]
-fn runs_internal_call_with_i64_u8_and_bool_arguments() {
-    let program = LoweredProgram {
-        operations: vec![
-            Operation::CallInternal {
-                name: "mix".to_string(),
-                arguments: vec![
-                    InternalCallArgument::I64(I64Expr::Literal(40)),
-                    InternalCallArgument::U8(U8Expr::Literal(2)),
-                    InternalCallArgument::Bool(ConditionExpr::Literal(true)),
-                ],
-                result: Some(InternalAbiValue::I64(0)),
-            },
-            Operation::Exit(ExitCodeExpr::I64(I64Expr::Local(0))),
-            Operation::InternalFunction {
-                name: "mix".to_string(),
-                parameters: vec![
-                    InternalAbiValue::I64(0),
-                    InternalAbiValue::U8(0),
-                    InternalAbiValue::Bool(0),
-                ],
-                body_operations: vec![Operation::If {
-                    condition: ConditionExpr::Local(0),
-                    then_operations: vec![Operation::ReturnInternal {
-                        value: Some(InternalCallArgument::I64(I64Expr::Add(
-                            Box::new(I64Expr::Local(0)),
-                            Box::new(I64Expr::FromU8(Box::new(U8Expr::Local(0)))),
-                        ))),
-                    }],
-                    else_operations: vec![Operation::ReturnInternal {
-                        value: Some(InternalCallArgument::I64(I64Expr::Literal(1))),
-                    }],
-                }],
-            },
-        ],
-        data: Vec::new(),
-        compiled_ptx: Vec::new(),
-        arrays: Vec::new(),
-        heap_slots: 0,
-        i32_slots: 0,
-        i64_slots: 1,
-        f32_slots: 0,
-        u8_slots: 1,
-        bool_slots: 1,
-        requires_argv: false,
-    };
-
-    assert_eq!(run_lowered_program(&program, "internal-mix"), 42);
-}
-
-#[test]
-fn runs_internal_call_with_heap_pointer_argument() {
-    let program = LoweredProgram {
-        operations: vec![
-            Operation::Mmap {
-                len: I32Expr::Literal(16),
-                result_slot: 0,
-            },
-            Operation::HeapStoreI32 {
-                heap_slot: 0,
-                byte_offset: 8,
-                value: I32Expr::Literal(42),
-            },
-            Operation::CallInternal {
-                name: "load_payload".to_string(),
-                arguments: vec![InternalCallArgument::HeapPtr(0)],
-                result: Some(InternalAbiValue::I32(0)),
-            },
-            Operation::Exit(ExitCodeExpr::I32(I32Expr::Local(0))),
-            Operation::InternalFunction {
-                name: "load_payload".to_string(),
-                parameters: vec![InternalAbiValue::HeapPtr(0)],
-                body_operations: vec![Operation::ReturnInternal {
-                    value: Some(InternalCallArgument::I32(I32Expr::HeapLoadI32 {
-                        heap_slot: 0,
-                        byte_offset: 8,
-                    })),
-                }],
-            },
-        ],
-        data: Vec::new(),
-        compiled_ptx: Vec::new(),
-        arrays: Vec::new(),
-        heap_slots: 1,
-        i32_slots: 1,
-        i64_slots: 0,
-        f32_slots: 0,
-        u8_slots: 0,
-        bool_slots: 0,
-        requires_argv: false,
-    };
-
-    assert_eq!(run_lowered_program(&program, "internal-heap-ptr"), 42);
-}
-
-#[test]
-fn builds_elf_image_with_exit_syscall() {
-    let program = LoweredProgram {
-        operations: vec![Operation::Exit(ExitCodeExpr::I32(I32Expr::Literal(42)))],
-        data: Vec::new(),
-        compiled_ptx: Vec::new(),
-        arrays: Vec::new(),
-        heap_slots: 0,
-        i32_slots: 0,
-        i64_slots: 0,
-        f32_slots: 0,
-        u8_slots: 0,
-        bool_slots: 0,
-        requires_argv: false,
-    };
-    let elf = build_linux_x86_64_program_executable(&program)
-        .to_bytes()
-        .expect("serialize ELF");
-    assert_eq!(&elf[0..4], b"\x7FELF");
-    assert_eq!(&elf[0x1000..0x1005], &[0xb8, 42, 0x00, 0x00, 0x00]);
-    assert_eq!(&elf[0x1005..0x1007], &[0x89, 0xc7]);
-    assert_eq!(&elf[0x1007..0x100c], &[0xb8, 0x3c, 0x00, 0x00, 0x00]);
-    assert_eq!(&elf[0x100c..0x100e], &[0x0f, 0x05]);
-}
-
-#[test]
-fn builds_elf_image_with_write_and_implicit_exit() {
-    let program = LoweredProgram {
-        operations: vec![
-            Operation::WriteStatic {
-                fd: I32Expr::Literal(1),
-                data_index: 0,
-                len: I32Expr::Literal(14),
-            },
-            Operation::Exit(ExitCodeExpr::I32(I32Expr::Literal(0))),
-        ],
-        data: vec![b"Hello, world!\n\0".to_vec()],
-        compiled_ptx: Vec::new(),
-        arrays: Vec::new(),
-        heap_slots: 0,
-        i32_slots: 0,
-        i64_slots: 0,
-        f32_slots: 0,
-        u8_slots: 0,
-        bool_slots: 0,
-        requires_argv: false,
-    };
-    let elf = build_linux_x86_64_program_executable(&program)
-        .to_bytes()
-        .expect("serialize ELF");
-
-    assert_eq!(&elf[0..4], b"\x7FELF");
-    assert_eq!(&elf[0x1000..0x1005], &[0xb8, 0x01, 0x00, 0x00, 0x00]);
-    assert_eq!(&elf[0x1005..0x1007], &[0x89, 0xc7]);
-    assert_eq!(&elf[0x1007..0x1009], &[0x48, 0xbe]);
-    assert_eq!(
-        &elf[0x1009..0x1011],
-        &LINUX_X86_64_EXECUTABLE_LAYOUT
-            .data_virtual_address
-            .to_le_bytes()
-    );
-    assert_eq!(&elf[0x1011..0x1016], &[0xb8, 14, 0x00, 0x00, 0x00]);
-    assert_eq!(&elf[0x1016..0x1018], &[0x89, 0xc2]);
-    assert_eq!(&elf[0x1018..0x101d], &[0xb8, 0x01, 0x00, 0x00, 0x00]);
-    assert_eq!(&elf[0x101d..0x101f], &[0x0f, 0x05]);
-    assert_eq!(&elf[0x101f..0x1024], &[0xb8, 0x00, 0x00, 0x00, 0x00]);
-    assert_eq!(&elf[0x1024..0x1026], &[0x89, 0xc7]);
-    assert_eq!(&elf[0x1026..0x102b], &[0xb8, 0x3c, 0x00, 0x00, 0x00]);
-    assert_eq!(&elf[0x102b..0x102d], &[0x0f, 0x05]);
-    assert_eq!(&elf[0x2000..0x200e], b"Hello, world!\n");
-}
-
-#[test]
-fn builds_elf_image_with_mmap_failure_check() {
-    let program = LoweredProgram {
-        operations: vec![
-            Operation::Mmap {
-                len: I32Expr::Literal(4096),
-                result_slot: 0,
-            },
-            Operation::Exit(ExitCodeExpr::I32(I32Expr::Literal(0))),
-        ],
-        data: Vec::new(),
-        compiled_ptx: Vec::new(),
-        arrays: Vec::new(),
-        heap_slots: 1,
-        i32_slots: 0,
-        i64_slots: 0,
-        f32_slots: 0,
-        u8_slots: 0,
-        bool_slots: 0,
-        requires_argv: false,
-    };
-    let image = build_linux_x86_64_program_image(&program, EntryAbi::KernelStart);
-    assert!(
-        image
-            .code
-            .windows(8)
-            .any(|window| window == [0x0f, 0x05, 0x48, 0x85, 0xc0, 0x0f, 0x88, 0x05])
-    );
-}
-
-#[test]
-fn builds_elf_image_with_dynamic_array_mmap_failure_check() {
-    let program = LoweredProgram {
-        operations: vec![
-            Operation::ArrayAllocDynamic {
-                array_slot: 0,
-                len: I32Expr::Literal(16),
-            },
-            Operation::Exit(ExitCodeExpr::I32(I32Expr::Literal(0))),
-        ],
-        data: Vec::new(),
-        compiled_ptx: Vec::new(),
-        arrays: vec![ArrayAllocation {
-            descriptor_alias: None,
-            owned: false,
-            slot: 0,
-            len: 0,
-            element_type: ArrayElementType::U8,
-            kind: ArrayKind::Dynamic,
-        }],
-        heap_slots: 0,
-        i32_slots: 0,
-        i64_slots: 0,
-        f32_slots: 0,
-        u8_slots: 0,
-        bool_slots: 0,
-        requires_argv: false,
-    };
-    let image = build_linux_x86_64_program_image(&program, EntryAbi::KernelStart);
-    assert!(
-        image
-            .code
-            .windows(8)
-            .any(|window| window == [0x0f, 0x05, 0x48, 0x85, 0xc0, 0x0f, 0x88, 0x05])
-    );
-}
-
-#[test]
-fn builds_elf_image_with_array_get_bounds_check() {
-    let program = LoweredProgram {
-        operations: vec![Operation::Exit(ExitCodeExpr::I32(I32Expr::ArrayGet {
-            array_slot: 0,
-            index: Box::new(I64Expr::Literal(0)),
-        }))],
-        data: Vec::new(),
-        compiled_ptx: Vec::new(),
-        arrays: vec![ArrayAllocation {
-            descriptor_alias: None,
-            owned: false,
-            slot: 0,
-            len: 1,
-            element_type: ArrayElementType::I32,
-            kind: ArrayKind::Fixed,
-        }],
-        heap_slots: 0,
-        i32_slots: 0,
-        i64_slots: 0,
-        f32_slots: 0,
-        u8_slots: 0,
-        bool_slots: 0,
-        requires_argv: false,
-    };
-    let image = build_linux_x86_64_program_image(&program, EntryAbi::KernelStart);
-    assert!(
-        image
-            .code
-            .windows(5)
-            .any(|window| window == [0x48, 0x85, 0xc9, 0x0f, 0x88])
-    );
-}
-
-#[test]
-fn builds_elf_image_with_array_set_bounds_check() {
-    let program = LoweredProgram {
-        operations: vec![
-            Operation::ArraySetI32 {
-                array_slot: 0,
-                index: I64Expr::Literal(0),
-                value: I32Expr::Literal(42),
-            },
-            Operation::Exit(ExitCodeExpr::I32(I32Expr::Literal(0))),
-        ],
-        data: Vec::new(),
-        compiled_ptx: Vec::new(),
-        arrays: vec![ArrayAllocation {
-            descriptor_alias: None,
-            owned: false,
-            slot: 0,
-            len: 1,
-            element_type: ArrayElementType::I32,
-            kind: ArrayKind::Fixed,
-        }],
-        heap_slots: 0,
-        i32_slots: 0,
-        i64_slots: 0,
-        f32_slots: 0,
-        u8_slots: 0,
-        bool_slots: 0,
-        requires_argv: false,
-    };
-    let image = build_linux_x86_64_program_image(&program, EntryAbi::KernelStart);
-    assert!(
-        image
-            .code
-            .windows(5)
-            .any(|window| window == [0x48, 0x85, 0xc9, 0x0f, 0x88])
-    );
-}
-
-#[test]
-fn builds_elf_image_with_runtime_i32_ops() {
-    let program = LoweredProgram {
-        operations: vec![Operation::Exit(ExitCodeExpr::I32(I32Expr::Mod(
-            Box::new(I32Expr::Div(
-                Box::new(I32Expr::Mul(
-                    Box::new(I32Expr::Sub(
-                        Box::new(I32Expr::Add(
-                            Box::new(I32Expr::Literal(3)),
-                            Box::new(I32Expr::Literal(7)),
-                        )),
-                        Box::new(I32Expr::Literal(4)),
-                    )),
-                    Box::new(I32Expr::Literal(61)),
-                )),
-                Box::new(I32Expr::Literal(3)),
-            )),
-            Box::new(I32Expr::Literal(80)),
-        )))],
-        data: Vec::new(),
-        compiled_ptx: Vec::new(),
-        arrays: Vec::new(),
-        heap_slots: 0,
-        i32_slots: 0,
-        i64_slots: 0,
-        f32_slots: 0,
-        u8_slots: 0,
-        bool_slots: 0,
-        requires_argv: false,
-    };
-    let elf = build_linux_x86_64_program_executable(&program)
-        .to_bytes()
-        .expect("serialize ELF");
-    let code = &elf[0x1000..];
-
-    assert!(code.windows(2).any(|window| window == [0x01, 0xc8]));
-    assert!(code.windows(2).any(|window| window == [0x29, 0xc8]));
-    assert!(code.windows(3).any(|window| window == [0x0f, 0xaf, 0xc1]));
-    assert!(code.windows(2).any(|window| window == [0xf7, 0xf9]));
-    assert!(code.windows(2).any(|window| window == [0x89, 0xd0]));
-    assert!(
-        !code
-            .windows(5)
-            .any(|window| window == [0xbf, 42, 0x00, 0x00, 0x00])
-    );
-    assert!(code.windows(2).any(|window| window == [0x89, 0xc7]));
+fn checked_source_internal_calls_use_isolated_typed_frames() {
+    for (source, expected) in [
+        (
+            "#fn add_one : (x : i32) -> i32 { i32_add x 1i32 }",
+            "add_one 41i32",
+        ),
+        (
+            "#fn sum : (n : i32) -> i32 { #if i32_eq n 0i32 { 0i32 } #else { i32_add n (sum (i32_sub n 1i32)) } }",
+            "i32_add (sum 4i32) 32i32",
+        ),
+        (
+            "#fn mix : (n : i64) -> (b : u8) -> (c : bool) -> i64 { #if c { i64_add n (i64_from_u8 b) } #else { 1i64 } }",
+            "i32_from_i64 (mix 40i64 2u8 true)",
+        ),
+        (
+            "#fn read : (r : Rc i32) -> i32 { #let (r, n) = rc_read i32 r; rc_release i32 r; n }",
+            "read (rc_new i32 42i32)",
+        ),
+    ] {
+        let package = parse_inline_binary_package(
+            "typed-calls",
+            &format!(
+                "{source} #entrypoint main; #fn main : () #with IO {{ #let n = {expected}; #let _ <- IO::sys_exit n; () }}"
+            ),
+        );
+        let module = crate::compiler_pipeline::lower_package_to_ssa(&package).unwrap();
+        assert_eq!(run_source_module(&module, "typed-calls"), 42);
+    }
 }
 
 #[test]
@@ -582,6 +126,27 @@ fn defaults_output_into_package_neco_directory() {
     let package = selected_fixture_package(&root, "main");
     let output = default_output_path(&package);
     assert_eq!(output, root.join(".neco").join("main"));
+}
+
+#[test]
+fn workspace_default_member_selects_only_default_builds() {
+    use crate::cli::{select_package_for_build, select_package_for_default_build};
+    let root = repo_root().join("projects/plamo-3-translate-0.8b");
+    let parsed = parse_root(&root).unwrap();
+    let package = select_package_for_default_build(parsed.clone()).unwrap();
+    assert_eq!(package.manifest.name, "plamo-translate");
+    assert_eq!(
+        default_output_path(&package),
+        root.join("plamo-translate/.neco/main")
+    );
+    let package =
+        select_package_for_build(parsed.clone(), Path::new("plamo-load-check")).unwrap();
+    assert_eq!(package.manifest.name, "plamo-load-check");
+    let ParsedRoot::Workspace(mut workspace) = parsed else {
+        panic!("workspace")
+    };
+    workspace.manifest.default_member = None;
+    assert!(select_package_for_default_build(ParsedRoot::Workspace(workspace)).is_err());
 }
 
 #[test]
@@ -656,4 +221,296 @@ fn test_cli_returns_first_failing_test_status() {
     fs::remove_dir_all(root.join(".neco")).expect("cleanup outputs");
 
     assert_eq!(status, 42);
+}
+
+// Exercise selection through its existing caller boundary, including synthetic
+// parsed roots whose missing modules must not trigger filesystem reads.
+fn selection_package(name: &str, binaries: &[&str]) -> ParsedPackage {
+    let mut package = parse_inline_binary_package(name, "#fn placeholder : () { () }");
+    package.manifest.felis_bin_entrypoints = binaries.iter().map(PathBuf::from).collect();
+    package.source_files.clear();
+    package
+}
+
+fn selection_workspace(packages: Vec<ParsedPackage>, default: Option<&str>) -> ParsedRoot {
+    let root_dir = repo_root().join("tests/testcases");
+    ParsedRoot::Workspace(neco_rs_parser::ParsedWorkspace {
+        manifest_path: root_dir.join("neco-package.json"),
+        manifest: neco_rs_parser::WorkspaceManifest {
+            members: packages
+                .iter()
+                .map(|p| PathBuf::from(&p.manifest.name))
+                .collect(),
+            default_member: default.map(PathBuf::from),
+        },
+        root_dir,
+        packages,
+    })
+}
+
+#[test]
+fn selection_package_candidate_counts_and_output_matching() {
+    use crate::cli::{select_package_for_build, select_package_for_default_build};
+    let ambiguous = "package contains multiple binary entrypoints; choose an output path that identifies the target binary";
+    for (binaries, output, expected) in [
+        (vec![], "anything", Ok(vec![])),
+        (vec!["src/one.fe"], "anything", Ok(vec!["src/one.fe"])),
+        (
+            vec!["src/tool.fe", "src/tool-extra.fe"],
+            "my-tool-extra.out",
+            Ok(vec!["src/tool-extra.fe"]),
+        ),
+        (vec!["src/one.fe", "src/two.fe"], "one-two", Err(ambiguous)),
+        (vec!["src/one.fe", "src/two.fe"], "unknown", Err(ambiguous)),
+    ] {
+        let package = selection_package("selection", &binaries);
+        let result =
+            select_package_for_build(ParsedRoot::Package(package.clone()), Path::new(output));
+        match expected {
+            Ok(paths) => assert_eq!(
+                result.unwrap().manifest.felis_bin_entrypoints,
+                paths.iter().map(PathBuf::from).collect::<Vec<_>>()
+            ),
+            Err(message) => assert_eq!(
+                result.unwrap_err().to_string(),
+                Error::Unsupported(message.into()).to_string()
+            ),
+        }
+        let default = select_package_for_default_build(ParsedRoot::Package(package));
+        if binaries.len() > 1 {
+            assert_eq!(
+                default.unwrap_err().to_string(),
+                Error::Unsupported(ambiguous.into()).to_string()
+            );
+        } else {
+            assert_eq!(
+                default.unwrap().manifest.felis_bin_entrypoints,
+                binaries.iter().map(PathBuf::from).collect::<Vec<_>>()
+            );
+        }
+    }
+}
+
+#[test]
+fn selection_workspace_counts_defaults_and_named_ties() {
+    use crate::cli::{
+        select_package_for_build, select_package_for_default_build, select_package_for_run,
+    };
+    let a = selection_package("alpha", &["src/tool.fe"]);
+    let b = selection_package("bravo", &["src/tool.fe"]);
+    let library = selection_package("library", &[]);
+    for packages in [vec![], vec![library.clone()]] {
+        let root = selection_workspace(packages, None);
+        for result in [
+            select_package_for_build(root.clone(), Path::new("alpha")),
+            select_package_for_default_build(root),
+        ] {
+            assert_eq!(
+                result.unwrap_err().to_string(),
+                Error::Unsupported("workspace root does not contain a binary package".into())
+                    .to_string()
+            );
+        }
+    }
+    let one = selection_workspace(vec![library, a.clone()], None);
+    assert_eq!(
+        select_package_for_build(one.clone(), Path::new("anything"))
+            .unwrap()
+            .manifest
+            .name,
+        "alpha"
+    );
+    assert_eq!(
+        select_package_for_default_build(one).unwrap().manifest.name,
+        "alpha"
+    );
+    let root = selection_workspace(vec![a, b], Some("bravo"));
+    assert_eq!(
+        select_package_for_default_build(root.clone())
+            .unwrap()
+            .manifest
+            .name,
+        "bravo"
+    );
+    assert_eq!(
+        select_package_for_build(root.clone(), Path::new("alpha"))
+            .unwrap()
+            .manifest
+            .name,
+        "alpha"
+    );
+    assert_eq!(select_package_for_build(root.clone(), Path::new("alpha-bravo")).unwrap_err().to_string(), Error::Unsupported("workspace root resolves to multiple binary packages; choose an output path that identifies the target package".into()).to_string());
+    for (name, message) in [
+        ("tool", "workspace contains multiple binaries named `tool`"),
+        ("missing", "workspace does not contain binary `missing`"),
+    ] {
+        assert_eq!(
+            select_package_for_run(root.clone(), Some(name))
+                .unwrap_err()
+                .to_string(),
+            Error::Unsupported(message.into()).to_string()
+        );
+    }
+    let mut broken = root;
+    let ParsedRoot::Workspace(ref mut workspace) = broken else {
+        unreachable!()
+    };
+    workspace.manifest.default_member = Some("missing".into());
+    assert_eq!(
+        select_package_for_default_build(broken)
+            .unwrap_err()
+            .to_string(),
+        Error::Unsupported("workspace default member was not loaded".into()).to_string()
+    );
+}
+
+#[test]
+fn selection_reachability_keeps_library_nested_modules_and_input_order() {
+    use crate::cli::{select_package_for_run, select_packages_for_test, test_output_path};
+    use neco_rs_parser::{ParsedSourceFile, SourceFileRole};
+    let mut package = selection_package("selection-paths", &["src/main.fe", "src/tool.fe"]);
+    package.manifest.felis_lib_entrypoint = Some("src/lib.fe".into());
+    package.manifest.felis_test_entrypoints = vec!["src/tool.fe".into(), "src/main.fe".into()];
+    // Deliberately neither lexical nor traversal order; lib/main share shared.fe.
+    for (path, role, source) in [
+        (
+            "src/tool/nested/leaf.fe",
+            SourceFileRole::Module,
+            "#fn leaf : () { () }",
+        ),
+        (
+            "src/shared.fe",
+            SourceFileRole::Module,
+            "#fn shared : () { () }",
+        ),
+        (
+            "src/tool.fe",
+            SourceFileRole::BinaryEntrypoint,
+            "#mod nested;",
+        ),
+        (
+            "src/main.fe",
+            SourceFileRole::BinaryEntrypoint,
+            "#mod shared; #mod missing;",
+        ),
+        (
+            "src/lib.fe",
+            SourceFileRole::LibraryEntrypoint,
+            "#mod shared;",
+        ),
+        ("src/tool/nested.fe", SourceFileRole::Module, "#mod leaf;"),
+        (
+            "src/unrelated.fe",
+            SourceFileRole::Module,
+            "#fn unrelated : () { () }",
+        ),
+    ] {
+        let (tokens, syntax) = neco_rs_parser::parse_source(source).unwrap();
+        package.source_files.push(ParsedSourceFile {
+            source: None,
+            path: package.root_dir.join(path),
+            role,
+            tokens,
+            syntax: syntax.unwrap(),
+        });
+    }
+    for (name, expected) in [
+        (
+            "tool",
+            vec![
+                "src/tool/nested/leaf.fe",
+                "src/shared.fe",
+                "src/tool.fe",
+                "src/lib.fe",
+                "src/tool/nested.fe",
+            ],
+        ),
+        ("main", vec!["src/shared.fe", "src/main.fe", "src/lib.fe"]),
+    ] {
+        let selected =
+            select_package_for_run(ParsedRoot::Package(package.clone()), Some(name)).unwrap();
+        assert_eq!(
+            selected.manifest.felis_bin_entrypoints,
+            vec![PathBuf::from(format!("src/{name}.fe"))]
+        );
+        assert_eq!(
+            selected
+                .source_files
+                .iter()
+                .map(|f| f.path.clone())
+                .collect::<Vec<_>>(),
+            expected
+                .iter()
+                .map(|p| package.root_dir.join(p))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            selected.source_files,
+            package
+                .source_files
+                .iter()
+                .filter(|f| expected.iter().any(|p| f.path == package.root_dir.join(p)))
+                .cloned()
+                .collect::<Vec<_>>()
+        );
+    }
+    let tests = select_packages_for_test(ParsedRoot::Package(package.clone()));
+    assert_eq!(tests.len(), 2);
+    for (selected, name) in tests.iter().zip(["tool", "main"]) {
+        assert_eq!(
+            selected.manifest.felis_bin_entrypoints,
+            vec![PathBuf::from(format!("src/{name}.fe"))]
+        );
+        assert_eq!(
+            test_output_path(selected),
+            package.root_dir.join(".neco/test").join(name)
+        );
+    }
+}
+
+#[test]
+fn selection_public_api_and_cli_artifacts_match() {
+    let temp = unique_temp_dir("selection-api-cli");
+    fs::create_dir_all(&temp).unwrap();
+    // Stable caller-provided location also captures a before/after snapshot when
+    // explicitly requested by the refactor validation command.
+    let snapshot = std::env::var_os("FELIS_SELECTION_SNAPSHOT").map(PathBuf::from);
+    if let Some(dir) = &snapshot {
+        fs::create_dir_all(dir).unwrap();
+    }
+    for (case, fixture, output_name) in [
+        ("package", "exit-42", "exit-42"),
+        ("workspace", "workspace-runtime-dependency", "workspace-app"),
+    ] {
+        let input = repo_root().join("tests/testcases").join(fixture);
+        let api = temp.join(format!("api-{output_name}"));
+        let cli = temp.join(format!("cli-{output_name}"));
+        crate::compile_path_to_elf(&input, &api).unwrap();
+        assert_eq!(
+            run_cli([
+                "neco-rs".into(),
+                "build".into(),
+                input.display().to_string(),
+                "-o".into(),
+                cli.display().to_string()
+            ])
+            .unwrap(),
+            0
+        );
+        let bytes = fs::read(&api).unwrap();
+        assert_eq!(bytes, fs::read(&cli).unwrap());
+        let api_status = Command::new(&api).output().unwrap();
+        let cli_status = Command::new(&cli).output().unwrap();
+        assert_eq!(api_status, cli_status);
+        assert_eq!(api_status.status.code(), Some(42));
+        if let Some(dir) = &snapshot {
+            fs::write(dir.join(format!("{case}.elf")), bytes).unwrap();
+            fs::write(
+                dir.join(format!("{case}.result")),
+                format!("{api_status:?}\n"),
+            )
+            .unwrap();
+        }
+    }
+    fs::remove_dir_all(temp).unwrap();
 }

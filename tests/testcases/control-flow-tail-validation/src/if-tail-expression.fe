@@ -5,8 +5,6 @@
 #entrypoint main;
 
 #fn main : () {
-    #if true {
-        i32_add 1i32 2i32
-    };
+    #if true { i32_add 1i32 2i32 };
     ()
 }

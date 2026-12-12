@@ -1,4 +1,4 @@
 #pub #type Nat : Type[0] {
-    zero : Nat,
-    succ : Nat -> Nat,
+    #pub zero : Nat,
+    #pub succ : Nat -> Nat,
 }

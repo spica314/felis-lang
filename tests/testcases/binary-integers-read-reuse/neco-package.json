@@ -1,0 +1,6 @@
+{
+    "name": "binary-integers-read-reuse",
+    "felis-bin-entrypoints": [
+        "src/binary-integers-read-reuse.fe"
+    ]
+}

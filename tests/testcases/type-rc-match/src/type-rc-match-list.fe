@@ -10,10 +10,11 @@
 #fn list_sum : (list : List) -> i32 {
     #match list {
         List::nil => 0i32,
-        List::cons x xs => {
-            #let tail_sum : i32 = list_sum xs;
-            i32_add x tail_sum
-        }
+        List::cons x xs =>
+            {
+                #let tail_sum : i32 = list_sum xs;
+                i32_add x tail_sum
+            }
     }
 }
 

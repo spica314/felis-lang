@@ -1,0 +1,24 @@
+#use std_core::result::Result;
+#use std_core::option::Option;
+#pub #type Error : Type[0] {
+    #pub invalid : u8 -> Error,
+}
+#fn digit : (byte : u8) -> Option i32 {
+    #if std_core::primitive::u8::u8_gte byte '0' {
+        #if std_core::primitive::u8::u8_lte byte '9' {
+            Option::some
+                i32
+                (
+                    std_core::primitive::i32::i32_sub
+                        (std_core::primitive::i32::i32_from_u8 byte)
+                        48i32
+                )
+        } #else { Option::none i32 }
+    } #else { Option::none i32 }
+}
+#pub #fn classify : (byte : u8) -> Result i32 Error {
+    #match digit byte {
+        Option::some _ n => Result::ok i32 Error n,
+        Option::none _ => Result::err i32 Error (Error::invalid byte),
+    }
+}

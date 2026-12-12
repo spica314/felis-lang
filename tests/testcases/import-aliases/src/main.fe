@@ -1,0 +1,20 @@
+#pub #mod left;
+#pub #mod right;
+#use #package::left::Number #as Left;
+#use #package::right::Number #as Right;
+#use #package::left::score #as left_score;
+#use #package::right::score #as right_score;
+#use std_core::primitive::i32::i32_add #as add;
+#entrypoint main;
+#fn main : () #with IO {
+    #let left = Left::number 10i32;
+    #let right = Right::number 20i32;
+    #let x = #match left {
+        Left::number x => x,
+    };
+    #let y = #match right {
+        Right::number y => y,
+    };
+    #let _ <- IO::sys_exit (add (left_score x) (right_score y));
+    ()
+}

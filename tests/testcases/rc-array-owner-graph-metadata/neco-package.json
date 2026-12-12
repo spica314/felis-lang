@@ -1,0 +1,6 @@
+{
+    "name": "rc-array-owner-graph-metadata",
+    "felis-bin-entrypoints": [
+        "src/rc-array-owner-graph-metadata.fe"
+    ]
+}

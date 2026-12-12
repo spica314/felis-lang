@@ -1,0 +1,1 @@
+#struct Info : Type[0] {kind : Type[0],} #fn select : (info : Info) -> Type[0] {info.kind} #fn identity_info : (info : Info) -> (value : select info) -> select info {value} #entrypoint main; #fn main : () #with IO {#let _ : () <- IO::sys_exit 37i32; ()}

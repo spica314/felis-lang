@@ -1,0 +1,53 @@
+#use std_unicode::category::is_letter;
+#use std_core::io::IO;
+#use std_core::primitive::array::ArrayVL;
+#use std_core::primitive::array::arrayvl_new;
+#use std_core::primitive::array::array_set;
+#use std_core::primitive::array::array_free;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_mul;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::bool::bool_or;
+#use std_core::primitive::bool::bool_not;
+#entrypoint main;
+#fn invalid : (cp : i32) -> () #with IO {
+    #if bool_or (std_unicode::category::is_letter cp) (std_unicode::category::is_number cp) {
+        #let _ <- IO::panic "invalid scalar accepted\n";
+    };
+    ()
+}
+#fn main : () #with IO {
+    #let _ <- invalid -2147483648i32;
+    #let _ <- invalid -1i32;
+    #let _ <- invalid 55296i32;
+    #let _ <- invalid 57343i32;
+    #let _ <- invalid 1114112i32;
+    #let _ <- invalid 2147483647i32;
+    #let out = #loop (out : ArrayVL u8 = arrayvl_new u8 4456448i32) (cp : i32 = 0i32) {
+        #if i32_eq cp 1114112i32 {
+            #break out;
+        };
+        #let p = i32_mul cp 4i32;
+        #let out = array_set out p (#if std_unicode::category::is_letter cp { 1u8 } #else { 0u8 });
+        #let out = array_set
+            out
+            (i32_add p 1i32)
+            (#if std_unicode::category::is_number cp { 1u8 } #else { 0u8 });
+        #let out = array_set
+            out
+            (i32_add p 2i32)
+            (#if std_unicode::smollm2::is_letter cp { 1u8 } #else { 0u8 });
+        #let out = array_set
+            out
+            (i32_add p 3i32)
+            (#if std_unicode::smollm2::is_number cp { 1u8 } #else { 0u8 });
+        #continue out (i32_add cp 1i32);
+    };
+    #let stdout <- IO::stdout;
+    #let (out, written) <- IO::sys_write stdout out 4456448i32;
+    array_free out;
+    #if bool_not (i32_eq written 4456448i32) {
+        #let _ <- IO::panic "short output\n";
+    };
+    ()
+}

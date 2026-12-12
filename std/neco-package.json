@@ -4,7 +4,15 @@
             "std_core",
             "std_json",
             "std_safetensors",
-            "std_math"
+            "std_math",
+            "std_math/examples/equality",
+            "std_math/examples/list",
+            "std_http",
+            "std_inference",
+            "std_tensor",
+            "std_tokenizers",
+            "std_unicode",
+            "std_felis_parser"
         ]
     }
 }

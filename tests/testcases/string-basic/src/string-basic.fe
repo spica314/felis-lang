@@ -19,9 +19,8 @@
     #let value = string_set_u8 value 1i32 '2';
     #let (value, expected, equal) = mark_string_eq value expected;
     #let code = #if i32_eq len 2i32 {
-        #if i32_eq (i32_from_u8 first) 52i32 {
-            #if i32_eq equal 1i32 { 42i32 } #else { 1i32 }
-        } #else { 2i32 }
+        #if i32_eq (i32_from_u8 first) 52i32 { #if i32_eq equal 1i32 { 42i32 } #else { 1i32 } }
+            #else { 2i32 }
     } #else { 3i32 };
     string_free value;
     string_free expected;

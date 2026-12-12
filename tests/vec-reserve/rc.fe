@@ -1,0 +1,57 @@
+#use std_core::primitive::array::Array;
+#use std_core::primitive::array::ArrayVL;
+#use std_core::primitive::array::array_new;
+#use std_core::primitive::array::arrayvl_new;
+#use std_core::primitive::array::arrayvl_resize;
+#use std_core::primitive::array::array_set;
+#use std_core::primitive::array::array_len;
+#use std_core::primitive::array::array_free;
+#use std_core::primitive::array::array_share_get;
+#use std_core::primitive::array::array_share_clone;
+#use std_core::primitive::rc::Rc;
+#use std_core::primitive::rc::rc_new;
+#use std_core::primitive::rc::rc_share;
+#use std_core::primitive::rc::rc_read;
+#use std_core::primitive::rc::rc_release;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_gte;
+#use std_core::primitive::vec::Vec;
+#use std_core::primitive::vec::vec_new;
+#use std_core::primitive::vec::vec_push;
+#use std_core::primitive::vec::vec_set;
+#use std_core::primitive::vec::vec_len;
+#use std_core::primitive::vec::vec_capacity;
+#use std_core::primitive::vec::vec_arrayvl;
+#use std_core::primitive::vec::vec_free;
+#use std_core::primitive::vec::vec_share_get;
+#use std_core::primitive::vec::vec_share_copy_into;
+#use reserve-test::seed;
+#fn seed : Rc i32 { rc_new i32 37i32 }
+#struct Cell : Type[0] { child : Rc i32, }
+#bind_builtin "rc_read:Cell" #as cell_read;
+#fn relay : (p : Rc Cell) -> (n : i32) -> Rc Cell {
+    #if i32_eq n 0i32 { p } #else { relay p (i32_add n -1i32) }
+}
+#use std_core::primitive::vec::vec_reserve;
+#entrypoint main;
+#fn main : () #with IO {
+ #let p = rc_new Cell (Cell { child = seed });
+ #let (original,child) = rc_share i32 seed;
+ #let q = rc_new Cell (Cell { child = child });
+ #let v = vec_push (Rc Cell) (vec_new (Rc Cell) 2i32) p;
+ #let v = vec_push (Rc Cell) v q;
+ #let v = vec_reserve (Rc Cell) v ADDITIONALi32;
+ #let (v,n) = vec_len (Rc Cell) v;
+ #let (v,p) = vec_share_get (Rc Cell) v 0i32;
+ #let (v,q) = vec_share_get (Rc Cell) v 1i32;
+ vec_free (Rc Cell) v;
+ #let (p,a) = cell_read p;
+ #let (q,b) = cell_read q;
+ rc_release Cell p; rc_release Cell q;
+ #let (a,x) = rc_read i32 a.child;
+ #let (b,y) = rc_read i32 b.child;
+ rc_release i32 a; rc_release i32 b;
+ #let (original,z) = rc_read i32 original; rc_release i32 original;
+ #let _ <- IO::sys_exit (i32_add (i32_add (i32_add x y) z) (i32_add n -113i32)); ()
+}

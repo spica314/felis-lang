@@ -1,0 +1,179 @@
+#use finite_model::Action;
+#use finite_model::Model;
+#use finite_model::Outcome;
+#use finite_model::Report;
+#use finite_model::TraceStep;
+#use finite_model::Violation;
+#use finite_model::check;
+#use finite_model::trace_free;
+#use finite_model::trace_len;
+#use finite_model::trace_next;
+#use std_core::io::IO;
+#use std_core::option::Option;
+#use std_core::primitive::bool::bool;
+#use std_core::primitive::bool::bool_and;
+#use std_core::primitive::bool::false;
+#use std_core::primitive::i32::i32;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_div;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_lt;
+#use std_core::primitive::i32::i32_lte;
+#use std_core::primitive::i32::i32_sub;
+#use std_core::primitive::static_bytes::StaticBytes;
+#use std_core::primitive::u64::u64;
+#use std_core::primitive::u64::u64_eq;
+#use std_core::result::Result;
+#use std_core::string::string_eq;
+#use std_core::string::string_free;
+#use std_core::string::string_from_static;
+
+#struct CounterState : Type[0] {
+    n : i32,
+}
+
+#model Counter : CounterState {
+    #init initial : CounterState {
+        CounterState {
+            n = 0i32
+        }
+    }
+
+    #action increment : (s : CounterState) -?> CounterState #when (i32_lt s.n 3i32) {
+        // Add one on every enabled step. Evaluating at n = 3 would trap.
+        #let remaining = i32_sub 3i32 s.n;
+        CounterState {
+            n = (i32_add s.n (i32_div remaining remaining))
+        }
+    }
+
+    #invariant bounded : (s : CounterState) -> bool { i32_lte s.n 3i32 }
+
+    #terminal done : (s : CounterState) -> bool { i32_eq s.n 3i32 }
+}
+
+#model TooStrict : CounterState {
+    #invariant bounded : (s : CounterState) -> bool { i32_lte s.n 2i32 }
+}
+
+// Settings.n selects the normal model (0), a stricter invariant (1),
+// or an adapter without an allowed terminal state (2).
+#impl Model CounterState {
+    #fn initial_at : (settings : CounterState) ->
+        (ordinal : u64) ->
+        Result (Option CounterState) StaticBytes {
+        #let initial = #if u64_eq ordinal 0u64 { Option::some CounterState Counter::initial } #else {
+            Option::none CounterState
+        };
+        Result::ok (Option CounterState) StaticBytes initial
+    }
+
+    #fn next_at : (settings : CounterState) ->
+        (state : CounterState) ->
+        (ordinal : u64) ->
+        Result (Option (Action, CounterState)) StaticBytes {
+        #let next = #if u64_eq ordinal 0u64 {
+            #let (enabled, successor) = Counter::increment state;
+            #if enabled {
+                #let action = Action {
+                    name = "increment",
+                    argument = (Option::none i32)
+                };
+                Option::some (Action, CounterState) (action, successor)
+            } #else { Option::none (Action, CounterState) }
+        } #else { Option::none (Action, CounterState) };
+        Result::ok (Option (Action, CounterState)) StaticBytes next
+    }
+
+    #fn same_state : (a : CounterState) -> (b : CounterState) -> bool { i32_eq a.n b.n }
+
+    #fn invariant_failure : (settings : CounterState) ->
+        (state : CounterState) ->
+        Result (Option StaticBytes) StaticBytes {
+        #let holds = #if i32_eq settings.n 1i32 { TooStrict::bounded state } #else {
+            Counter::bounded state
+        };
+        #let failed = #if holds { Option::none StaticBytes } #else {
+            Option::some StaticBytes "bounded"
+        };
+        Result::ok (Option StaticBytes) StaticBytes failed
+    }
+
+    #fn terminal : (settings : CounterState) -> (state : CounterState) -> Result bool StaticBytes {
+        #let terminal = #if i32_eq settings.n 2i32 { false } #else { Counter::done state };
+        Result::ok bool StaticBytes terminal
+    }
+}
+
+#fn bytes_equal : (a : StaticBytes) -> (b : StaticBytes) -> bool {
+    #let (a, b, equal) = string_eq (string_from_static a) (string_from_static b);
+    string_free a;
+    string_free b;
+    equal
+}
+
+#fn last_step_ok : (step : Option (TraceStep CounterState)) -> bool {
+    #match step {
+        Option::some _ (TraceStep::step _ action ordinal state) =>
+            bool_and
+                (bytes_equal action.name "increment")
+                (bool_and (u64_eq ordinal 0u64) (i32_eq state.n 3i32)),
+        Option::none _ => false,
+    }
+}
+
+#fn outcome_is_expected : (case : i32) -> bool {
+    #let settings = CounterState {
+        n = case
+    };
+    #match check CounterState settings 4i32 {
+        Report::report _ _ _ visited outcome =>
+            {
+                #let four_states = i32_eq visited 4i32;
+                #match outcome {
+                    Outcome::complete _ => bool_and four_states (i32_eq case 0i32),
+                    Outcome::counterexample _ violation initial trace =>
+                        {
+                            #let (trace, length) = trace_len CounterState trace;
+                            #let (trace, _) = trace_next CounterState trace;
+                            #let (trace, _) = trace_next CounterState trace;
+                            #let (trace, last) = trace_next CounterState trace;
+                            trace_free CounterState trace;
+                            #let expected = #match violation {
+                                Violation::invariant name =>
+                                    bool_and (i32_eq case 1i32) (bytes_equal name "bounded"),
+                                Violation::deadlock => i32_eq case 2i32,
+                            };
+                            bool_and
+                                four_states
+                                (
+                                    bool_and
+                                        expected
+                                        (
+                                            bool_and
+                                                (i32_eq initial.n 0i32)
+                                                (bool_and (i32_eq length 3i32) (last_step_ok last))
+                                        )
+                                )
+                        },
+                    Outcome::incomplete _ _ => false,
+                }
+            },
+    }
+}
+
+#fn expect : (ok : bool) -> (failure_code : i32) -> () #with IO {
+    #if ok {} #else {
+        #let _ <- IO::sys_exit failure_code;
+    };
+    ()
+}
+
+#entrypoint main;
+
+#fn main : () #with IO {
+    #let _ <- expect (outcome_is_expected 0i32) 41i32;
+    #let _ <- expect (outcome_is_expected 1i32) 42i32;
+    #let _ <- expect (outcome_is_expected 2i32) 43i32;
+    ()
+}

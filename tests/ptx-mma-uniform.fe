@@ -1,0 +1,62 @@
+// One warp per 16x8 output tile. Runtime M/N/K; no padded input reads.
+#use std_core::ptx::PTX;
+#use std_core::ptx::DeviceView;
+#use std_core::ptx::device_get;
+#use std_core::ptx::device_set;
+#use std_core::ptx::lane_id;
+#use std_core::ptx::ctaid_x;
+#use std_core::ptx::ctaid_y;
+#use std_core::ptx::mma_bf16;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_mul;
+#use std_core::primitive::i32::i32_div;
+#use std_core::primitive::i32::i32_mod;
+#use std_core::primitive::i32::i32_lt;
+#use std_core::primitive::i32::i32_gte;
+#use std_core::primitive::i32::i32_bits_from_f32;
+#use std_core::primitive::u32::u32_add;
+#use std_core::primitive::u32::u32_shl;
+#use std_core::primitive::u32::u32_from_i32;
+#use std_core::primitive::bool::bool;
+#use std_core::primitive::bool::bool_and;
+
+#fn read : (v : DeviceView u32) -> (index : i32) -> (valid : bool) -> (DeviceView u32,u32) #with PTX {
+ #if valid { device_get v index } #else { (v,0u32) }
+}
+#fn write : (v : DeviceView u32) -> (index : i32) -> (valid : bool) -> (x : f32) -> DeviceView u32 #with PTX {
+ #if valid { device_set v index (u32_from_i32 (i32_bits_from_f32 x)) } #else { v }
+}
+#fn kernel : (v : DeviceView u32) -> (m : i32) -> (n : i32) -> (k : i32) -> DeviceView u32 #with PTX {
+ #let g = i32_div lane_id 4i32;
+ #let t = i32_mod lane_id 4i32;
+ #let row = i32_add (i32_mul ctaid_y 16i32) g;
+ #let col = i32_add (i32_mul ctaid_x 8i32) (i32_mul t 2i32);
+ #let bbase = i32_add 1i32 (i32_mul m k);
+ #let out = i32_add bbase (i32_mul k n);
+ #let (v,d0,d1,d2,d3) <- #loop (v : DeviceView u32 = v) (base : i32 = 0i32) (d0 : f32 = 0.0f32) (d1 : f32 = 0.0f32) (d2 : f32 = 0.0f32) (d3 : f32 = 0.0f32) {
+  #if i32_gte base k { #break (v,d0,d1,d2,d3); };
+  #let (v,a0) <- read v (i32_add 1i32 (i32_add (i32_mul (i32_add row 0i32) k) (i32_add base (i32_add (i32_mul t 2i32) 0i32)))) (bool_and (i32_lt (i32_add row 0i32) m) (i32_lt (i32_add base (i32_add (i32_mul t 2i32) 0i32)) k));
+  #let (v,a1) <- read v (i32_add 1i32 (i32_add (i32_mul (i32_add row 0i32) k) (i32_add base (i32_add (i32_mul t 2i32) 1i32)))) (bool_and (i32_lt (i32_add row 0i32) m) (i32_lt (i32_add base (i32_add (i32_mul t 2i32) 1i32)) k));
+  #let (v,a2) <- read v (i32_add 1i32 (i32_add (i32_mul (i32_add row 8i32) k) (i32_add base (i32_add (i32_mul t 2i32) 0i32)))) (bool_and (i32_lt (i32_add row 8i32) m) (i32_lt (i32_add base (i32_add (i32_mul t 2i32) 0i32)) k));
+  #let (v,a3) <- read v (i32_add 1i32 (i32_add (i32_mul (i32_add row 8i32) k) (i32_add base (i32_add (i32_mul t 2i32) 1i32)))) (bool_and (i32_lt (i32_add row 8i32) m) (i32_lt (i32_add base (i32_add (i32_mul t 2i32) 1i32)) k));
+  #let (v,a4) <- read v (i32_add 1i32 (i32_add (i32_mul (i32_add row 0i32) k) (i32_add base (i32_add (i32_mul t 2i32) 8i32)))) (bool_and (i32_lt (i32_add row 0i32) m) (i32_lt (i32_add base (i32_add (i32_mul t 2i32) 8i32)) k));
+  #let (v,a5) <- read v (i32_add 1i32 (i32_add (i32_mul (i32_add row 0i32) k) (i32_add base (i32_add (i32_mul t 2i32) 9i32)))) (bool_and (i32_lt (i32_add row 0i32) m) (i32_lt (i32_add base (i32_add (i32_mul t 2i32) 9i32)) k));
+  #let (v,a6) <- read v (i32_add 1i32 (i32_add (i32_mul (i32_add row 8i32) k) (i32_add base (i32_add (i32_mul t 2i32) 8i32)))) (bool_and (i32_lt (i32_add row 8i32) m) (i32_lt (i32_add base (i32_add (i32_mul t 2i32) 8i32)) k));
+  #let (v,a7) <- read v (i32_add 1i32 (i32_add (i32_mul (i32_add row 8i32) k) (i32_add base (i32_add (i32_mul t 2i32) 9i32)))) (bool_and (i32_lt (i32_add row 8i32) m) (i32_lt (i32_add base (i32_add (i32_mul t 2i32) 9i32)) k));
+  #let (v,b0) <- read v (i32_add bbase (i32_add (i32_mul (i32_add base (i32_add (i32_mul t 2i32) 0i32)) n) (i32_add (i32_mul ctaid_x 8i32) g))) (bool_and (i32_lt (i32_add base (i32_add (i32_mul t 2i32) 0i32)) k) (i32_lt (i32_add (i32_mul ctaid_x 8i32) g) n));
+  #let (v,b1) <- read v (i32_add bbase (i32_add (i32_mul (i32_add base (i32_add (i32_mul t 2i32) 1i32)) n) (i32_add (i32_mul ctaid_x 8i32) g))) (bool_and (i32_lt (i32_add base (i32_add (i32_mul t 2i32) 1i32)) k) (i32_lt (i32_add (i32_mul ctaid_x 8i32) g) n));
+  #let (v,b2) <- read v (i32_add bbase (i32_add (i32_mul (i32_add base (i32_add (i32_mul t 2i32) 8i32)) n) (i32_add (i32_mul ctaid_x 8i32) g))) (bool_and (i32_lt (i32_add base (i32_add (i32_mul t 2i32) 8i32)) k) (i32_lt (i32_add (i32_mul ctaid_x 8i32) g) n));
+  #let (v,b3) <- read v (i32_add bbase (i32_add (i32_mul (i32_add base (i32_add (i32_mul t 2i32) 9i32)) n) (i32_add (i32_mul ctaid_x 8i32) g))) (bool_and (i32_lt (i32_add base (i32_add (i32_mul t 2i32) 9i32)) k) (i32_lt (i32_add (i32_mul ctaid_x 8i32) g) n));
+  #let a = ((u32_add a0 (u32_shl a1 16u32)),(u32_add a2 (u32_shl a3 16u32)),(u32_add a4 (u32_shl a5 16u32)),(u32_add a6 (u32_shl a7 16u32)));
+  #let b = ((u32_add b0 (u32_shl b1 16u32)),(u32_add b2 (u32_shl b3 16u32)));
+  #let (e0,e1,e2,e3) <- mma_bf16 a b (d0,d1,d2,d3);
+  #continue v (i32_add base 16i32) e0 e1 e2 e3;
+ };
+ #let v <- write v (i32_add out (i32_add (i32_mul (i32_add row 0i32) n) (i32_add col 0i32))) (bool_and (i32_lt (i32_add row 0i32) m) (i32_lt (i32_add col 0i32) n)) d0;
+ #let v <- write v (i32_add out (i32_add (i32_mul (i32_add row 0i32) n) (i32_add col 1i32))) (bool_and (i32_lt (i32_add row 0i32) m) (i32_lt (i32_add col 1i32) n)) d1;
+ #let v <- write v (i32_add out (i32_add (i32_mul (i32_add row 8i32) n) (i32_add col 0i32))) (bool_and (i32_lt (i32_add row 8i32) m) (i32_lt (i32_add col 0i32) n)) d2;
+ #let v <- write v (i32_add out (i32_add (i32_mul (i32_add row 8i32) n) (i32_add col 1i32))) (bool_and (i32_lt (i32_add row 8i32) m) (i32_lt (i32_add col 1i32) n)) d3;
+ v
+}
+#compile_ptx kernel #to code #with sm_80;
+#entrypoint main; #fn main : () { () }

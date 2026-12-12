@@ -1,0 +1,193 @@
+#use #package::model::Phase;
+#use #package::model::State;
+#use #package::model::initial;
+#use finite_model::Action;
+#use finite_model::IncompleteReason;
+#use finite_model::Outcome;
+#use finite_model::Report;
+#use finite_model::Trace;
+#use finite_model::TraceStep;
+#use finite_model::Violation;
+#use finite_model::check;
+#use finite_model::trace_free;
+#use finite_model::trace_len;
+#use finite_model::trace_next;
+#use std_core::file::write_all_standard;
+#use std_core::integer_text::write_i32_decimal_into;
+#use std_core::io::IO;
+#use std_core::option::Option;
+#use std_core::primitive::array::ArrayVL;
+#use std_core::primitive::array::array_free;
+#use std_core::primitive::array::arrayvl_new;
+#use std_core::primitive::bool::true;
+#use std_core::primitive::bool::false;
+#use std_core::primitive::i32::i32;
+#use std_core::primitive::static_bytes::StaticBytes;
+#use std_core::primitive::static_bytes::static_bytes_len;
+#use std_core::primitive::u8::u8;
+#use std_core::result::Result;
+#use std_core::string::string_as_arrayvl;
+#use std_core::string::string_from_static;
+
+#fn write_buffer : (buffer : ArrayVL u8) -> (len : i32) -> () #with IO {
+    #let stdout <- IO::stdout;
+    #let (buffer, result) <- write_all_standard stdout buffer len;
+    array_free buffer;
+    #match result {
+        Result::ok _ _ _ => (),
+        Result::err _ _ _ =>
+            {
+                #let _ <- IO::sys_exit 1i32;
+                ()
+            },
+    }
+}
+
+#fn write_text : (text : StaticBytes) -> () #with IO {
+    write_buffer (string_as_arrayvl (string_from_static text)) (static_bytes_len text)
+}
+
+#fn write_number : (number : i32) -> () #with IO {
+    #let (buffer, result) = write_i32_decimal_into (arrayvl_new u8 11i32) 0i32 number;
+    #match result {
+        Result::ok _ _ length =>
+            {
+                #let _ <- write_buffer buffer length;
+                ()
+            },
+        Result::err _ _ _ =>
+            {
+                array_free buffer;
+                #let _ <- IO::sys_exit 1i32;
+                ()
+            },
+    }
+}
+
+#fn phase_name : (phase : Phase) -> StaticBytes {
+    #match phase {
+        Phase::idle => "idle",
+        Phase::checked => "checked",
+        Phase::critical => "critical",
+    }
+}
+
+#fn write_state : (state : State) -> () #with IO {
+    #let _ <- write_text "held=";
+    #let _ <- write_text (#if state.held { "1" } #else { "0" });
+    #let _ <- write_text " p0=";
+    #let _ <- write_text (phase_name state.p0);
+    #let _ <- write_text " p1=";
+    #let _ <- write_text (phase_name state.p1);
+    write_text "\n"
+}
+
+#fn write_trace : (trace : Trace State) -> () #with IO {
+    #loop (trace : Trace State = trace) {
+        #let (trace, step) = trace_next State trace;
+        #match step {
+            Option::none _ =>
+                {
+                    trace_free State trace;
+                    #break ();
+                },
+            Option::some _ (TraceStep::step _ action _ state) =>
+                {
+                    #let _ <- write_text "  ";
+                    #let _ <- write_text action.name;
+                    #let _ <- #match action.argument {
+                        Option::none _ => (),
+                        Option::some _ process =>
+                            {
+                                #let _ <- write_text "(";
+                                #let _ <- write_number process;
+                                write_text ")"
+                            },
+                    };
+                    #let _ <- write_text " -> ";
+                    #let _ <- write_state state;
+                    #continue trace;
+                },
+        };
+    }
+}
+
+#fn write_reason : (reason : IncompleteReason) -> () #with IO {
+    #match reason {
+        IncompleteReason::invalid_limit =>
+            {
+                #let _ <- write_text "invalid_limit\n";
+                ()
+            },
+        IncompleteReason::state_limit =>
+            {
+                #let _ <- write_text "state_limit\n";
+                ()
+            },
+        IncompleteReason::enumeration_limit =>
+            {
+                #let _ <- write_text "enumeration_limit\n";
+                ()
+            },
+        IncompleteReason::evaluation_error message =>
+            {
+                #let _ <- write_text "evaluation_error ";
+                #let _ <- write_text message;
+                write_text "\n"
+            },
+    }
+}
+
+#fn write_report : (report : Report State) -> () #with IO {
+    #match report {
+        Report::report _ settings max_states visited outcome =>
+            {
+                #let _ <- write_text (#if settings.split { "split" } #else { "atomic" });
+                #let _ <- write_text " max_states=";
+                #let _ <- write_number max_states;
+                #let _ <- write_text " visited=";
+                #let _ <- write_number visited;
+                #match outcome {
+                    Outcome::complete _ =>
+                        {
+                            #let _ <- write_text " complete\n";
+                            ()
+                        },
+                    Outcome::incomplete _ reason =>
+                        {
+                            #let _ <- write_text " incomplete ";
+                            write_reason reason
+                        },
+                    Outcome::counterexample _ violation start trace =>
+                        {
+                            #let _ <- #match violation {
+                                Violation::invariant name =>
+                                    {
+                                        #let _ <- write_text " invariant=";
+                                        write_text name
+                                    },
+                                Violation::deadlock =>
+                                    {
+                                        #let _ <- write_text " deadlock";
+                                        ()
+                                    },
+                            };
+                            #let (trace, length) = trace_len State trace;
+                            #let _ <- write_text " steps=";
+                            #let _ <- write_number length;
+                            #let _ <- write_text "\n  initial ";
+                            #let _ <- write_state start;
+                            write_trace trace
+                        },
+                }
+            },
+    }
+}
+
+#entrypoint main;
+#fn main : () #with IO {
+    #let _ <- write_report (check State (initial false) 32i32);
+    #let _ <- write_report (check State (initial true) 32i32);
+    #let _ <- write_report (check State (initial false) 2i32);
+    ()
+}

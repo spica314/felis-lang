@@ -1,0 +1,6 @@
+{
+    "name": "rc-array-parent-owning",
+    "felis-bin-entrypoints": [
+        "src/rc-array-parent-owning.fe"
+    ]
+}

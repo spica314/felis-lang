@@ -1,0 +1,299 @@
+#use std_core::primitive::i32::i32_bits_from_f32;
+// Top-level F32 equation primitives; attention/cache and individual blocks are
+// in the modules below. No composed model session or translation API.
+// Buffers own allocations; views live only inside a launch.
+#pub #mod ptx;
+#pub #mod shape;
+#use std_core::primitive::array::ArrayVL;
+#use std_core::primitive::array::ArrayVLPTX;
+#use std_core::primitive::array::array_len;
+#use std_core::primitive::array::array_get;
+#use std_core::primitive::array::array_free;
+#use std_core::primitive::array::arrayvl_new;
+#use std_core::primitive::array::array_set;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_mul;
+#use std_core::primitive::i32::i32_div;
+#use std_core::primitive::i32::i32_lt;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::bool::bool_not;
+#use std_core::primitive::f32::f32_gt;
+#use std_core::primitive::f32::f32_gte;
+#use std_core::io::IO;
+#use std_core::result::Result;
+#pub #type Buffer : Type[0] {
+    buffer : i32 -> ArrayVLPTX f32 -> Buffer,
+}
+#fn check : (status : i32) -> () #with IO {
+    #if bool_not (i32_eq status 0i32) {
+        #let _ <- IO::panic "PLaMo math CUDA status\n";
+    };
+    ()
+}
+#pub #fn finite : (v : f32) -> bool {
+    #if f32_gte v -340282346638528859811704183484516925440.0f32 {
+        f32_gte 340282346638528859811704183484516925440.0f32 v
+    } #else { false }
+}
+#pub #fn upload : (host : ArrayVL f32) -> Buffer #with IO {
+    #let (host, n) = array_len host;
+    #if i32_lt n 1i32 {
+        #let _ <- IO::panic "PLaMo math empty upload\n";
+    };
+    #let host <- #loop (host : ArrayVL f32 = host) (i : i32 = 0i32) {
+        #if i32_lt i n {
+            #let (host, v) = array_get host i;
+            #if bool_not (finite v) {
+                #let _ <- IO::panic "PLaMo math nonfinite input\n";
+            };
+            #continue host (i32_add i 1i32);
+        } #else {
+            #break host;
+        };
+    };
+    #let (status, gpu) <- IO::arrayvlptx_new f32 n;
+    #let _ <- check status;
+    #let (host, gpu, status) <- IO::arrayvl_to_ptx host gpu n;
+    #let _ <- check status;
+    array_free host;
+    Buffer::buffer n gpu
+}
+#pub #fn download : (buffer : Buffer) -> (Buffer, ArrayVL f32) #with IO {
+    #match buffer {
+        Buffer::buffer n gpu =>
+            {
+                #let (gpu, host, status) <- IO::arrayvl_from_ptx gpu (arrayvl_new f32 n) n;
+                #let _ <- check status;
+                (Buffer::buffer n gpu, host)
+            },
+    }
+}
+#pub #fn free : (buffer : Buffer) -> () #with IO {
+    #match buffer {
+        Buffer::buffer _ gpu =>
+            {
+                #let _ <- IO::device_free gpu;
+                ()
+            },
+    }
+}
+// The session holds the module while its blocks borrow this kernel selection.
+#pub #type NormKernel : Type[0] {
+    per_call : NormKernel,
+    resident : i64 -> NormKernel,
+}
+#pub #fn norm_per_call : (unit : ()) -> NormKernel { NormKernel::per_call }
+#pub #fn load_norm_kernel : (unit : ()) -> (i64, NormKernel) #with IO {
+    #let (status, module) <- plamo-math::ptx::load_norm_module ();
+    #let _ <- check status;
+    #let (status, kernel) <- IO::cu_module_get_function module "plamo_kernel_norm";
+    #if bool_not (i32_eq status 0i32) {
+        #let _ <- IO::cu_module_unload module;
+        #let _ <- check status;
+    };
+    (module, NormKernel::resident kernel)
+}
+#pub #fn unload_norm_module : (module : i64) -> () #with IO {
+    #let status <- IO::cu_module_unload module;
+    check status
+}
+// Shape/epsilon/offset rejection returns all input owners and allocates nothing.
+// CUDA failures are fatal; cleanup callbacks are guaranteed only on normal paths.
+#pub #fn norm_checked : (x : Buffer) ->
+    (w : Buffer) ->
+    (rows : i32) ->
+    (width : i32) ->
+    (eps : f32) ->
+    (offset : f32) ->
+    (Buffer, Buffer, Result Buffer ())
+    #with IO
+{ norm_with_kernel x w rows width eps offset NormKernel::per_call }
+#pub #fn norm_with_kernel : (x : Buffer) ->
+    (w : Buffer) ->
+    (rows : i32) ->
+    (width : i32) ->
+    (eps : f32) ->
+    (offset : f32) ->
+    (kernel : NormKernel) ->
+    (Buffer, Buffer, Result Buffer ())
+    #with IO
+{
+    #match x {
+        Buffer::buffer xn x =>
+            {
+                #match w {
+                    Buffer::buffer wn w =>
+                        {
+                            #let valid = #if norm_valid rows width xn wn {
+                                #if finite eps {
+                                    #if f32_gt eps 0.0f32 { finite offset } #else { false }
+                                } #else { false }
+                            } #else { false };
+                            #if bool_not valid {
+                                (Buffer::buffer xn x, Buffer::buffer wn w, Result::err Buffer () ())
+                            } #else {
+                                #let eps_bits = i32_bits_from_f32 eps;
+                                #let offset_bits = i32_bits_from_f32 offset;
+                                #let (status, out) <- IO::arrayvlptx_new f32 xn;
+                                #let _ <- check status;
+                                #let ((x, w, out, _, _, _, _), status) <- #match kernel {
+                                    NormKernel::per_call =>
+                                        IO::cu_launch_typed
+                                            plamo_kernel_norm
+                                            (x, w, out, eps_bits, offset_bits, rows, width)
+                                            rows
+                                            1i32
+                                            1i32
+                                            128i32
+                                            1i32
+                                            1i32,
+                                    NormKernel::resident entry =>
+                                        IO::cu_launch_loaded
+                                            plamo_kernel_norm
+                                            entry
+                                            (x, w, out, eps_bits, offset_bits, rows, width)
+                                            rows
+                                            1i32
+                                            1i32
+                                            128i32
+                                            1i32
+                                            1i32,
+                                };
+                                #let _ <- check status;
+                                (
+                                    Buffer::buffer xn x,
+                                    Buffer::buffer wn w,
+                                    Result::ok Buffer () (Buffer::buffer xn out)
+                                )
+                            }
+                        },
+                }
+            },
+    }
+}
+#pub #fn swiglu_checked : (x : Buffer) ->
+    (rows : i32) ->
+    (inner : i32) ->
+    (Buffer, Result Buffer ())
+    #with IO
+{ swiglu_with_kernel x rows inner plamo-math::ops::KernelEntry::per_call }
+#pub #fn swiglu_with_kernel : (x : Buffer) ->
+    (rows : i32) ->
+    (inner : i32) ->
+    (kernel : plamo-math::ops::KernelEntry) ->
+    (Buffer, Result Buffer ())
+    #with IO
+{
+    #match x {
+        Buffer::buffer n x =>
+            {
+                #if bool_not (swiglu_valid rows inner n) {
+                    (Buffer::buffer n x, Result::err Buffer () ())
+                } #else {
+                    #let size = i32_mul rows inner;
+                    #let (status, out) <- IO::arrayvlptx_new f32 size;
+                    #let _ <- check status;
+                    #let grid = i32_div (i32_add size 127i32) 128i32;
+                    #let ((x, out, _, _), status) <- #match kernel {
+                        plamo-math::ops::KernelEntry::per_call =>
+                            IO::cu_launch_typed
+                                plamo_kernel_swiglu
+                                (x, out, rows, inner)
+                                grid
+                                1i32
+                                1i32
+                                128i32
+                                1i32
+                                1i32,
+                        plamo-math::ops::KernelEntry::resident entry =>
+                            IO::cu_launch_loaded
+                                plamo_kernel_swiglu
+                                entry
+                                (x, out, rows, inner)
+                                grid
+                                1i32
+                                1i32
+                                128i32
+                                1i32
+                                1i32,
+                    };
+                    #let _ <- check status;
+                    (Buffer::buffer n x, Result::ok Buffer () (Buffer::buffer size out))
+                }
+            },
+    }
+}
+// table row = [cos(first half), sin(first half)], including YaRN concentration.
+#pub #fn rotary_checked : (x : Buffer) ->
+    (table : Buffer) ->
+    (rows : i32) ->
+    (dim : i32) ->
+    (Buffer, Buffer, Result Buffer ())
+    #with IO
+{
+    #match x {
+        Buffer::buffer xn x =>
+            {
+                #match table {
+                    Buffer::buffer tn table =>
+                        {
+                            #if bool_not (rotary_valid rows dim xn tn) {
+                                (
+                                    Buffer::buffer xn x,
+                                    Buffer::buffer tn table,
+                                    Result::err Buffer () ()
+                                )
+                            } #else {
+                                #let (status, out) <- IO::arrayvlptx_new f32 xn;
+                                #let _ <- check status;
+                                #let ((x, table, out, _, _), status) <- IO::cu_launch_typed
+                                    plamo_kernel_rotary
+                                    (x, table, out, rows, dim)
+                                    (i32_div (i32_add xn 127i32) 128i32)
+                                    1i32
+                                    1i32
+                                    128i32
+                                    1i32
+                                    1i32;
+                                #let _ <- check status;
+                                (
+                                    Buffer::buffer xn x,
+                                    Buffer::buffer tn table,
+                                    Result::ok Buffer () (Buffer::buffer xn out)
+                                )
+                            }
+                        },
+                }
+            },
+    }
+}
+#use plamo-math::ptx::plamo_kernel_norm;
+#use plamo-math::ptx::plamo_kernel_swiglu;
+#use plamo-math::ptx::plamo_kernel_rotary;
+#use plamo-math::shape::norm_valid;
+#use plamo-math::shape::swiglu_valid;
+#use plamo-math::shape::rotary_valid;
+
+#pub #mod rope;
+#pub #mod inference_ptx;
+#pub #mod ops;
+
+#pub #mod block;
+
+#pub #mod weights;
+
+#pub #mod session;
+
+// Packed projection owner and explicit Tensor Core gate/up mode; default session is F32.
+#pub #mod packed;
+#pub #mod packed_ptx;
+
+#pub #mod tensor_ptx;
+#pub #mod bf16_load;
+
+#pub #mod greedy;
+
+#pub #mod prefill;
+#pub #mod prefill_attention;
+#pub #mod prefill_output;
+#pub #mod prefix;

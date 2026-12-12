@@ -1,0 +1,60 @@
+#use std_core::primitive::i32::i32;
+#use std_core::primitive::i32::i32_xor;
+#use std_core::primitive::i32::i32_shl;
+#use std_core::primitive::i32::i32_shr;
+#use std_core::ptx::PTX;
+#use std_core::random::Xorshift64State;
+#use std_core::random::Xorshift96State;
+#use std_core::random::Xorshift128State;
+#fn xorshift32 : (state : i32) -> i32 #with PTX {
+    #let a = i32_xor state (i32_shl state 13i32);
+    #let b = i32_xor a (i32_shr a 17i32);
+    i32_xor b (i32_shl b 5i32)
+}
+#fn shift_left : (s : Xorshift64State) -> (k : i32) -> (back : i32) -> Xorshift64State #with PTX {
+    Xorshift64State {
+        lo = i32_shl s.lo k,
+        hi = i32_xor (i32_shl s.hi k) (i32_shr s.lo back)
+    }
+}
+#fn shift_right : (s : Xorshift64State) -> (k : i32) -> (back : i32) -> Xorshift64State #with PTX {
+    Xorshift64State {
+        lo = i32_xor (i32_shr s.lo k) (i32_shl s.hi back),
+        hi = i32_shr s.hi k
+    }
+}
+#fn xor_words : (a : Xorshift64State) -> (b : Xorshift64State) -> Xorshift64State #with PTX {
+    Xorshift64State {
+        lo = i32_xor a.lo b.lo,
+        hi = i32_xor a.hi b.hi
+    }
+}
+#fn xorshift64 : (state : Xorshift64State) -> Xorshift64State #with PTX {
+    #let a = xor_words state (shift_left state 13i32 19i32);
+    #let b = xor_words a (shift_right a 7i32 25i32);
+    xor_words b (shift_left b 17i32 15i32)
+}
+#fn xorshift96 : (s : Xorshift96State) -> Xorshift96State #with PTX {
+    #let t = i32_xor s.x (i32_shl s.x 13i32);
+    #let n = i32_xor (i32_xor s.z (i32_shr s.z 3i32)) (i32_xor t (i32_shr t 19i32));
+    Xorshift96State {
+        x = s.y,
+        y = s.z,
+        z = n
+    }
+}
+#fn xorshift128 : (s : Xorshift128State) -> Xorshift128State #with PTX {
+    #let t = i32_xor s.x (i32_shl s.x 11i32);
+    #let n = i32_xor (i32_xor s.w (i32_shr s.w 19i32)) (i32_xor t (i32_shr t 8i32));
+    Xorshift128State {
+        x = s.y,
+        y = s.z,
+        z = s.w,
+        w = n
+    }
+}
+
+#pub #use xorshift32;
+#pub #use xorshift64;
+#pub #use xorshift96;
+#pub #use xorshift128;

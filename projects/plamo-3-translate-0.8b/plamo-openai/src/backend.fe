@@ -1,0 +1,312 @@
+#use std_core::io::IO;
+#use std_core::io::FileDescriptor;
+#use std_core::result::Result;
+#use std_core::primitive::u8::u8;
+#use std_core::primitive::i32::i32;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_lt;
+#use std_core::primitive::i32::i32_mul;
+#use plamo-math::shape::context_capacity;
+#use std_core::primitive::bool::bool_not;
+#use std_core::primitive::bool::bool_or;
+#use std_core::primitive::array::ArrayVL;
+#use std_core::primitive::array::arrayvl_new;
+#use std_core::primitive::array::array_free;
+#use std_core::string::String;
+#use std_core::string::string_free;
+#use std_core::primitive::i64::i64;
+#use plamo-math::session::Session;
+#use plamo-math::session::Generation;
+#use plamo-tokenizer::Tokenizer;
+
+#pub #type State : Type[0] {
+    state : Tokenizer -> Session -> i64 -> State,
+}
+
+#fn check : (code : i32) -> () #with IO {
+    #if bool_not (i32_eq code 0i32) {
+        #let _ <- IO::panic "translation CUDA failure\n";
+    };
+    ()
+}
+
+#pub #fn prepare : (vocab : String) -> (checkpoint : String) -> State #with IO {
+    #let tokenizer <- plamo-tokenizer::tokenizer_load vocab;
+    #let (path, checkpoint) = std_core::path::pathbuf_push
+        (std_core::path::pathbuf_new 4096i32)
+        checkpoint;
+    string_free checkpoint;
+    #let status <- IO::cu_init 0i32;
+    #let _ <- check status;
+    #let (status, device) <- IO::cu_device_get 0i32;
+    #let _ <- check status;
+    #let (status, context) <- IO::cu_ctx_create_v2 0i32 device;
+    #let _ <- check status;
+    #let r <- plamo-math::session::load_gpu_checked path (context_capacity ());
+    #match r {
+        Result::err _ _ _ =>
+            {
+                plamo-tokenizer::tokenizer_free tokenizer;
+                #let _ <- IO::cu_ctx_destroy_v2 context;
+                #let _ <- IO::panic "checkpoint load failed\n";
+            },
+        Result::ok _ _ session =>
+            {
+                #let session <- plamo-math::session::prepack_prefill_weights session true true;
+                #let session = plamo-math::session::cache_prefill_modules session;
+                State::state tokenizer (plamo-math::session::cache_prefill_scratch session) context
+            },
+    }
+}
+#pub #fn free : (state : State) -> () #with IO {
+    #match state {
+        State::state tokenizer session context =>
+            {
+                plamo-tokenizer::tokenizer_free tokenizer;
+                #let _ <- plamo-math::session::session_free session;
+                #let status <- IO::cu_ctx_destroy_v2 context;
+                check status
+            },
+    }
+}
+
+#pub #fn json : (fd : FileDescriptor) ->
+    (status : i32) ->
+    (body : ArrayVL u8) ->
+    (n : i32) ->
+    FileDescriptor
+    #with IO
+{
+    #let (fd, body, _) <- std_http::server::send_json fd status body n;
+    array_free body;
+    fd
+}
+#pub #fn error : (fd : FileDescriptor) -> (status : i32) -> FileDescriptor #with IO {
+    #let (body, n) = std_inference::http::error_body (i32_eq status 500i32);
+    json fd status body n
+}
+#fn stream_error : (fd : FileDescriptor) -> FileDescriptor #with IO {
+    #let (fd, _) <- plamo-openai::wire::send_literal
+        fd
+        "data: {\"error\":{\"message\":\"generation failed\",\"type\":\"server_error\"}}\n\n";
+    fd
+}
+
+// The pinned PLT2 has pieces of at most 48 raw bytes. Keep the previous
+// minimum for short requests and allow up to 64 raw bytes per requested token.
+#fn output_capacity : (count : i32) -> i32 {
+    #let size = i32_mul count 64i32;
+    #if i32_lt size 65536i32 { 65536i32 } #else { size }
+}
+
+#fn nonstream : (session : Session) ->
+    (t : Tokenizer) ->
+    (fd : FileDescriptor) ->
+    (ids : ArrayVL i32) ->
+    (n : i32) ->
+    (count : i32) ->
+    (request_id : i32) ->
+    (Session, Tokenizer, FileDescriptor)
+    #with IO
+{
+    #let (session, ids, r) <- plamo-math::session::generate_checked session ids n count;
+    array_free ids;
+    #match r {
+        Result::err _ _ _ =>
+            {
+                #let fd <- error fd 500i32;
+                (session, t, fd)
+            },
+        Result::ok _ _ (Generation::generated ids n reason) =>
+            {
+                #let (t, ids, text, n) = plamo-tokenizer::decode_long_checked
+                    t
+                    ids
+                    n
+                    (output_capacity count)
+                    true;
+                array_free ids;
+                #if i32_lt n 0i32 {
+                    array_free text;
+                    #let fd <- error fd 500i32;
+                    (session, t, fd)
+                } #else {
+                    #let (body, n) = plamo-openai::wire::completion
+                        text
+                        n
+                        request_id
+                        false
+                        true
+                        reason;
+                    #let fd <- #if i32_lt n 0i32 {
+                        array_free body;
+                        error fd 500i32
+                    } #else { json fd 200i32 body n };
+                    (session, t, fd)
+                }
+            },
+    }
+}
+
+#fn send_content : (fd : FileDescriptor) ->
+    (raw : ArrayVL u8) ->
+    (start : i32) ->
+    (end : i32) ->
+    (request_id : i32) ->
+    (first : bool) ->
+    (FileDescriptor, ArrayVL u8, bool)
+    #with IO
+{
+    #if i32_eq start end { (fd, raw, true) } #else {
+        #let (raw, text, n) = plamo-openai::wire::text_range raw start end;
+        #let (fd, ok) <- #if i32_lt n 0i32 {
+            array_free text;
+            #let fd <- stream_error fd;
+            (fd, false)
+        } #else {
+            #let (chunk, len) = plamo-openai::wire::completion text n request_id true first 0i32;
+            #if i32_lt len 0i32 {
+                array_free chunk;
+                #let fd <- stream_error fd;
+                (fd, false)
+            } #else { plamo-openai::wire::send fd chunk len }
+        };
+        (fd, raw, ok)
+    }
+}
+
+#fn streaming : (session : Session) ->
+    (t : Tokenizer) ->
+    (fd : FileDescriptor) ->
+    (ids : ArrayVL i32) ->
+    (n : i32) ->
+    (count : i32) ->
+    (request_id : i32) ->
+    (Session, Tokenizer, FileDescriptor)
+    #with IO
+{
+    #let (session, ids, r) <- plamo-math::session::prefill_selected session ids n count;
+    array_free ids;
+    #match r {
+        Result::err _ _ _ =>
+            {
+                #let fd <- error fd 500i32;
+                (session, t, fd)
+            },
+        Result::ok _ _ token =>
+            {
+                // HTTP/1.1 close-delimited SSE. Each event is sent before selecting the next token.
+                #let (fd, ok) <- plamo-openai::wire::send_literal
+                    fd
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n";
+                #if bool_not ok { (session, t, fd) } #else {
+                    #let (session, t, fd, raw, reason, first) <- #loop
+                        (session : Session = session)
+                        (t : Tokenizer = t)
+                        (fd : FileDescriptor = fd)
+                        (raw : ArrayVL u8 = arrayvl_new u8 (output_capacity count))
+                        (size : i32 = 0i32)
+                        (start : i32 = 0i32)
+                        (token : i32 = token)
+                        (position : i32 = n)
+                        (remaining : i32 = count)
+                        (first : bool = true)
+                    {
+                        #let stop = plamo-math::session::is_stop token;
+                        #let last = bool_or stop (i32_eq remaining 1i32);
+                        #let (t, raw, size) = plamo-tokenizer::append_token t raw size token true;
+                        #if i32_lt size 0i32 {
+                            #break (session, t, fd, raw, 3i32, first);
+                        };
+                        #let (raw, end) = plamo-openai::wire::ready_end raw size start last;
+                        #let (fd, raw, ok) <- send_content fd raw start end request_id first;
+                        #let first = #if i32_eq start end { first } #else { false };
+                        #if bool_not ok {
+                            #break (session, t, fd, raw, 0i32, first);
+                        };
+                        #if last {
+                            #break (session, t, fd, raw, #if stop { 2i32 } #else { 1i32 }, first);
+                        };
+                        #let (session, r) <- plamo-math::session::step_selected
+                            session
+                            token
+                            position;
+                        #match r {
+                            Result::err _ _ _ =>
+                                {
+                                    #break (session, t, fd, raw, 3i32, first);
+                                },
+                            Result::ok _ _ token =>
+                                {
+                                    #continue
+                                        session
+                                        t
+                                        fd
+                                        raw
+                                        size
+                                        end
+                                        token
+                                        (i32_add position 1i32)
+                                        (i32_add remaining -1i32)
+                                        first;
+                                },
+                        }
+                    };
+                    array_free raw;
+                    #let fd <- #if i32_eq reason 0i32 { fd } #else #if i32_eq reason 3i32 {
+                        stream_error fd
+                    } #else {
+                        #let (chunk, len) = plamo-openai::wire::completion
+                            (arrayvl_new u8 0i32)
+                            0i32
+                            request_id
+                            true
+                            first
+                            reason;
+                        #let (fd, ok) <- plamo-openai::wire::send fd chunk len;
+                        #if ok {
+                            #let (fd, _) <- plamo-openai::wire::send_literal fd "data: [DONE]\n\n";
+                            fd
+                        } #else { fd }
+                    };
+                    (session, t, fd)
+                }
+            },
+    }
+}
+
+#pub #fn complete : (state : State) ->
+    (fd : FileDescriptor) ->
+    (prompt : ArrayVL u8) ->
+    (n : i32) ->
+    (count : i32) ->
+    (stream : bool) ->
+    (request_id : i32) ->
+    (State, FileDescriptor)
+    #with IO
+{
+    #match state {
+        State::state t session context =>
+            {
+                #let (t, prompt, ids, n) = plamo-tokenizer::encode_long_checked
+                    t
+                    prompt
+                    n
+                    (context_capacity ())
+                    false;
+                array_free prompt;
+                #if bool_not (plamo-math::session::budget_fits n count (context_capacity ())) {
+                    array_free ids;
+                    #let fd <- error fd 400i32;
+                    (State::state t session context, fd)
+                } #else {
+                    #let session <- plamo-math::session::reset session;
+                    #let (session, t, fd) <- #if stream {
+                        streaming session t fd ids n count request_id
+                    } #else { nonstream session t fd ids n count request_id };
+                    (State::state t session context, fd)
+                }
+            },
+    }
+}

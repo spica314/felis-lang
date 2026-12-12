@@ -1,0 +1,6 @@
+{
+    "name": "rc-array-reject-clone",
+    "felis-bin-entrypoints": [
+        "src/rc-array-reject-clone.fe"
+    ]
+}

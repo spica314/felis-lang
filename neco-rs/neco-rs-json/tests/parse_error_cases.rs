@@ -1,9 +1,10 @@
-use neco_rs_json::{Span, parse};
+use neco_rs_json::{Span, parse, parse_value};
 
 fn assert_parse_error(source: &str, message: &str, span: Span) {
     let error = parse(source).expect_err("parse should fail");
     assert_eq!(error.message, message);
     assert_eq!(error.span, Some(span));
+    assert_eq!(parse_value(source).unwrap_err(), error);
 }
 
 #[test]

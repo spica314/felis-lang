@@ -3,9 +3,7 @@
 
 #entrypoint main;
 
-#fn id : (t : Type[0]) -> (value : t) -> t {
-    value
-}
+#fn id : (t : Type[0]) -> (value : t) -> t { value }
 
 #fn main : () #with IO {
     #let value : i32 = id i32 42i32;

@@ -1,0 +1,10 @@
+// Literal fields, not declaration fields or let bindings.
+#struct Record:Type[0]{short:i32,nested:Other,}
+#fn fields:(){Record{short=1i32,empty=Other{},nested=Other{x=2i32,y=3i32,},long=build_record first_argument_with_descriptive_name second_argument_with_descriptive_name third_argument_with_descriptive_name,block={#let selected=1i32;selected},conditional=#if condition{first}#else{second},matching=#match selected{First=>first,_=>second,},looping=#loop(state:i32=0i32){#break state;},tuple=(first_argument_with_descriptive_name,second_argument_with_descriptive_name,third_argument_with_descriptive_name),arrow=(first_parameter_with_descriptive_name:Type[0])->(second_parameter_with_descriptive_name:Type[0])->Result,quantified=#forall first_parameter_with_descriptive_name:Type[0],#forall second_parameter_with_descriptive_name:Type[0],Relation first_parameter_with_descriptive_name second_parameter_with_descriptive_name,last=last_value}}
+#fn comments:(){Record{inline=/* inline = , */ value,attached=// keep with equals 猫
+value,standalone=
+/* standalone */ value,after_block=/* keep explicit newline */
+value,before_equals /* name comment */ =value,after_value=value /* before comma */,first /* label = , */ =/* inline */#if condition{first}#else{second}/* tail */,trailing=value,// trailing field
+last={/* compact */ value}/* before close */}}
+#fn nesting:(){consume Record{value=Other{value=#match selected{First=>Other{value=first},_=>Other{value=second},}},next=(),} final_argument_with_descriptive_name}
+#fn opaque:(){package::Record{literal="a, = { } \\n 猫",character='=',numeric=0xffu64,postfix=(Other{value=first}).value,callback=(#forall p:Prop,p -> p),}}

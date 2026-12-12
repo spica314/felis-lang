@@ -1,17 +1,33 @@
 [workspace]
 members = [
     "neco-rs/neco-rs",
+    "neco-rs/neco-rs-codegen",
     "neco-rs/neco-rs-elf",
+    "neco-rs/neco-rs-frontend",
+    "neco-rs/neco-rs-ir",
     "neco-rs/neco-rs-json",
+    "neco-rs/neco-rs-linker",
     "neco-rs/neco-rs-parser",
+    "neco-rs/neco-rs-source",
 ]
 resolver = "3"
 
 [workspace.package]
-rust-version = "1.94.0"
+rust-version = "1.99.1"
 
 [workspace.dependencies]
-neco-rs = { path = "./neco-rs/neco-rs" }
+neco-rs-codegen = { path = "./neco-rs/neco-rs-codegen" }
 neco-rs-elf = { path = "./neco-rs/neco-rs-elf" }
+neco-rs-frontend = { path = "./neco-rs/neco-rs-frontend" }
+neco-rs-ir = { path = "./neco-rs/neco-rs-ir" }
 neco-rs-json = { path = "./neco-rs/neco-rs-json" }
+neco-rs-linker = { path = "./neco-rs/neco-rs-linker" }
 neco-rs-parser = { path = "./neco-rs/neco-rs-parser" }
+neco-rs-source = { path = "./neco-rs/neco-rs-source" }
+
+# Full-suite tests execute the compiler and parser repeatedly. Keep test checks
+# enabled while optimizing their CPU work; measure warm and fresh builds apart.
+[profile.test]
+opt-level = 2
+debug-assertions = true
+overflow-checks = true

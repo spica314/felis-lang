@@ -1,0 +1,1912 @@
+#use plamo-math::greedy::choose;
+#use plamo-math::greedy::finite_candidate;
+#use std_core::primitive::i32::i32_bits_from_f32;
+#use std_core::ptx::shared_i32;
+#use std_core::io::IO;
+#use std_core::primitive::u32::u32_shr;
+#use std_core::primitive::u32::u32_from_i32;
+#use std_core::primitive::u32::u32_shl;
+#use std_core::primitive::i32::i32_from_u32;
+#use std_core::primitive::f32::f32_from_bits_i32;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_sub;
+#use std_core::primitive::i32::i32_mul;
+#use std_core::primitive::i32::i32_div;
+#use std_core::primitive::i32::i32_lt;
+#use std_core::primitive::i32::i32_gt;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_from_f32;
+#use std_core::primitive::f32::f32_add;
+#use std_core::primitive::f32::f32_sub;
+#use std_core::primitive::f32::f32_mul;
+#use std_core::primitive::f32::f32_div;
+#use std_core::primitive::f32::f32_sqrt;
+#use std_core::primitive::f32::f32_from_i32;
+#use std_core::primitive::f32::f32_lt;
+#use std_core::primitive::f32::f32_gt;
+#use std_core::ptx::PTX;
+#use std_core::ptx::DeviceView;
+#use std_core::ptx::device_get;
+#use std_core::ptx::device_set;
+#use std_core::ptx::tid_x;
+#use std_core::ptx::ctaid_x;
+#use std_core::ptx::ntid_x;
+#use std_math::approx::ptx::exp_negative;
+#use std_core::ptx::shared_f32;
+#use std_core::ptx::shared_get;
+#use std_core::ptx::shared_set;
+#use std_core::ptx::shared_end;
+#use std_core::ptx::block_barrier;
+#use std_core::ptx::SharedView;
+// Four dots per 128-thread block, 32 lanes per dot. Scalar loop carries make
+// address bases invariant even when source pure bindings expand at their uses.
+// Four adjacent lane iterations are explicit; F32 addition order is unchanged.
+#fn packed_project_part : (x : DeviceView f32) ->
+    (w : DeviceView u32) ->
+    (sum : f32) ->
+    (column : i32) ->
+    (input : i32) ->
+    (xbase : i32) ->
+    (wbase : i32) ->
+    (valid : bool) ->
+    (DeviceView f32, DeviceView u32, f32)
+    #with PTX
+{
+    #let valid = #if valid { i32_lt column input } #else { false };
+    #if valid {
+        #let (x, a) <- device_get x (i32_add xbase column);
+        #let logical = i32_add wbase column;
+        #let (w, word) <- device_get w (i32_div logical 2i32);
+        #let shift = u32_from_i32
+            (i32_mul (i32_sub logical (i32_mul (i32_div logical 2i32) 2i32)) 16i32);
+        #let bits = u32_shr word shift;
+        #let b = f32_from_bits_i32 (i32_from_u32 (u32_shl bits 16u32));
+        (x, w, f32_add sum (f32_mul a b))
+    } #else { (x, w, sum) }
+}
+#pub #fn packed_project : (x : DeviceView f32) ->
+    (w : DeviceView u32) ->
+    (out : DeviceView f32) ->
+    (rows : i32) ->
+    (input : i32) ->
+    (output : i32) ->
+    (DeviceView f32, DeviceView u32, DeviceView f32)
+    #with PTX
+{
+    #let scratch <- shared_f32 128i32;
+    #let group = i32_div tid_x 32i32;
+    #let lane = i32_sub tid_x (i32_mul group 32i32);
+    #let i = i32_add (i32_mul ctaid_x 4i32) group;
+    #let row = i32_div i output;
+    #let col = i32_sub i (i32_mul row output);
+    #let (x, w, sum) <- #loop
+        (x : DeviceView f32 = x)
+        (w : DeviceView u32 = w)
+        (xbase : i32 = i32_mul row input)
+        (wbase : i32 = i32_mul col input)
+        (lane : i32 = lane)
+        (valid : bool = i32_lt i (i32_mul rows output))
+        (j : i32 = 0i32)
+        (sum : f32 = 0.0f32)
+    {
+        #if i32_lt j input {
+            #let (x, w, sum) <- packed_project_part
+                x
+                w
+                sum
+                (i32_add j lane)
+                input
+                xbase
+                wbase
+                valid;
+            #let (x, w, sum) <- packed_project_part
+                x
+                w
+                sum
+                (i32_add (i32_add j 32i32) lane)
+                input
+                xbase
+                wbase
+                valid;
+            #let (x, w, sum) <- packed_project_part
+                x
+                w
+                sum
+                (i32_add (i32_add j 64i32) lane)
+                input
+                xbase
+                wbase
+                valid;
+            #let (x, w, sum) <- packed_project_part
+                x
+                w
+                sum
+                (i32_add (i32_add j 96i32) lane)
+                input
+                xbase
+                wbase
+                valid;
+            #continue x w xbase wbase lane valid (i32_add j 128i32) sum;
+        } #else {
+            #break (x, w, sum);
+        };
+    };
+    #let scratch <- shared_set scratch tid_x sum;
+    #let _ <- block_barrier ();
+    #let (scratch, total) <- #loop
+        (scratch : SharedView f32 = scratch)
+        (base : i32 = i32_mul group 32i32)
+        (j : i32 = 0i32)
+        (total : f32 = 0.0f32)
+    {
+        #if i32_lt j 32i32 {
+            #let (scratch, v) <- shared_get scratch (i32_add base j);
+            #continue scratch base (i32_add j 1i32) (f32_add total v);
+        } #else {
+            #break (scratch, total);
+        };
+    };
+    #let _ <- shared_end scratch;
+    #let valid = #if i32_eq lane 0i32 { i32_lt i (i32_mul rows output) } #else { false };
+    #let out <- #if valid { device_set out i total } #else { out };
+    (x, w, out)
+}
+
+#compile_ptx packed_project #to packed_project_ptx;
+#pub #use packed_project_ptx;
+
+// One warp consumes contiguous BF16 pairs for one vocabulary row.
+#fn head_pair : (x : DeviceView f32) ->
+    (w : DeviceView u32) ->
+    (word : i32) ->
+    (base : i32) ->
+    (sum : f32) ->
+    (DeviceView f32, DeviceView u32, f32)
+    #with PTX
+{
+    #let (w, pair) <- device_get w (i32_add base word);
+    #let column = i32_mul word 2i32;
+    #let (x, a) <- device_get x column;
+    #let (x, b) <- device_get x (i32_add column 1i32);
+    #let low = f32_from_bits_i32 (i32_from_u32 (u32_shl pair 16u32));
+    #let high = f32_from_bits_i32 (i32_from_u32 (u32_shl (u32_shr pair 16u32) 16u32));
+    (x, w, f32_add (f32_add sum (f32_mul a low)) (f32_mul b high))
+}
+#pub #fn bf16_head : (x : DeviceView f32) ->
+    (w : DeviceView u32) ->
+    (out : DeviceView f32) ->
+    (DeviceView f32, DeviceView u32, DeviceView f32)
+    #with PTX
+{
+    #let scratch <- shared_f32 128i32;
+    #let (x, w, out, scratch) <- bf16_head_body x w out scratch;
+    #let _ <- shared_end scratch;
+    (x, w, out)
+}
+#fn bf16_lane_sum : (x : DeviceView f32) ->
+    (w : DeviceView u32) ->
+    (row : i32) ->
+    (lane : i32) ->
+    (words : i32) ->
+    (DeviceView f32, DeviceView u32, f32)
+    #with PTX
+{
+    #let (x, w, sum) <- #loop
+        (x : DeviceView f32 = x)
+        (w : DeviceView u32 = w)
+        (base : i32 = i32_mul row words)
+        (j : i32 = 0i32)
+        (sum : f32 = 0.0f32)
+    {
+        #if i32_lt j words {
+            #let word = i32_add j lane;
+            #let (x, w, sum) <- head_pair x w word base sum;
+            #let (x, w, sum) <- head_pair x w (i32_add word 32i32) base sum;
+            #let (x, w, sum) <- head_pair x w (i32_add word 64i32) base sum;
+            #let (x, w, sum) <- head_pair x w (i32_add word 96i32) base sum;
+            #continue x w base (i32_add j 128i32) sum;
+        } #else {
+            #break (x, w, sum);
+        };
+    };
+    (x, w, sum)
+}
+#fn bf16_row_body : (x : DeviceView f32) ->
+    (w : DeviceView u32) ->
+    (out : DeviceView f32) ->
+    (words : i32) ->
+    (scratch : SharedView f32) ->
+    (DeviceView f32, DeviceView u32, DeviceView f32, SharedView f32)
+    #with PTX
+{
+    #let group = i32_div tid_x 32i32;
+    #let lane = i32_sub tid_x (i32_mul group 32i32);
+    #let row = i32_add (i32_mul ctaid_x 4i32) group;
+    #let (x, w, sum) <- bf16_lane_sum x w row lane words;
+    #let scratch <- shared_set scratch tid_x sum;
+    #let _ <- block_barrier ();
+    #let (scratch, total) <- #loop
+        (scratch : SharedView f32 = scratch)
+        (base : i32 = i32_mul group 32i32)
+        (j : i32 = 0i32)
+        (total : f32 = 0.0f32)
+    {
+        #if i32_lt j 32i32 {
+            #let (scratch, v) <- shared_get scratch (i32_add base j);
+            #continue scratch base (i32_add j 1i32) (f32_add total v);
+        } #else {
+            #break (scratch, total);
+        };
+    };
+    #let out <- #if i32_eq lane 0i32 { device_set out row total } #else { out };
+    (x, w, out, scratch)
+}
+#fn bf16_warp_row : (x : DeviceView f32) ->
+    (w : DeviceView u32) ->
+    (out : DeviceView f32) ->
+    (words : i32) ->
+    (DeviceView f32, DeviceView u32, DeviceView f32)
+    #with PTX
+{
+    #let group = i32_div tid_x 32i32;
+    #let lane = i32_sub tid_x (i32_mul group 32i32);
+    #let row = i32_add (i32_mul ctaid_x 4i32) group;
+    #let (x, w, sum) <- bf16_lane_sum x w row lane words;
+    #let sum <- plamo-math::ptx::warp_total sum;
+    #let out <- #if i32_eq lane 0i32 { device_set out row sum } #else { out };
+    (x, w, out)
+}
+#fn bf16_head_body : (x : DeviceView f32) ->
+    (w : DeviceView u32) ->
+    (out : DeviceView f32) ->
+    (scratch : SharedView f32) ->
+    (DeviceView f32, DeviceView u32, DeviceView f32, SharedView f32)
+    #with PTX
+{ bf16_row_body x w out 768i32 scratch }
+#compile_ptx bf16_head #to bf16_head_ptx;
+#pub #use bf16_head_ptx;
+
+#pub #fn load_pair_project_module : (unit : ()) -> (i32, i64) #with IO {
+    IO::cu_module_load_data bf16_head_ptx
+}
+
+#pub #fn mlp_gate : (x : DeviceView f32) ->
+    (gate : DeviceView u32) ->
+    (up : DeviceView f32) ->
+    (activation : DeviceView f32) ->
+    (down : DeviceView f32) ->
+    (out : DeviceView f32) ->
+    (inner : i32) ->
+    (hidden : i32) ->
+    (DeviceView f32, DeviceView u32, DeviceView f32, DeviceView f32, DeviceView f32, DeviceView f32)
+    #with PTX
+{
+    #let scratch <- shared_f32 128i32;
+    #let (x, gate, up, scratch) <- bf16_head_body x gate up scratch;
+    #let _ <- shared_end scratch;
+    (x, gate, up, activation, down, out)
+}
+#compile_ptx mlp_gate #to mlp_gate_ptx;
+#pub #fn load_mlp_gate_module : (unit : ()) -> (i32, i64) #with IO {
+    IO::cu_module_load_data mlp_gate_ptx
+}
+
+#pub #fn mlp_gate_pair_down : (x : DeviceView f32) ->
+    (gate : DeviceView u32) ->
+    (up : DeviceView f32) ->
+    (activation : DeviceView f32) ->
+    (down : DeviceView u32) ->
+    (out : DeviceView f32) ->
+    (inner : i32) ->
+    (hidden : i32) ->
+    (DeviceView f32, DeviceView u32, DeviceView f32, DeviceView f32, DeviceView u32, DeviceView f32)
+    #with PTX
+{
+    #let scratch <- shared_f32 128i32;
+    #let (x, gate, up, scratch) <- bf16_head_body x gate up scratch;
+    #let _ <- shared_end scratch;
+    (x, gate, up, activation, down, out)
+}
+#compile_ptx mlp_gate_pair_down #to mlp_gate_pair_down_ptx;
+#pub #fn load_mlp_gate_pair_down_module : (unit : ()) -> (i32, i64) #with IO {
+    IO::cu_module_load_data mlp_gate_pair_down_ptx
+}
+
+// One CTA computes one 6144-element dot, with four warps spanning K.
+#pub #fn mlp_down_pair : (x : DeviceView f32) ->
+    (gate : DeviceView u32) ->
+    (up : DeviceView f32) ->
+    (activation : DeviceView f32) ->
+    (down : DeviceView u32) ->
+    (out : DeviceView f32) ->
+    (inner : i32) ->
+    (hidden : i32) ->
+    (DeviceView f32, DeviceView u32, DeviceView f32, DeviceView f32, DeviceView u32, DeviceView f32)
+    #with PTX
+{
+    #let scratch <- shared_f32 128i32;
+    #let (activation, down, out, scratch) <- down_pair_body activation down out scratch;
+    #let _ <- shared_end scratch;
+    (x, gate, up, activation, down, out)
+}
+#fn down_pair_body : (activation : DeviceView f32) ->
+    (down : DeviceView u32) ->
+    (out : DeviceView f32) ->
+    (scratch : SharedView f32) ->
+    (DeviceView f32, DeviceView u32, DeviceView f32, SharedView f32)
+    #with PTX
+{
+    #let (activation, down, sum) <- #loop
+        (activation : DeviceView f32 = activation)
+        (down : DeviceView u32 = down)
+        (base : i32 = i32_mul ctaid_x 3072i32)
+        (j : i32 = 0i32)
+        (sum : f32 = 0.0f32)
+    {
+        #if i32_lt j 3072i32 {
+            #let word = i32_add j tid_x;
+            #let (activation, down, sum) <- head_pair activation down word base sum;
+            #let (activation, down, sum) <- head_pair
+                activation
+                down
+                (i32_add word 128i32)
+                base
+                sum;
+            #let (activation, down, sum) <- head_pair
+                activation
+                down
+                (i32_add word 256i32)
+                base
+                sum;
+            #let (activation, down, sum) <- head_pair
+                activation
+                down
+                (i32_add word 384i32)
+                base
+                sum;
+            #continue activation down base (i32_add j 512i32) sum;
+        } #else {
+            #break (activation, down, sum);
+        };
+    };
+    #let scratch <- shared_set scratch tid_x sum;
+    #let _ <- block_barrier ();
+    #let scratch <- #loop (scratch : SharedView f32 = scratch) (width : i32 = 64i32) {
+        #if i32_gt width 0i32 {
+            #let scratch <- #if i32_lt tid_x width {
+                #let (scratch, a) <- shared_get scratch tid_x;
+                #let (scratch, b) <- shared_get scratch (i32_add tid_x width);
+                shared_set scratch tid_x (f32_add a b)
+            } #else { scratch };
+            #let _ <- block_barrier ();
+            #continue scratch (i32_div width 2i32);
+        } #else {
+            #break scratch;
+        };
+    };
+    #let (scratch, sum) <- shared_get scratch 0i32;
+    #let out <- #if i32_eq tid_x 0i32 { device_set out ctaid_x sum } #else { out };
+    (activation, down, out, scratch)
+}
+#compile_ptx mlp_down_pair #to mlp_down_pair_ptx;
+#pub #fn load_mlp_down_pair_module : (unit : ()) -> (i32, i64) #with IO {
+    IO::cu_module_load_data mlp_down_pair_ptx
+}
+
+// Four warps cover thirty-two vocabulary rows. Each warp carries its best row and poison flag.
+#pub #fn select_head : (x : DeviceView f32) ->
+    (head : DeviceView u32) ->
+    (tiles : DeviceView i32) ->
+    (result : DeviceView i32) ->
+    (DeviceView f32, DeviceView u32, DeviceView i32, DeviceView i32)
+    #with PTX
+{
+    #let scratch <- shared_i32 8i32;
+    #let group = i32_div tid_x 32i32;
+    #let lane = i32_sub tid_x (i32_mul group 32i32);
+    #let base = i32_add (i32_mul ctaid_x 32i32) group;
+    #let (x, head, best, value) <- #loop
+        (x : DeviceView f32 = x)
+        (head : DeviceView u32 = head)
+        (j : i32 = 0i32)
+        (best : i32 = -1i32)
+        (value : f32 = 0.0f32)
+    {
+        #if i32_lt j 32i32 {
+            #let row = i32_add base j;
+            #let (x, head, sum) <- bf16_lane_sum x head row lane 768i32;
+            #let score <- plamo-math::ptx::warp_total sum;
+            #let candidate <- finite_candidate row score;
+            #let (best, value) <- choose best value candidate score;
+            #continue x head (i32_add j 4i32) best value;
+        } #else {
+            #break (x, head, best, value);
+        };
+    };
+    #let scratch <- #if i32_eq lane 0i32 {
+        #let scratch <- shared_set scratch group best;
+        shared_set scratch (i32_add group 4i32) (i32_bits_from_f32 value)
+    } #else { scratch };
+    #let _ <- block_barrier ();
+    #let (scratch, tiles) <- #if i32_eq tid_x 0i32 {
+        #let (scratch, candidate) <- shared_get scratch 0i32;
+        #let (scratch, score) <- shared_get scratch 4i32;
+        #let (best, value) <- choose -1i32 0.0f32 candidate (f32_from_bits_i32 score);
+        #let (scratch, candidate) <- shared_get scratch 1i32;
+        #let (scratch, score) <- shared_get scratch 5i32;
+        #let (best, value) <- choose best value candidate (f32_from_bits_i32 score);
+        #let (scratch, candidate) <- shared_get scratch 2i32;
+        #let (scratch, score) <- shared_get scratch 6i32;
+        #let (best, value) <- choose best value candidate (f32_from_bits_i32 score);
+        #let (scratch, candidate) <- shared_get scratch 3i32;
+        #let (scratch, score) <- shared_get scratch 7i32;
+        #let (best, value) <- choose best value candidate (f32_from_bits_i32 score);
+        #let at = i32_mul ctaid_x 2i32;
+        #let tiles <- device_set tiles at best;
+        #let tiles <- device_set tiles (i32_add at 1i32) (i32_bits_from_f32 value);
+        (scratch, tiles)
+    } #else { (scratch, tiles) };
+    #let _ <- shared_end scratch;
+    (x, head, tiles, result)
+}
+#compile_ptx select_head #to select_head_ptx #with sm_52 #block_x 128;
+#pub #fn load_select_head_module : (unit : ()) -> (i32, i64) #with IO {
+    IO::cu_module_load_data select_head_ptx
+}
+
+#pub #fn tail_projection : (ctx : DeviceView f32) ->
+    (op : DeviceView f32) ->
+    (projected : DeviceView f32) ->
+    (post : DeviceView f32) ->
+    (x : DeviceView f32) ->
+    (y : DeviceView f32) ->
+    (prem : DeviceView f32) ->
+    (z : DeviceView f32) ->
+    (gate : DeviceView u32) ->
+    (up : DeviceView f32) ->
+    (active : DeviceView f32) ->
+    (down : DeviceView u32) ->
+    (down_out : DeviceView f32) ->
+    (postm : DeviceView f32) ->
+    (out : DeviceView f32) ->
+    (width : i32) ->
+    (
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView u32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView u32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32
+    )
+    #with PTX
+{
+    #let scratch <- shared_f32 128i32;
+    #let (ctx, op, projected, scratch) <- plamo-math::inference_ptx::project_body
+        ctx
+        op
+        projected
+        1i32
+        width
+        1536i32
+        scratch;
+    #let _ <- shared_end scratch;
+    (ctx, op, projected, post, x, y, prem, z, gate, up, active, down, down_out, postm, out)
+}
+#compile_ptx tail_projection #to tail_projection_ptx;
+
+#pub #fn tail_attention_residual : (ctx : DeviceView f32) ->
+    (op : DeviceView f32) ->
+    (projected : DeviceView f32) ->
+    (post : DeviceView f32) ->
+    (x : DeviceView f32) ->
+    (y : DeviceView f32) ->
+    (prem : DeviceView f32) ->
+    (z : DeviceView f32) ->
+    (gate : DeviceView u32) ->
+    (up : DeviceView f32) ->
+    (active : DeviceView f32) ->
+    (down : DeviceView u32) ->
+    (down_out : DeviceView f32) ->
+    (postm : DeviceView f32) ->
+    (out : DeviceView f32) ->
+    (width : i32) ->
+    (
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView u32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView u32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32
+    )
+    #with PTX
+{
+    #let scratch <- shared_f32 128i32;
+    #let (projected, post, x, y, scratch) <- plamo-math::ptx::norm_add_body
+        projected
+        post
+        x
+        y
+        1536i32
+        0.2f32
+        scratch;
+    #let _ <- shared_end scratch;
+    (ctx, op, projected, post, x, y, prem, z, gate, up, active, down, down_out, postm, out)
+}
+#compile_ptx tail_attention_residual #to tail_attention_residual_ptx;
+
+#pub #fn tail_pre_mlp_norm : (ctx : DeviceView f32) ->
+    (op : DeviceView f32) ->
+    (projected : DeviceView f32) ->
+    (post : DeviceView f32) ->
+    (x : DeviceView f32) ->
+    (y : DeviceView f32) ->
+    (prem : DeviceView f32) ->
+    (z : DeviceView f32) ->
+    (gate : DeviceView u32) ->
+    (up : DeviceView f32) ->
+    (active : DeviceView f32) ->
+    (down : DeviceView u32) ->
+    (down_out : DeviceView f32) ->
+    (postm : DeviceView f32) ->
+    (out : DeviceView f32) ->
+    (width : i32) ->
+    (
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView u32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView u32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32
+    )
+    #with PTX
+{
+    #let scratch <- shared_f32 128i32;
+    #let (y, prem, z, scratch) <- plamo-math::ptx::layer_row_norm y prem z 1536i32 scratch;
+    #let _ <- shared_end scratch;
+    (ctx, op, projected, post, x, y, prem, z, gate, up, active, down, down_out, postm, out)
+}
+#compile_ptx tail_pre_mlp_norm #to tail_pre_mlp_norm_ptx;
+
+#pub #fn tail_gate : (ctx : DeviceView f32) ->
+    (op : DeviceView f32) ->
+    (projected : DeviceView f32) ->
+    (post : DeviceView f32) ->
+    (x : DeviceView f32) ->
+    (y : DeviceView f32) ->
+    (prem : DeviceView f32) ->
+    (z : DeviceView f32) ->
+    (gate : DeviceView u32) ->
+    (up : DeviceView f32) ->
+    (active : DeviceView f32) ->
+    (down : DeviceView u32) ->
+    (down_out : DeviceView f32) ->
+    (postm : DeviceView f32) ->
+    (out : DeviceView f32) ->
+    (width : i32) ->
+    (
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView u32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView u32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32
+    )
+    #with PTX
+{
+    #let scratch <- shared_f32 128i32;
+    #let (z, gate, up, scratch) <- bf16_head_body z gate up scratch;
+    #let _ <- shared_end scratch;
+    (ctx, op, projected, post, x, y, prem, z, gate, up, active, down, down_out, postm, out)
+}
+#compile_ptx tail_gate #to tail_gate_ptx;
+
+#pub #fn tail_activation : (ctx : DeviceView f32) ->
+    (op : DeviceView f32) ->
+    (projected : DeviceView f32) ->
+    (post : DeviceView f32) ->
+    (x : DeviceView f32) ->
+    (y : DeviceView f32) ->
+    (prem : DeviceView f32) ->
+    (z : DeviceView f32) ->
+    (gate : DeviceView u32) ->
+    (up : DeviceView f32) ->
+    (active : DeviceView f32) ->
+    (down : DeviceView u32) ->
+    (down_out : DeviceView f32) ->
+    (postm : DeviceView f32) ->
+    (out : DeviceView f32) ->
+    (width : i32) ->
+    (
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView u32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView u32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32
+    )
+    #with PTX
+{
+    #let (up, active) <- plamo-math::ptx::plamo_kernel_swiglu up active 1i32 6144i32;
+    (ctx, op, projected, post, x, y, prem, z, gate, up, active, down, down_out, postm, out)
+}
+#compile_ptx tail_activation #to tail_activation_ptx;
+
+#pub #fn tail_down : (ctx : DeviceView f32) ->
+    (op : DeviceView f32) ->
+    (projected : DeviceView f32) ->
+    (post : DeviceView f32) ->
+    (x : DeviceView f32) ->
+    (y : DeviceView f32) ->
+    (prem : DeviceView f32) ->
+    (z : DeviceView f32) ->
+    (gate : DeviceView u32) ->
+    (up : DeviceView f32) ->
+    (active : DeviceView f32) ->
+    (down : DeviceView u32) ->
+    (down_out : DeviceView f32) ->
+    (postm : DeviceView f32) ->
+    (out : DeviceView f32) ->
+    (width : i32) ->
+    (
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView u32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView u32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32
+    )
+    #with PTX
+{
+    #let scratch <- shared_f32 128i32;
+    #let (active, down, down_out, scratch) <- down_pair_body active down down_out scratch;
+    #let _ <- shared_end scratch;
+    (ctx, op, projected, post, x, y, prem, z, gate, up, active, down, down_out, postm, out)
+}
+#compile_ptx tail_down #to tail_down_ptx;
+
+#pub #fn tail_mlp_residual : (ctx : DeviceView f32) ->
+    (op : DeviceView f32) ->
+    (projected : DeviceView f32) ->
+    (post : DeviceView f32) ->
+    (x : DeviceView f32) ->
+    (y : DeviceView f32) ->
+    (prem : DeviceView f32) ->
+    (z : DeviceView f32) ->
+    (gate : DeviceView u32) ->
+    (up : DeviceView f32) ->
+    (active : DeviceView f32) ->
+    (down : DeviceView u32) ->
+    (down_out : DeviceView f32) ->
+    (postm : DeviceView f32) ->
+    (out : DeviceView f32) ->
+    (width : i32) ->
+    (
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView u32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView u32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32
+    )
+    #with PTX
+{
+    #let scratch <- shared_f32 128i32;
+    #let (down_out, postm, y, out, scratch) <- plamo-math::ptx::norm_add_body
+        down_out
+        postm
+        y
+        out
+        1536i32
+        0.08944271909999159f32
+        scratch;
+    #let _ <- shared_end scratch;
+    (ctx, op, projected, post, x, y, prem, z, gate, up, active, down, down_out, postm, out)
+}
+#compile_ptx tail_mlp_residual #to tail_mlp_residual_ptx;
+#pub #fn load_tail_projection : (unit : ()) -> (i32, i64) #with IO {
+    IO::cu_module_load_data tail_projection_ptx
+}
+#pub #fn load_tail_attention_residual : (unit : ()) -> (i32, i64) #with IO {
+    IO::cu_module_load_data tail_attention_residual_ptx
+}
+#pub #fn load_tail_pre_mlp_norm : (unit : ()) -> (i32, i64) #with IO {
+    IO::cu_module_load_data tail_pre_mlp_norm_ptx
+}
+#pub #fn load_tail_gate : (unit : ()) -> (i32, i64) #with IO {
+    IO::cu_module_load_data tail_gate_ptx
+}
+#pub #fn load_tail_activation : (unit : ()) -> (i32, i64) #with IO {
+    IO::cu_module_load_data tail_activation_ptx
+}
+#pub #fn load_tail_down : (unit : ()) -> (i32, i64) #with IO {
+    IO::cu_module_load_data tail_down_ptx
+}
+#pub #fn load_tail_mlp_residual : (unit : ()) -> (i32, i64) #with IO {
+    IO::cu_module_load_data tail_mlp_residual_ptx
+}
+
+#pub #fn layer_qkv_bf16 : (input : DeviceView f32) ->
+    (weight : DeviceView u32) ->
+    (projection : DeviceView f32) ->
+    (q : DeviceView f32) ->
+    (k : DeviceView f32) ->
+    (v : DeviceView f32) ->
+    (qw : DeviceView f32) ->
+    (kw : DeviceView f32) ->
+    (qn : DeviceView f32) ->
+    (kn : DeviceView f32) ->
+    (oldk : DeviceView f32) ->
+    (oldv : DeviceView f32) ->
+    (nk : DeviceView f32) ->
+    (nv : DeviceView f32) ->
+    (table : DeviceView f32) ->
+    (qr : DeviceView f32) ->
+    (kr : DeviceView f32) ->
+    (score : DeviceView f32) ->
+    (prob : DeviceView f32) ->
+    (out : DeviceView f32) ->
+    (residual : DeviceView f32) ->
+    (pre : DeviceView f32) ->
+    (hidden : i32) ->
+    (heads : i32) ->
+    (used : i32) ->
+    (keep : i32) ->
+    (window : i32) ->
+    (
+        DeviceView f32,
+        DeviceView u32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32
+    )
+    #with PTX
+{
+    #let scratch <- shared_f32 128i32;
+    #let (input, weight, projection, scratch) <- bf16_head_body input weight projection scratch;
+    #let _ <- shared_end scratch;
+    (
+        input,
+        weight,
+        projection,
+        q,
+        k,
+        v,
+        qw,
+        kw,
+        qn,
+        kn,
+        oldk,
+        oldv,
+        nk,
+        nv,
+        table,
+        qr,
+        kr,
+        score,
+        prob,
+        out,
+        residual,
+        pre
+    )
+}
+#compile_ptx layer_qkv_bf16 #to layer_qkv_bf16_ptx;
+#pub #fn load_layer_qkv_bf16 : (unit : ()) -> (i32, i64) #with IO {
+    IO::cu_module_load_data layer_qkv_bf16_ptx
+}
+
+// These entry points share the owner pack for the complete layer.
+#pub #fn joined_qkv : (input : DeviceView f32) ->
+    (weight : DeviceView u32) ->
+    (projection : DeviceView f32) ->
+    (q : DeviceView f32) ->
+    (k : DeviceView f32) ->
+    (v : DeviceView f32) ->
+    (qw : DeviceView f32) ->
+    (kw : DeviceView f32) ->
+    (qn : DeviceView f32) ->
+    (kn : DeviceView f32) ->
+    (oldk : DeviceView f32) ->
+    (oldv : DeviceView f32) ->
+    (nk : DeviceView f32) ->
+    (nv : DeviceView f32) ->
+    (table : DeviceView f32) ->
+    (qr : DeviceView f32) ->
+    (kr : DeviceView f32) ->
+    (score : DeviceView f32) ->
+    (prob : DeviceView f32) ->
+    (out : DeviceView f32) ->
+    (residual : DeviceView f32) ->
+    (pre : DeviceView f32) ->
+    (op : DeviceView u32) ->
+    (attn_projected : DeviceView f32) ->
+    (post : DeviceView f32) ->
+    (y : DeviceView f32) ->
+    (prem : DeviceView f32) ->
+    (z : DeviceView f32) ->
+    (gate : DeviceView u32) ->
+    (up : DeviceView f32) ->
+    (active : DeviceView f32) ->
+    (down : DeviceView u32) ->
+    (down_out : DeviceView f32) ->
+    (postm : DeviceView f32) ->
+    (layer_out : DeviceView f32) ->
+    (hidden : i32) ->
+    (heads : i32) ->
+    (used : i32) ->
+    (keep : i32) ->
+    (window : i32) ->
+    (width : i32) ->
+    (row : i32) ->
+    (
+        DeviceView f32,
+        DeviceView u32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView u32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView u32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView u32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32
+    )
+    #with PTX
+{
+    #let scratch <- shared_f32 128i32;
+    #let (input, weight, projection, scratch) <- bf16_head_body input weight projection scratch;
+    #let _ <- shared_end scratch;
+    (
+        input,
+        weight,
+        projection,
+        q,
+        k,
+        v,
+        qw,
+        kw,
+        qn,
+        kn,
+        oldk,
+        oldv,
+        nk,
+        nv,
+        table,
+        qr,
+        kr,
+        score,
+        prob,
+        out,
+        residual,
+        pre,
+        op,
+        attn_projected,
+        post,
+        y,
+        prem,
+        z,
+        gate,
+        up,
+        active,
+        down,
+        down_out,
+        postm,
+        layer_out
+    )
+}
+#compile_ptx joined_qkv #to joined_qkv_ptx;
+#pub #fn load_joined_qkv : (unit : ()) -> (i32, i64) #with IO {
+    IO::cu_module_load_data joined_qkv_ptx
+}
+
+#pub #fn joined_projection : (input : DeviceView f32) ->
+    (weight : DeviceView u32) ->
+    (projection : DeviceView f32) ->
+    (q : DeviceView f32) ->
+    (k : DeviceView f32) ->
+    (v : DeviceView f32) ->
+    (qw : DeviceView f32) ->
+    (kw : DeviceView f32) ->
+    (qn : DeviceView f32) ->
+    (kn : DeviceView f32) ->
+    (oldk : DeviceView f32) ->
+    (oldv : DeviceView f32) ->
+    (nk : DeviceView f32) ->
+    (nv : DeviceView f32) ->
+    (table : DeviceView f32) ->
+    (qr : DeviceView f32) ->
+    (kr : DeviceView f32) ->
+    (score : DeviceView f32) ->
+    (prob : DeviceView f32) ->
+    (out : DeviceView f32) ->
+    (residual : DeviceView f32) ->
+    (pre : DeviceView f32) ->
+    (op : DeviceView u32) ->
+    (attn_projected : DeviceView f32) ->
+    (post : DeviceView f32) ->
+    (y : DeviceView f32) ->
+    (prem : DeviceView f32) ->
+    (z : DeviceView f32) ->
+    (gate : DeviceView u32) ->
+    (up : DeviceView f32) ->
+    (active : DeviceView f32) ->
+    (down : DeviceView u32) ->
+    (down_out : DeviceView f32) ->
+    (postm : DeviceView f32) ->
+    (layer_out : DeviceView f32) ->
+    (hidden : i32) ->
+    (heads : i32) ->
+    (used : i32) ->
+    (keep : i32) ->
+    (window : i32) ->
+    (width : i32) ->
+    (row : i32) ->
+    (
+        DeviceView f32,
+        DeviceView u32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView u32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView u32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView u32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32
+    )
+    #with PTX
+{
+    #let scratch <- shared_f32 128i32;
+    #let (out, op, attn_projected, scratch) <- bf16_row_body out op attn_projected 1024i32 scratch;
+    #let _ <- shared_end scratch;
+    (
+        input,
+        weight,
+        projection,
+        q,
+        k,
+        v,
+        qw,
+        kw,
+        qn,
+        kn,
+        oldk,
+        oldv,
+        nk,
+        nv,
+        table,
+        qr,
+        kr,
+        score,
+        prob,
+        out,
+        residual,
+        pre,
+        op,
+        attn_projected,
+        post,
+        y,
+        prem,
+        z,
+        gate,
+        up,
+        active,
+        down,
+        down_out,
+        postm,
+        layer_out
+    )
+}
+#compile_ptx joined_projection #to joined_projection_ptx;
+#pub #fn load_joined_projection : (unit : ()) -> (i32, i64) #with IO {
+    IO::cu_module_load_data joined_projection_ptx
+}
+
+#pub #fn joined_attention_residual : (input : DeviceView f32) ->
+    (weight : DeviceView u32) ->
+    (projection : DeviceView f32) ->
+    (q : DeviceView f32) ->
+    (k : DeviceView f32) ->
+    (v : DeviceView f32) ->
+    (qw : DeviceView f32) ->
+    (kw : DeviceView f32) ->
+    (qn : DeviceView f32) ->
+    (kn : DeviceView f32) ->
+    (oldk : DeviceView f32) ->
+    (oldv : DeviceView f32) ->
+    (nk : DeviceView f32) ->
+    (nv : DeviceView f32) ->
+    (table : DeviceView f32) ->
+    (qr : DeviceView f32) ->
+    (kr : DeviceView f32) ->
+    (score : DeviceView f32) ->
+    (prob : DeviceView f32) ->
+    (out : DeviceView f32) ->
+    (residual : DeviceView f32) ->
+    (pre : DeviceView f32) ->
+    (op : DeviceView u32) ->
+    (attn_projected : DeviceView f32) ->
+    (post : DeviceView f32) ->
+    (y : DeviceView f32) ->
+    (prem : DeviceView f32) ->
+    (z : DeviceView f32) ->
+    (gate : DeviceView u32) ->
+    (up : DeviceView f32) ->
+    (active : DeviceView f32) ->
+    (down : DeviceView u32) ->
+    (down_out : DeviceView f32) ->
+    (postm : DeviceView f32) ->
+    (layer_out : DeviceView f32) ->
+    (hidden : i32) ->
+    (heads : i32) ->
+    (used : i32) ->
+    (keep : i32) ->
+    (window : i32) ->
+    (width : i32) ->
+    (row : i32) ->
+    (
+        DeviceView f32,
+        DeviceView u32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView u32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView u32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView u32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32
+    )
+    #with PTX
+{
+    #let scratch <- shared_f32 128i32;
+    #let (attn_projected, post, residual, y, scratch) <- plamo-math::ptx::norm_add_rows
+        attn_projected
+        post
+        residual
+        y
+        1536i32
+        0.2f32
+        0i32
+        row
+        row
+        scratch;
+    #let _ <- shared_end scratch;
+    (
+        input,
+        weight,
+        projection,
+        q,
+        k,
+        v,
+        qw,
+        kw,
+        qn,
+        kn,
+        oldk,
+        oldv,
+        nk,
+        nv,
+        table,
+        qr,
+        kr,
+        score,
+        prob,
+        out,
+        residual,
+        pre,
+        op,
+        attn_projected,
+        post,
+        y,
+        prem,
+        z,
+        gate,
+        up,
+        active,
+        down,
+        down_out,
+        postm,
+        layer_out
+    )
+}
+#compile_ptx joined_attention_residual #to joined_attention_residual_ptx;
+#pub #fn load_joined_attention_residual : (unit : ()) -> (i32, i64) #with IO {
+    IO::cu_module_load_data joined_attention_residual_ptx
+}
+
+#pub #fn joined_pre_mlp_norm : (input : DeviceView f32) ->
+    (weight : DeviceView u32) ->
+    (projection : DeviceView f32) ->
+    (q : DeviceView f32) ->
+    (k : DeviceView f32) ->
+    (v : DeviceView f32) ->
+    (qw : DeviceView f32) ->
+    (kw : DeviceView f32) ->
+    (qn : DeviceView f32) ->
+    (kn : DeviceView f32) ->
+    (oldk : DeviceView f32) ->
+    (oldv : DeviceView f32) ->
+    (nk : DeviceView f32) ->
+    (nv : DeviceView f32) ->
+    (table : DeviceView f32) ->
+    (qr : DeviceView f32) ->
+    (kr : DeviceView f32) ->
+    (score : DeviceView f32) ->
+    (prob : DeviceView f32) ->
+    (out : DeviceView f32) ->
+    (residual : DeviceView f32) ->
+    (pre : DeviceView f32) ->
+    (op : DeviceView u32) ->
+    (attn_projected : DeviceView f32) ->
+    (post : DeviceView f32) ->
+    (y : DeviceView f32) ->
+    (prem : DeviceView f32) ->
+    (z : DeviceView f32) ->
+    (gate : DeviceView u32) ->
+    (up : DeviceView f32) ->
+    (active : DeviceView f32) ->
+    (down : DeviceView u32) ->
+    (down_out : DeviceView f32) ->
+    (postm : DeviceView f32) ->
+    (layer_out : DeviceView f32) ->
+    (hidden : i32) ->
+    (heads : i32) ->
+    (used : i32) ->
+    (keep : i32) ->
+    (window : i32) ->
+    (width : i32) ->
+    (row : i32) ->
+    (
+        DeviceView f32,
+        DeviceView u32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView u32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView u32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView u32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32
+    )
+    #with PTX
+{
+    #let scratch <- shared_f32 128i32;
+    #let (y, prem, z, scratch) <- plamo-math::ptx::layer_row_norm_at
+        y
+        prem
+        z
+        1536i32
+        row
+        row
+        scratch;
+    #let _ <- shared_end scratch;
+    (
+        input,
+        weight,
+        projection,
+        q,
+        k,
+        v,
+        qw,
+        kw,
+        qn,
+        kn,
+        oldk,
+        oldv,
+        nk,
+        nv,
+        table,
+        qr,
+        kr,
+        score,
+        prob,
+        out,
+        residual,
+        pre,
+        op,
+        attn_projected,
+        post,
+        y,
+        prem,
+        z,
+        gate,
+        up,
+        active,
+        down,
+        down_out,
+        postm,
+        layer_out
+    )
+}
+#compile_ptx joined_pre_mlp_norm #to joined_pre_mlp_norm_ptx;
+#pub #fn load_joined_pre_mlp_norm : (unit : ()) -> (i32, i64) #with IO {
+    IO::cu_module_load_data joined_pre_mlp_norm_ptx
+}
+
+#pub #fn joined_gate : (input : DeviceView f32) ->
+    (weight : DeviceView u32) ->
+    (projection : DeviceView f32) ->
+    (q : DeviceView f32) ->
+    (k : DeviceView f32) ->
+    (v : DeviceView f32) ->
+    (qw : DeviceView f32) ->
+    (kw : DeviceView f32) ->
+    (qn : DeviceView f32) ->
+    (kn : DeviceView f32) ->
+    (oldk : DeviceView f32) ->
+    (oldv : DeviceView f32) ->
+    (nk : DeviceView f32) ->
+    (nv : DeviceView f32) ->
+    (table : DeviceView f32) ->
+    (qr : DeviceView f32) ->
+    (kr : DeviceView f32) ->
+    (score : DeviceView f32) ->
+    (prob : DeviceView f32) ->
+    (out : DeviceView f32) ->
+    (residual : DeviceView f32) ->
+    (pre : DeviceView f32) ->
+    (op : DeviceView u32) ->
+    (attn_projected : DeviceView f32) ->
+    (post : DeviceView f32) ->
+    (y : DeviceView f32) ->
+    (prem : DeviceView f32) ->
+    (z : DeviceView f32) ->
+    (gate : DeviceView u32) ->
+    (up : DeviceView f32) ->
+    (active : DeviceView f32) ->
+    (down : DeviceView u32) ->
+    (down_out : DeviceView f32) ->
+    (postm : DeviceView f32) ->
+    (layer_out : DeviceView f32) ->
+    (hidden : i32) ->
+    (heads : i32) ->
+    (used : i32) ->
+    (keep : i32) ->
+    (window : i32) ->
+    (width : i32) ->
+    (row : i32) ->
+    (
+        DeviceView f32,
+        DeviceView u32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView u32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView u32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView u32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32
+    )
+    #with PTX
+{
+    #let (z, gate, up) <- bf16_warp_row z gate up 768i32;
+    (
+        input,
+        weight,
+        projection,
+        q,
+        k,
+        v,
+        qw,
+        kw,
+        qn,
+        kn,
+        oldk,
+        oldv,
+        nk,
+        nv,
+        table,
+        qr,
+        kr,
+        score,
+        prob,
+        out,
+        residual,
+        pre,
+        op,
+        attn_projected,
+        post,
+        y,
+        prem,
+        z,
+        gate,
+        up,
+        active,
+        down,
+        down_out,
+        postm,
+        layer_out
+    )
+}
+#compile_ptx joined_gate #to joined_gate_ptx #with sm_52 #block_x 128;
+#pub #fn load_joined_gate : (unit : ()) -> (i32, i64) #with IO {
+    IO::cu_module_load_data joined_gate_ptx
+}
+
+#pub #fn joined_activation : (input : DeviceView f32) ->
+    (weight : DeviceView u32) ->
+    (projection : DeviceView f32) ->
+    (q : DeviceView f32) ->
+    (k : DeviceView f32) ->
+    (v : DeviceView f32) ->
+    (qw : DeviceView f32) ->
+    (kw : DeviceView f32) ->
+    (qn : DeviceView f32) ->
+    (kn : DeviceView f32) ->
+    (oldk : DeviceView f32) ->
+    (oldv : DeviceView f32) ->
+    (nk : DeviceView f32) ->
+    (nv : DeviceView f32) ->
+    (table : DeviceView f32) ->
+    (qr : DeviceView f32) ->
+    (kr : DeviceView f32) ->
+    (score : DeviceView f32) ->
+    (prob : DeviceView f32) ->
+    (out : DeviceView f32) ->
+    (residual : DeviceView f32) ->
+    (pre : DeviceView f32) ->
+    (op : DeviceView u32) ->
+    (attn_projected : DeviceView f32) ->
+    (post : DeviceView f32) ->
+    (y : DeviceView f32) ->
+    (prem : DeviceView f32) ->
+    (z : DeviceView f32) ->
+    (gate : DeviceView u32) ->
+    (up : DeviceView f32) ->
+    (active : DeviceView f32) ->
+    (down : DeviceView u32) ->
+    (down_out : DeviceView f32) ->
+    (postm : DeviceView f32) ->
+    (layer_out : DeviceView f32) ->
+    (hidden : i32) ->
+    (heads : i32) ->
+    (used : i32) ->
+    (keep : i32) ->
+    (window : i32) ->
+    (width : i32) ->
+    (row : i32) ->
+    (
+        DeviceView f32,
+        DeviceView u32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView u32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView u32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView u32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32
+    )
+    #with PTX
+{
+    #let (up, active) <- plamo-math::ptx::plamo_kernel_swiglu up active 1i32 6144i32;
+    (
+        input,
+        weight,
+        projection,
+        q,
+        k,
+        v,
+        qw,
+        kw,
+        qn,
+        kn,
+        oldk,
+        oldv,
+        nk,
+        nv,
+        table,
+        qr,
+        kr,
+        score,
+        prob,
+        out,
+        residual,
+        pre,
+        op,
+        attn_projected,
+        post,
+        y,
+        prem,
+        z,
+        gate,
+        up,
+        active,
+        down,
+        down_out,
+        postm,
+        layer_out
+    )
+}
+#compile_ptx joined_activation #to joined_activation_ptx;
+#pub #fn load_joined_activation : (unit : ()) -> (i32, i64) #with IO {
+    IO::cu_module_load_data joined_activation_ptx
+}
+
+#pub #fn joined_down : (input : DeviceView f32) ->
+    (weight : DeviceView u32) ->
+    (projection : DeviceView f32) ->
+    (q : DeviceView f32) ->
+    (k : DeviceView f32) ->
+    (v : DeviceView f32) ->
+    (qw : DeviceView f32) ->
+    (kw : DeviceView f32) ->
+    (qn : DeviceView f32) ->
+    (kn : DeviceView f32) ->
+    (oldk : DeviceView f32) ->
+    (oldv : DeviceView f32) ->
+    (nk : DeviceView f32) ->
+    (nv : DeviceView f32) ->
+    (table : DeviceView f32) ->
+    (qr : DeviceView f32) ->
+    (kr : DeviceView f32) ->
+    (score : DeviceView f32) ->
+    (prob : DeviceView f32) ->
+    (out : DeviceView f32) ->
+    (residual : DeviceView f32) ->
+    (pre : DeviceView f32) ->
+    (op : DeviceView u32) ->
+    (attn_projected : DeviceView f32) ->
+    (post : DeviceView f32) ->
+    (y : DeviceView f32) ->
+    (prem : DeviceView f32) ->
+    (z : DeviceView f32) ->
+    (gate : DeviceView u32) ->
+    (up : DeviceView f32) ->
+    (active : DeviceView f32) ->
+    (down : DeviceView u32) ->
+    (down_out : DeviceView f32) ->
+    (postm : DeviceView f32) ->
+    (layer_out : DeviceView f32) ->
+    (hidden : i32) ->
+    (heads : i32) ->
+    (used : i32) ->
+    (keep : i32) ->
+    (window : i32) ->
+    (width : i32) ->
+    (row : i32) ->
+    (
+        DeviceView f32,
+        DeviceView u32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView u32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView u32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView u32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32
+    )
+    #with PTX
+{
+    #let scratch <- shared_f32 128i32;
+    #let (active, down, down_out, scratch) <- down_pair_body active down down_out scratch;
+    #let _ <- shared_end scratch;
+    (
+        input,
+        weight,
+        projection,
+        q,
+        k,
+        v,
+        qw,
+        kw,
+        qn,
+        kn,
+        oldk,
+        oldv,
+        nk,
+        nv,
+        table,
+        qr,
+        kr,
+        score,
+        prob,
+        out,
+        residual,
+        pre,
+        op,
+        attn_projected,
+        post,
+        y,
+        prem,
+        z,
+        gate,
+        up,
+        active,
+        down,
+        down_out,
+        postm,
+        layer_out
+    )
+}
+#compile_ptx joined_down #to joined_down_ptx;
+#pub #fn load_joined_down : (unit : ()) -> (i32, i64) #with IO {
+    IO::cu_module_load_data joined_down_ptx
+}
+
+#pub #fn joined_mlp_residual : (input : DeviceView f32) ->
+    (weight : DeviceView u32) ->
+    (projection : DeviceView f32) ->
+    (q : DeviceView f32) ->
+    (k : DeviceView f32) ->
+    (v : DeviceView f32) ->
+    (qw : DeviceView f32) ->
+    (kw : DeviceView f32) ->
+    (qn : DeviceView f32) ->
+    (kn : DeviceView f32) ->
+    (oldk : DeviceView f32) ->
+    (oldv : DeviceView f32) ->
+    (nk : DeviceView f32) ->
+    (nv : DeviceView f32) ->
+    (table : DeviceView f32) ->
+    (qr : DeviceView f32) ->
+    (kr : DeviceView f32) ->
+    (score : DeviceView f32) ->
+    (prob : DeviceView f32) ->
+    (out : DeviceView f32) ->
+    (residual : DeviceView f32) ->
+    (pre : DeviceView f32) ->
+    (op : DeviceView u32) ->
+    (attn_projected : DeviceView f32) ->
+    (post : DeviceView f32) ->
+    (y : DeviceView f32) ->
+    (prem : DeviceView f32) ->
+    (z : DeviceView f32) ->
+    (gate : DeviceView u32) ->
+    (up : DeviceView f32) ->
+    (active : DeviceView f32) ->
+    (down : DeviceView u32) ->
+    (down_out : DeviceView f32) ->
+    (postm : DeviceView f32) ->
+    (layer_out : DeviceView f32) ->
+    (hidden : i32) ->
+    (heads : i32) ->
+    (used : i32) ->
+    (keep : i32) ->
+    (window : i32) ->
+    (width : i32) ->
+    (row : i32) ->
+    (
+        DeviceView f32,
+        DeviceView u32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView u32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView u32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView u32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32
+    )
+    #with PTX
+{
+    #let scratch <- shared_f32 128i32;
+    #let (down_out, postm, y, layer_out, scratch) <- plamo-math::ptx::norm_add_body
+        down_out
+        postm
+        y
+        layer_out
+        1536i32
+        0.08944271909999159f32
+        scratch;
+    #let _ <- shared_end scratch;
+    (
+        input,
+        weight,
+        projection,
+        q,
+        k,
+        v,
+        qw,
+        kw,
+        qn,
+        kn,
+        oldk,
+        oldv,
+        nk,
+        nv,
+        table,
+        qr,
+        kr,
+        score,
+        prob,
+        out,
+        residual,
+        pre,
+        op,
+        attn_projected,
+        post,
+        y,
+        prem,
+        z,
+        gate,
+        up,
+        active,
+        down,
+        down_out,
+        postm,
+        layer_out
+    )
+}
+#compile_ptx joined_mlp_residual #to joined_mlp_residual_ptx;
+#pub #fn load_joined_mlp_residual : (unit : ()) -> (i32, i64) #with IO {
+    IO::cu_module_load_data joined_mlp_residual_ptx
+}

@@ -1,0 +1,12 @@
+#fn meta : (T : Type[0]) -> Type[0] { T }
+#struct Info : Type[0] { kind : Type[0], value : i32, }
+#type Chain : Type[0] { end : Chain, link : Info -> Rc Chain -> Chain, }
+#entrypoint main;
+#fn main : () #with IO {
+ #let r = #loop (r : Rc Chain = rc_new Chain Chain::end) (n : i32 = 2i32) {
+  #if i32_eq n 0i32 { #break r; };
+  #continue (rc_new Chain (Chain::link (Info {kind=meta i32,value=37i32}) r)) (i32_sub n 1i32);
+ };
+ rc_release Chain r;
+ #let _ : () <- IO::sys_exit 37i32; ()
+}

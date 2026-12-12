@@ -6,9 +6,7 @@
 #entrypoint main;
 
 #fn main : () #with IO {
-    #let (_, sum) = #loop
-        (counter : i32 = 0i32)
-        (sum : i32 = 0i32) {
+    #let (_, sum) = #loop (counter : i32 = 0i32) (sum : i32 = 0i32) {
         #let next_counter = i32_add counter 1i32;
         #if i32_eq next_counter 5i32 {
             #continue next_counter sum;

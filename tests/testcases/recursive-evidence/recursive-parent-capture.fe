@@ -1,0 +1,16 @@
+#fn meta : (T : Type[0]) -> Type[0] { T }
+#struct Info : Type[0] { kind : Type[0], value : i32, }
+#type Chain : Type[0] { end : Chain, link : Info -> Rc Chain -> Chain, }
+#bind_builtin "rc_read:Chain" #as chain_read;
+#use frontend_metadata::seed; #fn seed : Info {Info {kind=meta i32,value=37i32}} #fn build : (n : i32) -> Rc Chain {
+ #let info = seed; #let bytes = arrayvl_new info.kind 1i32; array_free bytes; #if i32_eq n 0i32 { rc_new Chain Chain::end } #else {
+  rc_new Chain (Chain::link info (build (i32_sub n 1i32)))
+ }
+}
+#entrypoint main;
+#fn main : () #with IO {
+ #let seed = Info {kind=meta u8,value=37i32}; #let r = build 2i32;
+ #let (r,chain) = chain_read r; rc_release Chain r;
+ #let n = #match chain { Chain::end => 1i32, Chain::link info tail => {rc_release Chain tail; #let a = arrayvl_new info.kind 1i32; array_free a; info.value}, };
+ #let _ : () <- IO::sys_exit n; ()
+}

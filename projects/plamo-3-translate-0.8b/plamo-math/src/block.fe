@@ -1,0 +1,3516 @@
+#use plamo-math::prefill::Chunk;
+#use plamo-math::prefill::Entries;
+#use std_core::option::Option;
+#use plamo-math::packed::Weight;
+#use std_core::primitive::array::ArrayVLPTX;
+#use plamo-math::packed::TailEntries;
+#use std_core::primitive::i32::i32_bits_from_f32;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_sub;
+#use std_core::primitive::i32::i32_mul;
+#use std_core::primitive::i32::i32_div;
+#use std_core::primitive::i32::i32_lt;
+#use std_core::primitive::i32::i32_gt;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::f32::f32_add;
+#use std_core::primitive::f32::f32_sub;
+#use std_core::primitive::f32::f32_mul;
+#use std_core::primitive::f32::f32_div;
+#use std_core::primitive::f32::f32_sqrt;
+#use std_core::primitive::f32::f32_from_i32;
+#use std_core::primitive::f32::f32_lt;
+#use std_core::primitive::f32::f32_gt;
+#use std_core::io::IO;
+#use std_core::result::Result;
+#use std_core::primitive::bool::bool_not;
+#use std_core::primitive::bool::bool_and;
+#use std_core::primitive::array::arrayvl_new;
+#use std_core::primitive::array::array_set;
+#use plamo-math::Buffer;
+#use plamo-math::upload;
+#use plamo-math::free;
+#use plamo-math::NormKernel;
+#use plamo-math::norm_with_kernel;
+#use plamo-math::swiglu_with_kernel;
+#use plamo-math::ops::length;
+#use plamo-math::ops::require;
+#use plamo-math::ops::project_with_kernel;
+#use plamo-math::ops::ProjectKernel;
+#use plamo-math::ops::slice_with_kernel;
+#use plamo-math::ops::KernelEntry;
+#use plamo-math::ops::add_with_kernel;
+#use plamo-math::ops::append_with_kernel;
+#use plamo-math::ops::rotate_with_kernel;
+#use plamo-math::ops::attention_with_entries;
+#use plamo-math::ops::AttentionEntries;
+#type CacheReserve : Type[0] {
+    none : () -> CacheReserve,
+    pair : Buffer -> Buffer -> Buffer -> CacheReserve,
+}
+#pub #type Cache : Type[0] {
+    cache : i32 ->
+        i32 ->
+        bool ->
+        i32 ->
+        i32 ->
+        i32 ->
+        Buffer ->
+        Buffer ->
+        Buffer ->
+        CacheReserve ->
+        Cache,
+}
+// capacity, window, full, layer tag, absolute next position, retained rows,
+// unrotated K,V and immutable owned RoPE table. Local coordinates remain crop-relative.
+#pub #fn cache_new : (capacity : i32) -> (window : i32) -> (layer : i32) -> Result Cache ()
+    #with IO
+{
+    #let full = plamo-math::shape::full_attention_layer layer;
+    #let valid = #if i32_lt layer 0i32 { false } #else #if i32_gt layer 15i32 { false } #else #if
+        i32_lt capacity 1i32 { false } #else #if i32_gt
+            capacity
+            (plamo-math::shape::context_capacity ()) { false } #else #if i32_lt window 1i32 {
+        false
+    } #else #if i32_gt window 2048i32 { false } #else {
+        #if full { true } #else { bool_not (i32_lt capacity window) }
+    };
+    #if bool_not valid { Result::err Cache () () } #else {
+        // Empty owners contain one initialized zero row; no uninitialized device reads.
+        #let k <- upload (zeros 128i32);
+        #let v <- upload (zeros 128i32);
+        // Generate every reachable row once on the GPU using the fixed F32 equation.
+        // Full attention retains up to capacity; local attention retains window rows.
+        #let rows = #if full { capacity } #else { window };
+        #let table <- require (plamo-math::ops::rope_table_checked rows full);
+        Result::ok
+            Cache
+            ()
+            (Cache::cache capacity window full layer 0i32 0i32 k v table (CacheReserve::none ()))
+    }
+}
+// Fixed-source constructor: local layers always use window2048. The generic
+// constructor remains available only for synthetic/diagnostic geometry.
+#pub #fn model_cache_new : (layer : i32) -> (capacity : i32) -> Result Cache () #with IO {
+    #if i32_lt layer 0i32 { Result::err Cache () () } #else #if i32_gt layer 15i32 {
+        Result::err Cache () ()
+    } #else { cache_new capacity 2048i32 layer }
+}
+#fn zeros : (n : i32) -> std_core::primitive::array::ArrayVL f32 {
+    #loop (a : std_core::primitive::array::ArrayVL f32 = arrayvl_new f32 n) (i : i32 = 0i32) {
+        #if i32_lt i n {
+            #continue (array_set a i 0.0f32) (i32_add i 1i32);
+        } #else {
+            #break a;
+        };
+    }
+}
+#pub #fn cache_free : (cache : Cache) -> () #with IO {
+    #match cache {
+        Cache::cache _ _ _ _ _ _ k v table reserve =>
+            {
+                #let _ <- free k;
+                #let _ <- free v;
+                #let _ <- free table;
+                cache_reserve_free reserve
+            },
+    }
+}
+#fn cache_reserve_free : (reserve : CacheReserve) -> () #with IO {
+    #match reserve {
+        CacheReserve::none _ => (),
+        CacheReserve::pair k v rotated =>
+            {
+                #let _ <- free k;
+                #let _ <- free v;
+                free rotated
+            },
+    }
+}
+#fn cache_buffer : (size : i32) -> Buffer #with IO {
+    #let (status, data) <- IO::arrayvlptx_new f32 size;
+    #let _ <- cuda_check status;
+    Buffer::buffer size data
+}
+// A packed session alternates two complete K/V pairs per layer.
+#pub #fn cache_reserve : (cache : Cache) -> Cache #with IO {
+    #match cache {
+        Cache::cache cap window full layer position used k v table reserve =>
+            {
+                #if bool_not (i32_eq used 0i32) {
+                    #let _ <- IO::panic "cache reserve requires an empty cache";
+                };
+                #let _ <- free k;
+                #let _ <- free v;
+                #let _ <- cache_reserve_free reserve;
+                #let size = i32_mul (#if full { cap } #else { window }) 128i32;
+                #let k <- cache_buffer size;
+                #let v <- cache_buffer size;
+                #let alternate_k <- cache_buffer size;
+                #let alternate_v <- cache_buffer size;
+                #let rotated <- cache_buffer size;
+                Cache::cache
+                    cap
+                    window
+                    full
+                    layer
+                    position
+                    used
+                    k
+                    v
+                    table
+                    (CacheReserve::pair alternate_k alternate_v rotated)
+            },
+    }
+}
+#pub #fn cache_reset : (cache : Cache) -> Cache #with IO {
+    #match cache {
+        Cache::cache cap window full layer _ _ k v table reserve =>
+            {
+                #match reserve {
+                    CacheReserve::none _ =>
+                        {
+                            #let _ <- free k;
+                            #let _ <- free v;
+                            #let k <- upload (zeros 128i32);
+                            #let v <- upload (zeros 128i32);
+                            Cache::cache
+                                cap
+                                window
+                                full
+                                layer
+                                0i32
+                                0i32
+                                k
+                                v
+                                table
+                                (CacheReserve::none ())
+                        },
+                    CacheReserve::pair next_k next_v rotated =>
+                        Cache::cache
+                            cap
+                            window
+                            full
+                            layer
+                            0i32
+                            0i32
+                            k
+                            v
+                            table
+                            (CacheReserve::pair next_k next_v rotated),
+                }
+            },
+    }
+}
+#pub #fn cache_position : (cache : Cache) -> (Cache, i32) {
+    #match cache {
+        Cache::cache cap window full layer position used k v table reserve =>
+            (Cache::cache cap window full layer position used k v table reserve, position),
+    }
+}
+#pub #fn cache_compatible : (cache : Cache) ->
+    (position : i32) ->
+    (target_layer : i32) ->
+    (Cache, bool) {
+    #match cache {
+        Cache::cache cap window full layer next used k v table reserve =>
+            {
+                #let full_layer = plamo-math::shape::full_attention_layer target_layer;
+                #let valid = #if bool_not (i32_eq layer target_layer) { false } #else #if i32_eq
+                    position
+                    next {
+                    #if i32_lt position (plamo-math::shape::context_capacity ()) {
+                        #if full { #if full_layer { i32_lt used cap } #else { false } } #else {
+                            bool_not full_layer
+                        }
+                    } #else { false }
+                } #else { false };
+                (Cache::cache cap window full layer next used k v table reserve, valid)
+            },
+    }
+}
+// Single append/attention transaction. Invalid shape/position leaves all owners
+// and cache state unchanged and performs no allocation or launch.
+#pub #fn cached_attention_checked : (cache : Cache) ->
+    (q : Buffer) ->
+    (k : Buffer) ->
+    (v : Buffer) ->
+    (heads : i32) ->
+    (position : i32) ->
+    (target_layer : i32) ->
+    (Cache, Buffer, Buffer, Buffer, Result Buffer ())
+    #with IO
+{
+    cached_attention_with_entries
+        cache
+        q
+        k
+        v
+        heads
+        position
+        target_layer
+        KernelEntry::per_call
+        KernelEntry::per_call
+        (plamo-math::ops::attention_per_call ())
+}
+#pub #fn cached_attention_with_entries : (cache : Cache) ->
+    (q : Buffer) ->
+    (k : Buffer) ->
+    (v : Buffer) ->
+    (heads : i32) ->
+    (position : i32) ->
+    (target_layer : i32) ->
+    (rotate : KernelEntry) ->
+    (append : KernelEntry) ->
+    (attention : AttentionEntries) ->
+    (Cache, Buffer, Buffer, Buffer, Result Buffer ())
+    #with IO
+{
+    cached_attention_with_preparation
+        cache
+        q
+        k
+        v
+        heads
+        position
+        target_layer
+        (CachePreparation::individual rotate append)
+        attention
+}
+#type CachePreparation : Type[0] {
+    individual : KernelEntry -> KernelEntry -> CachePreparation,
+    fused : i64 -> i64 -> CachePreparation,
+}
+#fn cached_attention_with_preparation : (cache : Cache) ->
+    (q : Buffer) ->
+    (k : Buffer) ->
+    (v : Buffer) ->
+    (heads : i32) ->
+    (position : i32) ->
+    (target_layer : i32) ->
+    (prepare : CachePreparation) ->
+    (attention : AttentionEntries) ->
+    (Cache, Buffer, Buffer, Buffer, Result Buffer ())
+    #with IO
+{
+    #let (cache, valid) = cache_compatible cache position target_layer;
+    #let (q, qn) = length q;
+    #let (k, kn) = length k;
+    #let (v, vn) = length v;
+    #let valid = #if valid {
+        #if i32_lt heads 1i32 { false } #else #if i32_gt heads 16i32 { false } #else {
+            bool_and
+                (i32_eq qn (i32_mul heads 128i32))
+                (bool_and (i32_eq kn 128i32) (i32_eq vn 128i32))
+        }
+    } #else { false };
+    #if bool_not valid { (cache, q, k, v, Result::err Buffer () ()) } #else {
+        #match cache {
+            Cache::cache cap window full layer next used oldk oldv table reserve =>
+                {
+                    #let keep = #if full { used } #else {
+                        #if i32_lt used window { used } #else { i32_sub window 1i32 }
+                    };
+                    #let count = i32_add keep 1i32;
+                    #let (q, k, v, newk, newv, qr, kr, table) <- #match prepare {
+                        CachePreparation::individual rotate append =>
+                            {
+                                #let (oldk, k, result) <- append_with_kernel
+                                    oldk
+                                    k
+                                    used
+                                    keep
+                                    128i32
+                                    append;
+                                #let newk <- require result;
+                                #let _ <- free oldk;
+                                #let (oldv, v, result) <- append_with_kernel
+                                    oldv
+                                    v
+                                    used
+                                    keep
+                                    128i32
+                                    append;
+                                #let newv <- require result;
+                                #let _ <- free oldv;
+                                #let (q, table, result) <- rotate_with_kernel
+                                    q
+                                    table
+                                    1i32
+                                    heads
+                                    keep
+                                    rotate;
+                                #let qr <- require result;
+                                #let (newk, table, result) <- rotate_with_kernel
+                                    newk
+                                    table
+                                    count
+                                    1i32
+                                    0i32
+                                    rotate;
+                                #let kr <- require result;
+                                (q, k, v, newk, newv, qr, kr, table)
+                            },
+                        CachePreparation::fused rotate append =>
+                            {
+                                #let (k, v, newk, newv) <- append_kv_resident
+                                    oldk
+                                    oldv
+                                    k
+                                    v
+                                    used
+                                    keep
+                                    count
+                                    append;
+                                #let (q, newk, table, qr, kr) <- rotate_qk_resident
+                                    q
+                                    newk
+                                    table
+                                    heads
+                                    keep
+                                    count
+                                    rotate;
+                                (q, k, v, newk, newv, qr, kr, table)
+                            },
+                    };
+                    #let (qr, kr, newv, result) <- attention_with_entries
+                        qr
+                        kr
+                        newv
+                        1i32
+                        heads
+                        count
+                        (#if full { cap } #else { window })
+                        attention;
+                    #let _ <- free qr;
+                    #let _ <- free kr;
+                    (
+                        Cache::cache
+                            cap
+                            window
+                            full
+                            layer
+                            (i32_add next 1i32)
+                            count
+                            newk
+                            newv
+                            table
+                            reserve,
+                        q,
+                        k,
+                        v,
+                        result
+                    )
+                },
+        }
+    }
+}
+// These resident kernels receive dimensions from the validated cache transaction.
+#fn append_kv_resident : (oldk : Buffer) ->
+    (oldv : Buffer) ->
+    (k : Buffer) ->
+    (v : Buffer) ->
+    (used : i32) ->
+    (keep : i32) ->
+    (count : i32) ->
+    (entry : i64) ->
+    (Buffer, Buffer, Buffer, Buffer)
+    #with IO
+{
+    #match (oldk, oldv, k, v) {
+        (Buffer::buffer _ oldk, Buffer::buffer _ oldv, Buffer::buffer kn k, Buffer::buffer vn v) =>
+            {
+                #let size = i32_mul count 128i32;
+                #let (status, newk) <- IO::arrayvlptx_new f32 size;
+                #let _ <- cuda_check status;
+                #let (status, newv) <- IO::arrayvlptx_new f32 size;
+                #let _ <- cuda_check status;
+                #let ((oldk, oldv, k, v, newk, newv, _, _), status) <- IO::cu_launch_loaded
+                    plamo-math::inference_ptx::append_kv
+                    entry
+                    (oldk, oldv, k, v, newk, newv, used, keep)
+                    count
+                    1i32
+                    1i32
+                    128i32
+                    1i32
+                    1i32;
+                #let _ <- cuda_check status;
+                #let _ <- IO::device_free oldk;
+                #let _ <- IO::device_free oldv;
+                (
+                    Buffer::buffer kn k,
+                    Buffer::buffer vn v,
+                    Buffer::buffer size newk,
+                    Buffer::buffer size newv
+                )
+            },
+    }
+}
+#fn rotate_qk_resident : (q : Buffer) ->
+    (k : Buffer) ->
+    (table : Buffer) ->
+    (heads : i32) ->
+    (keep : i32) ->
+    (count : i32) ->
+    (entry : i64) ->
+    (Buffer, Buffer, Buffer, Buffer, Buffer)
+    #with IO
+{
+    #match (q, k, table) {
+        (Buffer::buffer qn q, Buffer::buffer kn k, Buffer::buffer tn table) =>
+            {
+                #let (status, qr) <- IO::arrayvlptx_new f32 qn;
+                #let _ <- cuda_check status;
+                #let (status, kr) <- IO::arrayvlptx_new f32 kn;
+                #let _ <- cuda_check status;
+                #let grid = #if i32_lt count heads { heads } #else { count };
+                #let ((q, k, table, qr, kr, _, _), status) <- IO::cu_launch_loaded
+                    plamo-math::inference_ptx::rotate_qk
+                    entry
+                    (q, k, table, qr, kr, heads, keep)
+                    grid
+                    1i32
+                    1i32
+                    128i32
+                    1i32
+                    1i32;
+                #let _ <- cuda_check status;
+                (
+                    Buffer::buffer qn q,
+                    Buffer::buffer kn k,
+                    Buffer::buffer tn table,
+                    Buffer::buffer qn qr,
+                    Buffer::buffer kn kr
+                )
+            },
+    }
+}
+#fn cuda_check : (status : i32) -> () #with IO {
+    #if bool_not (i32_eq status 0i32) {
+        #let _ <- IO::panic "cache preparation CUDA status";
+    };
+    ()
+}
+#pub #type Weights : Type[0] {
+    #pub weights : Buffer ->
+        Buffer ->
+        Buffer ->
+        Buffer ->
+        Buffer ->
+        Buffer ->
+        Buffer ->
+        Buffer ->
+        Buffer ->
+        Buffer ->
+        Weights,
+}
+// The GPU checkpoint path stores attention projection matrices as lossless BF16 pairs.
+#type ProjectionWeight : Type[0] {
+    expanded : Buffer -> ProjectionWeight,
+    paired : ArrayVLPTX u32 -> ProjectionWeight,
+}
+#type BlockWeights : Type[0] {
+    weights : Buffer ->
+        ProjectionWeight ->
+        Buffer ->
+        Buffer ->
+        ProjectionWeight ->
+        Buffer ->
+        Buffer ->
+        Buffer ->
+        BlockWeights,
+}
+#type GateProjection : Type[0] {
+    f32 : Buffer -> GateProjection,
+    tensor : Buffer -> plamo-math::packed::Weight -> GateProjection,
+    paired : plamo-math::packed::Weight -> Option (ArrayVLPTX f32) -> GateProjection,
+}
+#type TensorDown : Type[0] {
+    disabled : Buffer -> TensorDown,
+    enabled : Buffer -> plamo-math::packed::Weight -> TensorDown,
+    paired : plamo-math::packed::Weight -> Option (ArrayVLPTX f32) -> TensorDown,
+}
+#pub #type Block : Type[0] {
+    block : i32 -> i32 -> i32 -> i32 -> BlockWeights -> GateProjection -> TensorDown -> Block,
+}
+#fn gate_free : (gate : GateProjection) -> () #with IO {
+    #match gate {
+        GateProjection::f32 w => free w,
+        GateProjection::tensor w packed =>
+            {
+                #let _ <- free w;
+                plamo-math::packed::free packed
+            },
+        GateProjection::paired packed cached =>
+            {
+                #let _ <- #match cached {
+                    Option::none _ => (),
+                    Option::some _ data => IO::device_free data,
+                };
+                plamo-math::packed::free packed
+            },
+    }
+}
+// Rejection preserves both owners.
+#pub #fn with_tensor_gate_checked : (b : Block) ->
+    (packed : plamo-math::packed::Weight) ->
+    Result Block (Block, plamo-math::packed::Weight) {
+    #match b {
+        Block::block hidden heads inner layer ws gate down =>
+            {
+                #let (packed, wi, wo) = plamo-math::packed::geometry packed;
+                #let valid = #if i32_eq wi hidden { i32_eq wo (i32_mul inner 2i32) } #else {
+                    false
+                };
+                #match gate {
+                    GateProjection::f32 w =>
+                        {
+                            #if valid {
+                                Result::ok
+                                    Block
+                                    (Block, plamo-math::packed::Weight)
+                                    (
+                                        Block::block
+                                            hidden
+                                            heads
+                                            inner
+                                            layer
+                                            ws
+                                            (GateProjection::tensor w packed)
+                                            down
+                                    )
+                            } #else {
+                                Result::err
+                                    Block
+                                    (Block, plamo-math::packed::Weight)
+                                    (
+                                        Block::block
+                                            hidden
+                                            heads
+                                            inner
+                                            layer
+                                            ws
+                                            (GateProjection::f32 w)
+                                            down,
+                                        packed
+                                    )
+                            }
+                        },
+                    GateProjection::tensor w old =>
+                        Result::err
+                            Block
+                            (Block, plamo-math::packed::Weight)
+                            (
+                                Block::block
+                                    hidden
+                                    heads
+                                    inner
+                                    layer
+                                    ws
+                                    (GateProjection::tensor w old)
+                                    down,
+                                packed
+                            ),
+                    GateProjection::paired old cached =>
+                        Result::err
+                            Block
+                            (Block, plamo-math::packed::Weight)
+                            (
+                                Block::block
+                                    hidden
+                                    heads
+                                    inner
+                                    layer
+                                    ws
+                                    (GateProjection::paired old cached)
+                                    down,
+                                packed
+                            ),
+                }
+            },
+    }
+}
+#pub #fn with_pair_gate_checked : (b : Block) ->
+    (packed : plamo-math::packed::Weight) ->
+    Result Block (Block, plamo-math::packed::Weight)
+    #with IO
+{
+    #match b {
+        Block::block hidden heads inner layer ws gate down =>
+            {
+                #let (packed, fixed) = plamo-math::packed::gate_pair_matches packed;
+                #let valid = #if fixed {
+                    #if i32_eq hidden 1536i32 { i32_eq inner 6144i32 } #else { false }
+                } #else { false };
+                #match gate {
+                    GateProjection::f32 w =>
+                        {
+                            #if valid {
+                                #let _ <- free w;
+                                Result::ok
+                                    Block
+                                    (Block, plamo-math::packed::Weight)
+                                    (
+                                        Block::block
+                                            hidden
+                                            heads
+                                            inner
+                                            layer
+                                            ws
+                                            (
+                                                GateProjection::paired
+                                                    packed
+                                                    (Option::none (ArrayVLPTX f32))
+                                            )
+                                            down
+                                    )
+                            } #else {
+                                Result::err
+                                    Block
+                                    (Block, plamo-math::packed::Weight)
+                                    (
+                                        Block::block
+                                            hidden
+                                            heads
+                                            inner
+                                            layer
+                                            ws
+                                            (GateProjection::f32 w)
+                                            down,
+                                        packed
+                                    )
+                            }
+                        },
+                    GateProjection::tensor w old =>
+                        Result::err
+                            Block
+                            (Block, plamo-math::packed::Weight)
+                            (
+                                Block::block
+                                    hidden
+                                    heads
+                                    inner
+                                    layer
+                                    ws
+                                    (GateProjection::tensor w old)
+                                    down,
+                                packed
+                            ),
+                    GateProjection::paired old cached =>
+                        Result::err
+                            Block
+                            (Block, plamo-math::packed::Weight)
+                            (
+                                Block::block
+                                    hidden
+                                    heads
+                                    inner
+                                    layer
+                                    ws
+                                    (GateProjection::paired old cached)
+                                    down,
+                                packed
+                            ),
+                }
+            },
+    }
+}
+// The Tensor down path requires aligned, tiled M=1 weights.
+#pub #fn with_tensor_down_checked : (b : Block) ->
+    (packed : plamo-math::packed::Weight) ->
+    Result Block (Block, plamo-math::packed::Weight) {
+    #match b {
+        Block::block hidden heads inner layer ws gate down =>
+            {
+                #let (packed, valid) = plamo-math::packed::tiled_row_matches packed inner hidden;
+                #match down {
+                    TensorDown::disabled w =>
+                        {
+                            #if valid {
+                                Result::ok
+                                    Block
+                                    (Block, plamo-math::packed::Weight)
+                                    (
+                                        Block::block
+                                            hidden
+                                            heads
+                                            inner
+                                            layer
+                                            ws
+                                            gate
+                                            (TensorDown::enabled w packed)
+                                    )
+                            } #else {
+                                Result::err
+                                    Block
+                                    (Block, plamo-math::packed::Weight)
+                                    (
+                                        Block::block
+                                            hidden
+                                            heads
+                                            inner
+                                            layer
+                                            ws
+                                            gate
+                                            (TensorDown::disabled w),
+                                        packed
+                                    )
+                            }
+                        },
+                    TensorDown::enabled w old =>
+                        Result::err
+                            Block
+                            (Block, plamo-math::packed::Weight)
+                            (
+                                Block::block
+                                    hidden
+                                    heads
+                                    inner
+                                    layer
+                                    ws
+                                    gate
+                                    (TensorDown::enabled w old),
+                                packed
+                            ),
+                    TensorDown::paired old down_cache =>
+                        Result::err
+                            Block
+                            (Block, plamo-math::packed::Weight)
+                            (
+                                Block::block
+                                    hidden
+                                    heads
+                                    inner
+                                    layer
+                                    ws
+                                    gate
+                                    (TensorDown::paired old down_cache),
+                                packed
+                            ),
+                }
+            },
+    }
+}
+// The fixed GPU loader installs row-major BF16 from the checked checkpoint.
+#pub #fn pack_block_down : (b : Block) -> Block #with IO {
+    #match b {
+        Block::block hidden heads inner layer ws gate down =>
+            {
+                #match down {
+                    TensorDown::disabled w =>
+                        {
+                            #if i32_eq hidden 1536i32 {
+                                #if i32_eq inner 6144i32 {
+                                    #let (w, packed) <- plamo-math::packed::pack_expanded_down_pairs
+                                        w;
+                                    #let _ <- free w;
+                                    Block::block
+                                        hidden
+                                        heads
+                                        inner
+                                        layer
+                                        ws
+                                        gate
+                                        (TensorDown::paired packed (Option::none (ArrayVLPTX f32)))
+                                } #else {
+                                    Block::block
+                                        hidden
+                                        heads
+                                        inner
+                                        layer
+                                        ws
+                                        gate
+                                        (TensorDown::disabled w)
+                                }
+                            } #else {
+                                Block::block
+                                    hidden
+                                    heads
+                                    inner
+                                    layer
+                                    ws
+                                    gate
+                                    (TensorDown::disabled w)
+                            }
+                        },
+                    TensorDown::enabled w packed =>
+                        Block::block
+                            hidden
+                            heads
+                            inner
+                            layer
+                            ws
+                            gate
+                            (TensorDown::enabled w packed),
+                    TensorDown::paired packed down_cache =>
+                        Block::block
+                            hidden
+                            heads
+                            inner
+                            layer
+                            ws
+                            gate
+                            (TensorDown::paired packed down_cache),
+                }
+            },
+    }
+}
+#fn project_gate : (x : Buffer) ->
+    (gate : GateProjection) ->
+    (input : i32) ->
+    (output : i32) ->
+    (project : ProjectKernel) ->
+    (pair : KernelEntry) ->
+    (Buffer, GateProjection, Result Buffer ())
+    #with IO
+{
+    #match gate {
+        GateProjection::f32 w =>
+            {
+                #let (x, w, r) <- project_with_kernel x w 1i32 input output project;
+                (x, GateProjection::f32 w, r)
+            },
+        GateProjection::paired packed cached =>
+            {
+                #let (x, packed, r) <- plamo-math::packed::gate_pair_project x packed pair;
+                (x, GateProjection::paired packed cached, r)
+            },
+        GateProjection::tensor w packed =>
+            {
+                #let (x, packed, r) <- plamo-math::packed::tensor_project_checked
+                    x
+                    packed
+                    1i32
+                    input
+                    output;
+                (x, GateProjection::tensor w packed, r)
+            },
+    }
+}
+#fn project_down : (x : Buffer) ->
+    (down : TensorDown) ->
+    (input : i32) ->
+    (output : i32) ->
+    (project : ProjectKernel) ->
+    (Buffer, TensorDown, Result Buffer ())
+    #with IO
+{
+    #match down {
+        TensorDown::disabled w =>
+            {
+                #let (x, w, r) <- project_with_kernel x w 1i32 input output project;
+                (x, TensorDown::disabled w, r)
+            },
+        TensorDown::enabled w packed =>
+            {
+                #let (x, packed, r) <- plamo-math::packed::tensor_down_project_checked
+                    x
+                    packed
+                    input
+                    output;
+                (x, TensorDown::enabled w packed, r)
+            },
+        TensorDown::paired packed down_cache =>
+            {
+                #let (x, packed, r) <- plamo-math::packed::project_checked
+                    x
+                    packed
+                    1i32
+                    input
+                    output;
+                (x, TensorDown::paired packed down_cache, r)
+            },
+    }
+}
+#pub #fn weights_free : (weights : Weights) -> () #with IO {
+    #match weights {
+        Weights::weights a b c d e f g h i j =>
+            {
+                #let _ <- free a;
+                #let _ <- free b;
+                #let _ <- free c;
+                #let _ <- free d;
+                #let _ <- free e;
+                #let _ <- free f;
+                #let _ <- free g;
+                #let _ <- free h;
+                #let _ <- free i;
+                #let _ <- free j;
+                ()
+            },
+    }
+}
+#fn free_projection : (w : ProjectionWeight) -> () #with IO {
+    #match w {
+        ProjectionWeight::expanded w => free w,
+        ProjectionWeight::paired w =>
+            {
+                #let _ <- IO::device_free w;
+                ()
+            },
+    }
+}
+#pub #fn pack_block_qkv : (b : Block) -> Block #with IO {
+    #match b {
+        Block::block hidden heads inner layer weights gate down =>
+            {
+                #match weights {
+                    BlockWeights::weights a qkv c d e f g j =>
+                        {
+                            #let qkv <- #match qkv {
+                                ProjectionWeight::expanded w =>
+                                    {
+                                        #if i32_eq hidden 1536i32 {
+                                            #if i32_eq heads 16i32 {
+                                                #let packed <-
+                                                    plamo-math::packed::pack_expanded_qkv_pairs w;
+                                                ProjectionWeight::paired packed
+                                            } #else { ProjectionWeight::expanded w }
+                                        } #else { ProjectionWeight::expanded w }
+                                    },
+                                ProjectionWeight::paired packed => ProjectionWeight::paired packed,
+                            };
+                            Block::block
+                                hidden
+                                heads
+                                inner
+                                layer
+                                (BlockWeights::weights a qkv c d e f g j)
+                                gate
+                                down
+                        },
+                }
+            },
+    }
+}
+#pub #fn pack_block_attention_output : (b : Block) -> Block #with IO {
+    #match b {
+        Block::block hidden heads inner layer weights gate down =>
+            {
+                #match weights {
+                    BlockWeights::weights pre qkv qw kw output post prem postm =>
+                        {
+                            #let output <- #match output {
+                                ProjectionWeight::expanded w =>
+                                    {
+                                        #if bool_and (i32_eq hidden 1536i32) (i32_eq heads 16i32) {
+                                            #let packed <-
+                                                plamo-math::packed::pack_expanded_output_pairs w;
+                                            ProjectionWeight::paired packed
+                                        } #else { ProjectionWeight::expanded w }
+                                    },
+                                ProjectionWeight::paired packed => ProjectionWeight::paired packed,
+                            };
+                            Block::block
+                                hidden
+                                heads
+                                inner
+                                layer
+                                (BlockWeights::weights pre qkv qw kw output post prem postm)
+                                gate
+                                down
+                        },
+                }
+            },
+    }
+}
+#pub #fn block_free : (block : Block) -> () #with IO {
+    #match block {
+        Block::block _ _ _ _ w gate down =>
+            {
+                #match w {
+                    BlockWeights::weights a b c d e f g j =>
+                        {
+                            #let _ <- free a;
+                            #let _ <- free_projection b;
+                            #let _ <- free c;
+                            #let _ <- free d;
+                            #let _ <- free_projection e;
+                            #let _ <- free f;
+                            #let _ <- free g;
+                            #let _ <- free j;
+                            #let _ <- gate_free gate;
+                            #match down {
+                                TensorDown::disabled w => free w,
+                                TensorDown::enabled w packed =>
+                                    {
+                                        #let _ <- free w;
+                                        plamo-math::packed::free packed
+                                    },
+                                TensorDown::paired packed down_cache =>
+                                    {
+                                        #let _ <- #match down_cache {
+                                            Option::none _ => (),
+                                            Option::some _ data => IO::device_free data,
+                                        };
+                                        plamo-math::packed::free packed
+                                    },
+                            }
+                        },
+                }
+            },
+    }
+}
+#pub #fn block_new_checked : (w : Weights) ->
+    (hidden : i32) ->
+    (heads : i32) ->
+    (inner : i32) ->
+    (layer : i32) ->
+    Result Block Weights {
+    #let geometry = #if i32_lt hidden 1i32 { false } #else #if i32_gt hidden 1536i32 { false } #else
+        #if i32_lt heads 1i32 { false } #else #if i32_gt heads 16i32 { false } #else #if i32_lt
+            inner
+            1i32 { false } #else #if i32_gt inner 6144i32 { false } #else #if i32_lt layer 0i32 {
+        false
+    } #else { bool_not (i32_gt layer 15i32) };
+    #match w {
+        Weights::weights a b c d e f g h i j =>
+            {
+                #let (a, an) = length a;
+                #let (b, bn) = length b;
+                #let (c, cn) = length c;
+                #let (d, dn) = length d;
+                #let (e, en) = length e;
+                #let (f, fn) = length f;
+                #let (g, gn) = length g;
+                #let (h, hn) = length h;
+                #let (i, in) = length i;
+                #let (j, jn) = length j;
+                #let valid = #if geometry {
+                    #if i32_eq an (hidden) {
+                        #if i32_eq bn (i32_mul (i32_add (i32_mul heads 128i32) 256i32) hidden) {
+                            #if i32_eq cn (128i32) {
+                                #if i32_eq dn (128i32) {
+                                    #if i32_eq en (i32_mul hidden (i32_mul heads 128i32)) {
+                                        #if i32_eq fn (hidden) {
+                                            #if i32_eq gn (hidden) {
+                                                #if i32_eq hn (i32_mul (i32_mul inner 2i32) hidden) {
+                                                    #if i32_eq in (i32_mul hidden inner) {
+                                                        #if i32_eq jn (hidden) { true } #else {
+                                                            false
+                                                        }
+                                                    } #else { false }
+                                                } #else { false }
+                                            } #else { false }
+                                        } #else { false }
+                                    } #else { false }
+                                } #else { false }
+                            } #else { false }
+                        } #else { false }
+                    } #else { false }
+                } #else { false };
+                #if valid {
+                    Result::ok
+                        Block
+                        Weights
+                        (
+                            Block::block
+                                hidden
+                                heads
+                                inner
+                                layer
+                                (
+                                    BlockWeights::weights
+                                        a
+                                        (ProjectionWeight::expanded b)
+                                        c
+                                        d
+                                        (ProjectionWeight::expanded e)
+                                        f
+                                        g
+                                        j
+                                )
+                                (GateProjection::f32 h)
+                                (TensorDown::disabled i)
+                        )
+                } #else { Result::err Block Weights (Weights::weights a b c d e f g h i j) }
+            },
+    }
+}
+// One token through all four norms, attention projections/residual and MLP.
+// This is a block baseline, not a 16-layer session or generation interface.
+#pub #fn block_step_checked : (block : Block) ->
+    (cache : Cache) ->
+    (x : Buffer) ->
+    (position : i32) ->
+    (Block, Cache, Buffer, Result Buffer ())
+    #with IO
+{ block_step_with_norm block cache x position (plamo-math::norm_per_call ()) }
+#pub #fn block_step_with_norm : (block : Block) ->
+    (cache : Cache) ->
+    (x : Buffer) ->
+    (position : i32) ->
+    (kernel : NormKernel) ->
+    (Block, Cache, Buffer, Result Buffer ())
+    #with IO
+{ block_step_with_kernels block cache x position kernel (plamo-math::ops::project_per_call ()) }
+#pub #fn block_step_with_kernels : (block : Block) ->
+    (cache : Cache) ->
+    (x : Buffer) ->
+    (position : i32) ->
+    (kernel : NormKernel) ->
+    (project : ProjectKernel) ->
+    (Block, Cache, Buffer, Result Buffer ())
+    #with IO
+{
+    block_step_with_launches
+        block
+        cache
+        x
+        position
+        kernel
+        project
+        KernelEntry::per_call
+        (
+            CacheEntries::entries
+                KernelEntry::per_call
+                KernelEntry::per_call
+                KernelEntry::per_call
+                (plamo-math::ops::attention_per_call ())
+                KernelEntry::per_call
+        )
+}
+#pub #type QkvPairEntries : Type[0] {
+    #pub entries : i64 ->
+        i64 ->
+        i64 ->
+        i64 ->
+        i64 ->
+        i64 ->
+        i64 ->
+        i64 ->
+        i64 ->
+        i64 ->
+        i64 ->
+        i64 ->
+        QkvPairEntries,
+}
+#pub #type JoinedAttentionEntries : Type[0] {
+    #pub entries : i64 ->
+        i64 ->
+        i64 ->
+        i64 ->
+        i64 ->
+        i64 ->
+        i64 ->
+        i64 ->
+        i64 ->
+        i64 ->
+        JoinedAttentionEntries,
+}
+#pub #type JoinedTailEntries : Type[0] {
+    #pub entries : i64 -> i64 -> i64 -> i64 -> i64 -> i64 -> i64 -> JoinedTailEntries,
+}
+#pub #type LayerAttention : Type[0] {
+    #pub individual : LayerAttention,
+    #pub sequence : i64 ->
+        i64 ->
+        i64 ->
+        i64 ->
+        i64 ->
+        i64 ->
+        i64 ->
+        i64 ->
+        i64 ->
+        i64 ->
+        i64 ->
+        QkvPairEntries ->
+        JoinedAttentionEntries ->
+        JoinedTailEntries ->
+        i64 ->
+        i64 ->
+        i64 ->
+        LayerAttention,
+}
+#pub #type CacheEntries : Type[0] {
+    #pub entries : KernelEntry ->
+        KernelEntry ->
+        KernelEntry ->
+        AttentionEntries ->
+        KernelEntry ->
+        CacheEntries,
+    #pub fused : i64 ->
+        KernelEntry ->
+        i64 ->
+        AttentionEntries ->
+        KernelEntry ->
+        KernelEntry ->
+        LayerAttention ->
+        TailEntries ->
+        CacheEntries,
+}
+#pub #fn block_step_with_launches : (block : Block) ->
+    (cache : Cache) ->
+    (x : Buffer) ->
+    (position : i32) ->
+    (kernel : NormKernel) ->
+    (project : ProjectKernel) ->
+    (split : KernelEntry) ->
+    (entries : CacheEntries) ->
+    (Block, Cache, Buffer, Result Buffer ())
+    #with IO
+{
+    block_step_with_resident_gate
+        block
+        cache
+        x
+        position
+        kernel
+        project
+        split
+        entries
+        KernelEntry::per_call
+}
+#pub #fn block_step_with_resident_gate : (block : Block) ->
+    (cache : Cache) ->
+    (x : Buffer) ->
+    (position : i32) ->
+    (kernel : NormKernel) ->
+    (project : ProjectKernel) ->
+    (split : KernelEntry) ->
+    (entries : CacheEntries) ->
+    (pair : KernelEntry) ->
+    (Block, Cache, Buffer, Result Buffer ())
+    #with IO
+{
+    block_step_with_mlp
+        block
+        cache
+        x
+        position
+        kernel
+        project
+        split
+        entries
+        pair
+        MlpEntries::individual
+}
+#pub #type MlpEntries : Type[0] {
+    #pub individual : MlpEntries,
+    #pub sequence : i64 -> i64 -> i64 -> i64 -> i64 -> i64 -> MlpEntries,
+}
+#pub #fn block_step_with_mlp : (block : Block) ->
+    (cache : Cache) ->
+    (x : Buffer) ->
+    (position : i32) ->
+    (kernel : NormKernel) ->
+    (project : ProjectKernel) ->
+    (split : KernelEntry) ->
+    (entries : CacheEntries) ->
+    (pair : KernelEntry) ->
+    (mlp : MlpEntries) ->
+    (Block, Cache, Buffer, Result Buffer ())
+    #with IO
+{
+    #let (block, cache, x, result, scratch) <- block_step_with_scratch
+        block
+        cache
+        x
+        position
+        kernel
+        project
+        split
+        entries
+        pair
+        mlp
+        (LayerScratch::none ())
+        true;
+    #let _ <- layer_scratch_free scratch;
+    (block, cache, x, result)
+}
+#pub #fn block_step_with_scratch : (block : Block) ->
+    (cache : Cache) ->
+    (x : Buffer) ->
+    (position : i32) ->
+    (kernel : NormKernel) ->
+    (project : ProjectKernel) ->
+    (split : KernelEntry) ->
+    (entries : CacheEntries) ->
+    (pair : KernelEntry) ->
+    (mlp : MlpEntries) ->
+    (scratch : LayerScratch) ->
+    (wait : bool) ->
+    (Block, Cache, Buffer, Result Buffer (), LayerScratch)
+    #with IO
+{
+    block_step_packed_or_scalar
+        block
+        cache
+        x
+        position
+        kernel
+        project
+        split
+        entries
+        pair
+        mlp
+        scratch
+        0i32
+        0i32
+        0i64
+        wait
+}
+#fn block_step_packed_or_scalar : (block : Block) ->
+    (cache : Cache) ->
+    (x : Buffer) ->
+    (position : i32) ->
+    (kernel : NormKernel) ->
+    (project : ProjectKernel) ->
+    (split : KernelEntry) ->
+    (entries : CacheEntries) ->
+    (pair : KernelEntry) ->
+    (mlp : MlpEntries) ->
+    (scratch : LayerScratch) ->
+    (row : i32) ->
+    (prefill_mode : i32) ->
+    (rotate_chunk_entry : i64) ->
+    (wait : bool) ->
+    (Block, Cache, Buffer, Result Buffer (), LayerScratch)
+    #with IO
+{
+    #match block {
+        Block::block hidden heads inner layer weights gate tensor_down =>
+            {
+                #let full = plamo-math::shape::full_attention_layer layer;
+                #let (cache, valid) = cache_compatible cache position layer;
+                #let (x, xn) = length x;
+                #let expected = #if i32_eq prefill_mode 0i32 { hidden } #else {
+                    i32_mul (plamo-math::prefill::rows ()) hidden
+                };
+                #if bool_not (bool_and valid (i32_eq xn expected)) {
+                    (
+                        Block::block hidden heads inner layer weights gate tensor_down,
+                        cache,
+                        x,
+                        Result::err Buffer () (),
+                        scratch
+                    )
+                } #else {
+                    #match weights {
+                        BlockWeights::weights pre qkv qw kw op post prem postm =>
+                            {
+                                #let width = i32_mul heads 128i32;
+                                #let combined = i32_add width 256i32;
+                                #let (preparation, add, attention, swiglu, norm_add, batch, tail) =
+                                    #match entries {
+                                    CacheEntries::entries rotate add append attention swiglu =>
+                                        (
+                                            CachePreparation::individual rotate append,
+                                            add,
+                                            attention,
+                                            swiglu,
+                                            KernelEntry::per_call,
+                                            LayerAttention::individual,
+                                            TailEntries::individual
+                                        ),
+                                    CacheEntries::fused rotate add append attention swiglu norm_add
+                                        batch tail =>
+                                        (
+                                            CachePreparation::fused rotate append,
+                                            add,
+                                            attention,
+                                            swiglu,
+                                            norm_add,
+                                            batch,
+                                            tail
+                                        ),
+                                };
+                                #match (qkv, op, gate, tensor_down, batch) {
+                                    (
+                                        ProjectionWeight::paired w,
+                                        ProjectionWeight::paired op,
+                                        GateProjection::paired g cached,
+                                        TensorDown::paired d down_cache,
+                                        LayerAttention::sequence _ _ _ _ _ _ _ _ _ _ _ _
+                                            joined_attention joined_tail history_entry tile_entry
+                                            merge_entry
+                                    ) =>
+                                        {
+                                            #let
+                                                (
+                                                    cache,
+                                                    x,
+                                                    pre,
+                                                    w,
+                                                    qw,
+                                                    kw,
+                                                    op,
+                                                    post,
+                                                    prem,
+                                                    g,
+                                                    d,
+                                                    postm,
+                                                    out,
+                                                    scratch
+                                                ) <- packed_layer_checked
+                                                    cache
+                                                    x
+                                                    pre
+                                                    w
+                                                    qw
+                                                    kw
+                                                    op
+                                                    post
+                                                    prem
+                                                    g
+                                                    d
+                                                    postm
+                                                    hidden
+                                                    heads
+                                                    joined_attention
+                                                    joined_tail
+                                                    history_entry
+                                                    tile_entry
+                                                    merge_entry
+                                                    scratch
+                                                    row
+                                                    prefill_mode
+                                                    rotate_chunk_entry
+                                                    wait;
+                                            (
+                                                Block::block
+                                                    hidden
+                                                    heads
+                                                    inner
+                                                    layer
+                                                    (
+                                                        BlockWeights::weights
+                                                            pre
+                                                            (ProjectionWeight::paired w)
+                                                            qw
+                                                            kw
+                                                            (ProjectionWeight::paired op)
+                                                            post
+                                                            prem
+                                                            postm
+                                                    )
+                                                    (GateProjection::paired g cached)
+                                                    (TensorDown::paired d down_cache),
+                                                cache,
+                                                x,
+                                                Result::ok Buffer () out,
+                                                scratch
+                                            )
+                                        },
+                                    (qkv, ProjectionWeight::expanded op, gate, tensor_down, batch) =>
+                                        {
+                                            #let (cache, x, pre, qkv, qw, kw, context) <- #match
+                                                batch {
+                                                LayerAttention::individual =>
+                                                    {
+                                                        #let (x, pre, result) <- norm_with_kernel
+                                                            x
+                                                            pre
+                                                            1i32
+                                                            hidden
+                                                            0.000001f32
+                                                            1.0f32
+                                                            kernel;
+                                                        #let u <- require result;
+                                                        #let (u, qkv, result) <- #match qkv {
+                                                            ProjectionWeight::expanded w =>
+                                                                {
+                                                                    #let (u, w, result) <-
+                                                                        project_with_kernel
+                                                                            u
+                                                                            w
+                                                                            1i32
+                                                                            hidden
+                                                                            combined
+                                                                            project;
+                                                                    (
+                                                                        u,
+                                                                        ProjectionWeight::expanded
+                                                                            w,
+                                                                        result
+                                                                    )
+                                                                },
+                                                            ProjectionWeight::paired w =>
+                                                                {
+                                                                    #let _ <- IO::panic
+                                                                        "packed QKV requires session attention entries";
+                                                                },
+                                                        };
+                                                        #let projected <- require result;
+                                                        #let _ <- free u;
+                                                        #let (projected, q, k, v) <- #match split {
+                                                            KernelEntry::per_call =>
+                                                                {
+                                                                    #let (projected, result) <-
+                                                                        slice_with_kernel
+                                                                            projected
+                                                                            1i32
+                                                                            combined
+                                                                            0i32
+                                                                            width
+                                                                            KernelEntry::per_call;
+                                                                    #let q <- require result;
+                                                                    #let (projected, result) <-
+                                                                        slice_with_kernel
+                                                                            projected
+                                                                            1i32
+                                                                            combined
+                                                                            width
+                                                                            128i32
+                                                                            KernelEntry::per_call;
+                                                                    #let k <- require result;
+                                                                    #let (projected, result) <-
+                                                                        slice_with_kernel
+                                                                            projected
+                                                                            1i32
+                                                                            combined
+                                                                            (i32_add width 128i32)
+                                                                            128i32
+                                                                            KernelEntry::per_call;
+                                                                    #let v <- require result;
+                                                                    (projected, q, k, v)
+                                                                },
+                                                            KernelEntry::resident entry =>
+                                                                plamo-math::ops::split_qkv
+                                                                    projected
+                                                                    width
+                                                                    entry,
+                                                        };
+                                                        #let _ <- free projected;
+                                                        #let (q, qw, result) <- norm_with_kernel
+                                                            q
+                                                            qw
+                                                            heads
+                                                            128i32
+                                                            0.000001f32
+                                                            1.0f32
+                                                            kernel;
+                                                        #let qn <- require result;
+                                                        #let _ <- free q;
+                                                        #let (k, kw, result) <- norm_with_kernel
+                                                            k
+                                                            kw
+                                                            1i32
+                                                            128i32
+                                                            0.000001f32
+                                                            1.0f32
+                                                            kernel;
+                                                        #let kn <- require result;
+                                                        #let _ <- free k;
+                                                        #let (cache, qn, kn, v, result) <-
+                                                            cached_attention_with_preparation
+                                                                cache
+                                                                qn
+                                                                kn
+                                                                v
+                                                                heads
+                                                                position
+                                                                layer
+                                                                preparation
+                                                                attention;
+                                                        #let context <- require result;
+                                                        #let _ <- free qn;
+                                                        #let _ <- free kn;
+                                                        #let _ <- free v;
+                                                        (cache, x, pre, qkv, qw, kw, context)
+                                                    },
+                                                LayerAttention::sequence _ _ _ _ _ _ _ _ _ _ _ _ _ _
+                                                    _ _ _ =>
+                                                    layer_attention_checked
+                                                        cache
+                                                        x
+                                                        pre
+                                                        qkv
+                                                        qw
+                                                        kw
+                                                        hidden
+                                                        heads
+                                                        batch,
+                                            };
+                                            #let
+                                                (
+                                                    op,
+                                                    post,
+                                                    x,
+                                                    prem,
+                                                    gate,
+                                                    tensor_down,
+                                                    postm,
+                                                    result
+                                                ) <- #if plamo-math::packed::has_tail_entries tail {
+                                                #match (gate, tensor_down) {
+                                                    (
+                                                        GateProjection::paired g cached,
+                                                        TensorDown::paired d down_cache
+                                                    ) =>
+                                                        {
+                                                            #let
+                                                                (
+                                                                    op,
+                                                                    post,
+                                                                    x,
+                                                                    prem,
+                                                                    g,
+                                                                    d,
+                                                                    postm,
+                                                                    out
+                                                                ) <-
+                                                                plamo-math::packed::packed_layer_tail
+                                                                    context
+                                                                    op
+                                                                    post
+                                                                    x
+                                                                    prem
+                                                                    g
+                                                                    d
+                                                                    postm
+                                                                    width
+                                                                    tail;
+                                                            (
+                                                                op,
+                                                                post,
+                                                                x,
+                                                                prem,
+                                                                GateProjection::paired g cached,
+                                                                TensorDown::paired d down_cache,
+                                                                postm,
+                                                                Result::ok Buffer () out
+                                                            )
+                                                        },
+                                                    (gate, tensor_down) =>
+                                                        block_tail_individual
+                                                            context
+                                                            op
+                                                            post
+                                                            x
+                                                            prem
+                                                            gate
+                                                            tensor_down
+                                                            postm
+                                                            width
+                                                            hidden
+                                                            inner
+                                                            kernel
+                                                            project
+                                                            add
+                                                            norm_add
+                                                            pair
+                                                            swiglu
+                                                            mlp,
+                                                }
+                                            } #else {
+                                                block_tail_individual
+                                                    context
+                                                    op
+                                                    post
+                                                    x
+                                                    prem
+                                                    gate
+                                                    tensor_down
+                                                    postm
+                                                    width
+                                                    hidden
+                                                    inner
+                                                    kernel
+                                                    project
+                                                    add
+                                                    norm_add
+                                                    pair
+                                                    swiglu
+                                                    mlp
+                                            };
+                                            (
+                                                Block::block
+                                                    hidden
+                                                    heads
+                                                    inner
+                                                    layer
+                                                    (
+                                                        BlockWeights::weights
+                                                            pre
+                                                            qkv
+                                                            qw
+                                                            kw
+                                                            (ProjectionWeight::expanded op)
+                                                            post
+                                                            prem
+                                                            postm
+                                                    )
+                                                    gate
+                                                    tensor_down,
+                                                cache,
+                                                x,
+                                                result,
+                                                scratch
+                                            )
+                                        },
+                                    (qkv, ProjectionWeight::paired op, gate, tensor_down, batch) =>
+                                        {
+                                            #let _ <- IO::panic
+                                                "packed attention output requires the packed layer";
+                                        },
+                                }
+                            },
+                    }
+                }
+            },
+    }
+}
+
+// Inspection preserves the owner; sessions validate the entire stack before allocating caches.
+#pub #fn block_geometry : (b : Block) -> (Block, i32, i32) {
+    #match b {
+        Block::block hidden heads inner layer w tensor down =>
+            (Block::block hidden heads inner layer w tensor down, hidden, layer),
+    }
+}
+
+#fn run_mlp : (z : Buffer) ->
+    (gate : GateProjection) ->
+    (down : TensorDown) ->
+    (hidden : i32) ->
+    (inner : i32) ->
+    (project : ProjectKernel) ->
+    (pair : KernelEntry) ->
+    (swiglu : KernelEntry) ->
+    (mlp : MlpEntries) ->
+    (GateProjection, TensorDown, Buffer)
+    #with IO
+{
+    #match mlp {
+        MlpEntries::individual => run_mlp_individual z gate down hidden inner project pair swiglu,
+        MlpEntries::sequence gate_entry swiglu_entry down_entry pair_gate_entry pair_swiglu_entry
+            pair_down_entry =>
+            {
+                #match gate {
+                    GateProjection::f32 w =>
+                        run_mlp_individual
+                            z
+                            (GateProjection::f32 w)
+                            down
+                            hidden
+                            inner
+                            project
+                            pair
+                            swiglu,
+                    GateProjection::tensor w packed =>
+                        run_mlp_individual
+                            z
+                            (GateProjection::tensor w packed)
+                            down
+                            hidden
+                            inner
+                            project
+                            pair
+                            swiglu,
+                    GateProjection::paired packed cached =>
+                        {
+                            #match down {
+                                TensorDown::disabled w =>
+                                    {
+                                        #let (z, packed, w, projected) <-
+                                            plamo-math::packed::paired_mlp
+                                                z
+                                                packed
+                                                w
+                                                gate_entry
+                                                swiglu_entry
+                                                down_entry;
+                                        #let _ <- free z;
+                                        (
+                                            GateProjection::paired packed cached,
+                                            TensorDown::disabled w,
+                                            projected
+                                        )
+                                    },
+                                TensorDown::enabled w tiled =>
+                                    run_mlp_individual
+                                        z
+                                        (GateProjection::paired packed cached)
+                                        (TensorDown::enabled w tiled)
+                                        hidden
+                                        inner
+                                        project
+                                        pair
+                                        swiglu,
+                                TensorDown::paired weight down_cache =>
+                                    {
+                                        #let (z, packed, weight, projected) <-
+                                            plamo-math::packed::paired_mlp_with_pair_down
+                                                z
+                                                packed
+                                                weight
+                                                pair_gate_entry
+                                                pair_swiglu_entry
+                                                pair_down_entry;
+                                        #let _ <- free z;
+                                        (
+                                            GateProjection::paired packed cached,
+                                            TensorDown::paired weight down_cache,
+                                            projected
+                                        )
+                                    },
+                            }
+                        },
+                }
+            },
+    }
+}
+#fn run_mlp_individual : (z : Buffer) ->
+    (gate : GateProjection) ->
+    (tensor_down : TensorDown) ->
+    (hidden : i32) ->
+    (inner : i32) ->
+    (project : ProjectKernel) ->
+    (pair : KernelEntry) ->
+    (swiglu : KernelEntry) ->
+    (GateProjection, TensorDown, Buffer)
+    #with IO
+{
+    #let (z, gate, result) <- project_gate z gate hidden (i32_mul inner 2i32) project pair;
+    #let projected <- require result;
+    #let _ <- free z;
+    #let (projected, result) <- swiglu_with_kernel projected 1i32 inner swiglu;
+    #let activated <- require result;
+    #let _ <- free projected;
+    #let (activated, tensor_down, result) <- project_down
+        activated
+        tensor_down
+        inner
+        hidden
+        project;
+    #let projected <- require result;
+    #let _ <- free activated;
+    (gate, tensor_down, projected)
+}
+
+#fn norm_add_residual : (x : Buffer) ->
+    (w : Buffer) ->
+    (residual : Buffer) ->
+    (width : i32) ->
+    (offset : f32) ->
+    (entry : i64) ->
+    (Buffer, Buffer, Buffer)
+    #with IO
+{
+    #match (x, w, residual) {
+        (Buffer::buffer _ x, Buffer::buffer wn w, Buffer::buffer rn residual) =>
+            {
+                #let (status, out) <- IO::arrayvlptx_new f32 width;
+                #let _ <- cuda_check status;
+                #let ((x, w, residual, out, _, _), status) <- IO::cu_launch_loaded
+                    plamo-math::ptx::norm_add_residual
+                    entry
+                    (x, w, residual, out, width, (i32_bits_from_f32 offset))
+                    1i32
+                    1i32
+                    1i32
+                    128i32
+                    1i32
+                    1i32;
+                #let _ <- cuda_check status;
+                #let _ <- IO::device_free x;
+                (Buffer::buffer wn w, Buffer::buffer rn residual, Buffer::buffer width out)
+            },
+    }
+}
+
+// Prepare both phases before enqueue and release their temporaries only after the final wait.
+// One scratch owner for the fixed-format packed layers. Cache and residual buffers are separate.
+#type ResidualSpare : Type[0] {
+    none : () -> ResidualSpare,
+    buffer : Buffer -> ResidualSpare,
+}
+#pub #type LayerScratch : Type[0] {
+    #pub none : () -> LayerScratch,
+    buffers : i32 ->
+        ResidualSpare ->
+        ArrayVLPTX f32 ->
+        ArrayVLPTX f32 ->
+        ArrayVLPTX f32 ->
+        ArrayVLPTX f32 ->
+        ArrayVLPTX f32 ->
+        ArrayVLPTX f32 ->
+        ArrayVLPTX f32 ->
+        ArrayVLPTX f32 ->
+        ArrayVLPTX f32 ->
+        ArrayVLPTX f32 ->
+        ArrayVLPTX f32 ->
+        ArrayVLPTX f32 ->
+        ArrayVLPTX f32 ->
+        ArrayVLPTX f32 ->
+        ArrayVLPTX f32 ->
+        ArrayVLPTX f32 ->
+        ArrayVLPTX f32 ->
+        ArrayVLPTX f32 ->
+        LayerScratch,
+}
+#pub #fn layer_scratch_new : (hidden : i32) -> (heads : i32) -> (capacity : i32) -> LayerScratch
+    #with IO
+{
+    #if bool_not (bool_and (i32_eq hidden 1536i32) (i32_eq heads 16i32)) {
+        #let _ <- IO::panic "packed layer scratch geometry";
+    };
+    #if bool_not
+        (
+            bool_and
+                (i32_gt capacity 0i32)
+                (bool_not (i32_gt capacity (plamo-math::shape::context_capacity ())))
+        ) {
+        #let _ <- IO::panic "packed layer scratch capacity";
+    };
+    #let width = i32_mul heads 128i32;
+    #let combined = i32_add width 256i32;
+    #let (status, input) <- IO::arrayvlptx_new f32 hidden;
+    #let _ <- cuda_check status;
+    #let (status, projection) <- IO::arrayvlptx_new f32 combined;
+    #let _ <- cuda_check status;
+    #let (status, q) <- IO::arrayvlptx_new f32 width;
+    #let _ <- cuda_check status;
+    #let (status, k) <- IO::arrayvlptx_new f32 128i32;
+    #let _ <- cuda_check status;
+    #let (status, v) <- IO::arrayvlptx_new f32 128i32;
+    #let _ <- cuda_check status;
+    #let (status, qn) <- IO::arrayvlptx_new f32 width;
+    #let _ <- cuda_check status;
+    #let (status, kn) <- IO::arrayvlptx_new f32 128i32;
+    #let _ <- cuda_check status;
+    #let (status, qr) <- IO::arrayvlptx_new f32 width;
+    #let _ <- cuda_check status;
+    #let (status, kr) <- IO::arrayvlptx_new f32 (i32_mul capacity 128i32);
+    #let _ <- cuda_check status;
+    #let (status, score) <- IO::arrayvlptx_new f32 (i32_mul heads capacity);
+    #let _ <- cuda_check status;
+    #let blend_size = #if plamo-math::packed::uses_fused_context capacity {
+        i32_mul 130i32 (i32_div (i32_add capacity 63i32) 64i32)
+    } #else { capacity };
+    #let (status, prob) <- IO::arrayvlptx_new f32 (i32_mul heads blend_size);
+    #let _ <- cuda_check status;
+    #let (status, out) <- IO::arrayvlptx_new f32 width;
+    #let _ <- cuda_check status;
+    #let (status, attn_projected) <- IO::arrayvlptx_new f32 hidden;
+    #let _ <- cuda_check status;
+    #let (status, y) <- IO::arrayvlptx_new f32 hidden;
+    #let _ <- cuda_check status;
+    #let (status, z) <- IO::arrayvlptx_new f32 hidden;
+    #let _ <- cuda_check status;
+    #let (status, up) <- IO::arrayvlptx_new f32 32768i32;
+    #let _ <- cuda_check status;
+    #let (status, active) <- IO::arrayvlptx_new f32 6144i32;
+    #let _ <- cuda_check status;
+    #let (status, down_out) <- IO::arrayvlptx_new f32 hidden;
+    #let _ <- cuda_check status;
+    LayerScratch::buffers
+        capacity
+        (ResidualSpare::none ())
+        input
+        projection
+        q
+        k
+        v
+        qn
+        kn
+        qr
+        kr
+        score
+        prob
+        out
+        attn_projected
+        y
+        z
+        up
+        active
+        down_out
+}
+#pub #fn reclaim_layer_input : (scratch : LayerScratch) -> (x : Buffer) -> LayerScratch #with IO {
+    #match scratch {
+        LayerScratch::none _ =>
+            {
+                #let _ <- free x;
+                LayerScratch::none ()
+            },
+        LayerScratch::buffers capacity spare input projection q k v qn kn qr kr score prob out
+            attn_projected y z up active down_out =>
+            {
+                #let _ <- #match spare {
+                    ResidualSpare::none _ => (),
+                    ResidualSpare::buffer previous => free previous,
+                };
+                LayerScratch::buffers
+                    capacity
+                    (ResidualSpare::buffer x)
+                    input
+                    projection
+                    q
+                    k
+                    v
+                    qn
+                    kn
+                    qr
+                    kr
+                    score
+                    prob
+                    out
+                    attn_projected
+                    y
+                    z
+                    up
+                    active
+                    down_out
+            },
+    }
+}
+#pub #fn layer_scratch_free : (scratch : LayerScratch) -> () #with IO {
+    #match scratch {
+        LayerScratch::none _ => (),
+        LayerScratch::buffers _ spare input projection q k v qn kn qr kr score prob out
+            attn_projected y z up active down_out =>
+            {
+                #let _ <- #match spare {
+                    ResidualSpare::none _ => (),
+                    ResidualSpare::buffer spare => free spare,
+                };
+                #let _ <- IO::device_free input;
+                #let _ <- IO::device_free projection;
+                #let _ <- IO::device_free q;
+                #let _ <- IO::device_free k;
+                #let _ <- IO::device_free v;
+                #let _ <- IO::device_free qn;
+                #let _ <- IO::device_free kn;
+                #let _ <- IO::device_free qr;
+                #let _ <- IO::device_free kr;
+                #let _ <- IO::device_free score;
+                #let _ <- IO::device_free prob;
+                #let _ <- IO::device_free out;
+                #let _ <- IO::device_free attn_projected;
+                #let _ <- IO::device_free y;
+                #let _ <- IO::device_free z;
+                #let _ <- IO::device_free up;
+                #let _ <- IO::device_free active;
+                #let _ <- IO::device_free down_out;
+                ()
+            },
+    }
+}
+
+#fn packed_layer_checked : (cache : Cache) ->
+    (residual : Buffer) ->
+    (pre : Buffer) ->
+    (weight : ArrayVLPTX u32) ->
+    (qw : Buffer) ->
+    (kw : Buffer) ->
+    (op : ArrayVLPTX u32) ->
+    (post : Buffer) ->
+    (prem : Buffer) ->
+    (gate : Weight) ->
+    (down : Weight) ->
+    (postm : Buffer) ->
+    (hidden : i32) ->
+    (heads : i32) ->
+    (attention : JoinedAttentionEntries) ->
+    (tail : JoinedTailEntries) ->
+    (history_entry : i64) ->
+    (tile_entry : i64) ->
+    (merge_entry : i64) ->
+    (scratch : LayerScratch) ->
+    (row : i32) ->
+    (prefill_mode : i32) ->
+    (rotate_chunk_entry : i64) ->
+    (wait : bool) ->
+    (
+        Cache,
+        Buffer,
+        Buffer,
+        ArrayVLPTX u32,
+        Buffer,
+        Buffer,
+        ArrayVLPTX u32,
+        Buffer,
+        Buffer,
+        Weight,
+        Weight,
+        Buffer,
+        Buffer,
+        LayerScratch
+    )
+    #with IO
+{
+    #match (cache, residual, pre, qw, kw, op, post, prem, gate, down, postm, attention, tail) {
+        (
+            Cache::cache cap window full layer position used oldk oldv table reserve,
+            Buffer::buffer rn residual,
+            Buffer::buffer pn pre,
+            Buffer::buffer qwn qw,
+            Buffer::buffer kwn kw,
+            op,
+            Buffer::buffer postn post,
+            Buffer::buffer premn prem,
+            gate,
+            down,
+            Buffer::buffer postmn postm,
+            JoinedAttentionEntries::entries pre_norm_entry qkv_entry split_norm_entry append_entry
+                rotate_entry rotate_append_entry scores_entry scalar_entry parallel_entry
+                context_entry,
+            JoinedTailEntries::entries projection_entry attention_entry pre_entry gate_entry
+                activation_entry down_entry post_entry
+        ) =>
+            {
+                #match (oldk, oldv, table) {
+                    (Buffer::buffer oks oldk, Buffer::buffer ovs oldv, Buffer::buffer tn table) =>
+                        {
+                            #let keep = #if full { used } #else #if i32_lt used window { used }
+                                #else { i32_sub window 1i32 };
+                            #let count = i32_add keep 1i32;
+                            #let fused = plamo-math::packed::uses_fused_context count;
+                            #let parallel_entry = #if fused { tile_entry } #else { parallel_entry };
+                            #let context_entry = #if fused { merge_entry } #else #if i32_lt
+                                count
+                                256i32 { context_entry } #else { history_entry };
+                            #let cache_window = window;
+                            #let window = #if full { cap } #else { window };
+                            #let width = i32_mul heads 128i32;
+                            #let combined = i32_add width 256i32;
+                            #let kv_size = i32_mul count 128i32;
+                            #let score_size = i32_mul heads count;
+                            #let score_grid = i32_div (i32_add score_size 127i32) 128i32;
+                            #let project_grid = i32_div combined 4i32;
+                            #let parallel_path = #if i32_lt count 16i32 { false } #else {
+                                bool_not (i32_lt window 64i32)
+                            };
+                            #let (scratch, resident) <- #match scratch {
+                                LayerScratch::none _ =>
+                                    {
+                                        #let scratch <- layer_scratch_new hidden heads count;
+                                        (scratch, false)
+                                    },
+                                LayerScratch::buffers capacity spare input projection q k v qn kn qr
+                                    kr score prob out attn_projected y z up active down_out =>
+                                    (
+                                        LayerScratch::buffers
+                                            capacity
+                                            spare
+                                            input
+                                            projection
+                                            q
+                                            k
+                                            v
+                                            qn
+                                            kn
+                                            qr
+                                            kr
+                                            score
+                                            prob
+                                            out
+                                            attn_projected
+                                            y
+                                            z
+                                            up
+                                            active
+                                            down_out,
+                                        true
+                                    ),
+                            };
+                            #match scratch {
+                                LayerScratch::none _ =>
+                                    {
+                                        #let _ <- IO::panic "missing layer scratch";
+                                    },
+                                LayerScratch::buffers capacity spare input projection q k v qn kn qr
+                                    kr score prob out attn_projected y z up active down_out =>
+                                    {
+                                        #if i32_lt capacity count {
+                                            #let _ <- IO::panic "packed layer scratch is too small";
+                                        };
+                                        // Seed the persistent copy once at the long-context threshold. Short
+                                        // histories and cropped histories use the ordinary scratch rotation.
+                                        #let cache_rotation = bool_and
+                                            (bool_not (i32_lt count 1024i32))
+                                            (i32_eq keep used);
+                                        #let (nk, nv, kr, rotation_spare, reserved) <- #match
+                                            reserve {
+                                            CacheReserve::none _ =>
+                                                {
+                                                    #let fresh_k <- cache_buffer kv_size;
+                                                    #let fresh_v <- cache_buffer kv_size;
+                                                    (
+                                                        fresh_k,
+                                                        fresh_v,
+                                                        kr,
+                                                        Option::none (ArrayVLPTX f32),
+                                                        false
+                                                    )
+                                                },
+                                            CacheReserve::pair dest_k dest_v
+                                                (Buffer::buffer _ keys) =>
+                                                {
+                                                    #let (kr, other) = #if cache_rotation {
+                                                        (keys, kr)
+                                                    } #else { (kr, keys) };
+                                                    (
+                                                        dest_k,
+                                                        dest_v,
+                                                        kr,
+                                                        Option::some (ArrayVLPTX f32) other,
+                                                        true
+                                                    )
+                                                },
+                                        };
+                                        #let incremental = bool_and
+                                            reserved
+                                            (bool_and cache_rotation (i32_lt 1024i32 count));
+                                        #let rotation_grid = #if incremental { i32_add heads 1i32 }
+                                            #else #if i32_lt count heads { heads } #else { count };
+                                        #let rotate_entry = #if incremental { rotate_append_entry }
+                                            #else { rotate_entry };
+                                        #let (layer_out, rented) <- #match spare {
+                                            ResidualSpare::none _ =>
+                                                {
+                                                    #let dest <- cache_buffer hidden;
+                                                    (dest, false)
+                                                },
+                                            ResidualSpare::buffer dest => (dest, true),
+                                        };
+                                        #match (nk, nv, layer_out) {
+                                            (
+                                                Buffer::buffer nks nk,
+                                                Buffer::buffer nvs nv,
+                                                Buffer::buffer _ layer_out
+                                            ) =>
+                                                {
+                                                    #let must_wait = #if wait { true } #else {
+                                                        bool_not
+                                                            (
+                                                                bool_and
+                                                                    (bool_and resident reserved)
+                                                                    rented
+                                                            )
+                                                    };
+                                                    #let
+                                                        (
+                                                            input,
+                                                            weight,
+                                                            projection,
+                                                            q,
+                                                            k,
+                                                            v,
+                                                            qw,
+                                                            kw,
+                                                            qn,
+                                                            kn,
+                                                            oldk,
+                                                            oldv,
+                                                            nk,
+                                                            nv,
+                                                            table,
+                                                            qr,
+                                                            kr,
+                                                            score,
+                                                            prob,
+                                                            out,
+                                                            residual,
+                                                            pre,
+                                                            op,
+                                                            attn_projected,
+                                                            post,
+                                                            y,
+                                                            prem,
+                                                            z,
+                                                            gate,
+                                                            up,
+                                                            active,
+                                                            down,
+                                                            down_out,
+                                                            postm,
+                                                            layer_out,
+                                                            status
+                                                        ) <- plamo-math::packed::launch_packed_layer
+                                                            input
+                                                            weight
+                                                            projection
+                                                            q
+                                                            k
+                                                            v
+                                                            qw
+                                                            kw
+                                                            qn
+                                                            kn
+                                                            oldk
+                                                            oldv
+                                                            nk
+                                                            nv
+                                                            table
+                                                            qr
+                                                            kr
+                                                            score
+                                                            prob
+                                                            out
+                                                            residual
+                                                            pre
+                                                            op
+                                                            attn_projected
+                                                            post
+                                                            y
+                                                            prem
+                                                            z
+                                                            gate
+                                                            up
+                                                            active
+                                                            down
+                                                            down_out
+                                                            postm
+                                                            layer_out
+                                                            hidden
+                                                            heads
+                                                            used
+                                                            keep
+                                                            window
+                                                            width
+                                                            project_grid
+                                                            count
+                                                            rotation_grid
+                                                            score_grid
+                                                            parallel_path
+                                                            pre_norm_entry
+                                                            qkv_entry
+                                                            split_norm_entry
+                                                            append_entry
+                                                            rotate_entry
+                                                            scores_entry
+                                                            scalar_entry
+                                                            parallel_entry
+                                                            context_entry
+                                                            projection_entry
+                                                            attention_entry
+                                                            pre_entry
+                                                            gate_entry
+                                                            activation_entry
+                                                            down_entry
+                                                            post_entry
+                                                            row
+                                                            prefill_mode
+                                                            rotate_chunk_entry
+                                                            must_wait;
+                                                    #let _ <- cuda_check status;
+                                                    // The crop path computes every shifted key from the unrotated owner.
+                                                    // Reset keeps the buffers and starts appending again from row zero.
+                                                    #let (kr, reserve) <- #match rotation_spare {
+                                                        Option::some _ spare =>
+                                                            {
+                                                                #let (kr, keys) = #if cache_rotation {
+                                                                    (spare, kr)
+                                                                } #else { (kr, spare) };
+                                                                (
+                                                                    kr,
+                                                                    CacheReserve::pair
+                                                                        (Buffer::buffer oks oldk)
+                                                                        (Buffer::buffer ovs oldv)
+                                                                        (Buffer::buffer nks keys)
+                                                                )
+                                                            },
+                                                        Option::none _ =>
+                                                            {
+                                                                #let _ <- IO::device_free oldk;
+                                                                #let _ <- IO::device_free oldv;
+                                                                (kr, CacheReserve::none ())
+                                                            },
+                                                    };
+                                                    #let scratch = LayerScratch::buffers
+                                                        capacity
+                                                        (ResidualSpare::none ())
+                                                        input
+                                                        projection
+                                                        q
+                                                        k
+                                                        v
+                                                        qn
+                                                        kn
+                                                        qr
+                                                        kr
+                                                        score
+                                                        prob
+                                                        out
+                                                        attn_projected
+                                                        y
+                                                        z
+                                                        up
+                                                        active
+                                                        down_out;
+                                                    #let scratch <- #if resident { scratch } #else {
+                                                        #let _ <- layer_scratch_free scratch;
+                                                        LayerScratch::none ()
+                                                    };
+                                                    (
+                                                        Cache::cache
+                                                            cap
+                                                            cache_window
+                                                            full
+                                                            layer
+                                                            (i32_add position 1i32)
+                                                            count
+                                                            (Buffer::buffer nks nk)
+                                                            (Buffer::buffer nvs nv)
+                                                            (Buffer::buffer tn table)
+                                                            reserve,
+                                                        Buffer::buffer rn residual,
+                                                        Buffer::buffer pn pre,
+                                                        weight,
+                                                        Buffer::buffer qwn qw,
+                                                        Buffer::buffer kwn kw,
+                                                        op,
+                                                        Buffer::buffer postn post,
+                                                        Buffer::buffer premn prem,
+                                                        gate,
+                                                        down,
+                                                        Buffer::buffer postmn postm,
+                                                        Buffer::buffer hidden layer_out,
+                                                        scratch
+                                                    )
+                                                },
+                                        }
+                                    },
+                            }
+                        },
+                }
+            },
+    }
+}
+
+#fn layer_attention_checked : (cache : Cache) ->
+    (residual : Buffer) ->
+    (pre : Buffer) ->
+    (weight : ProjectionWeight) ->
+    (qw : Buffer) ->
+    (kw : Buffer) ->
+    (hidden : i32) ->
+    (heads : i32) ->
+    (batch : LayerAttention) ->
+    (Cache, Buffer, Buffer, ProjectionWeight, Buffer, Buffer, Buffer)
+    #with IO
+{
+    #match (cache, residual, pre, qw, kw) {
+        (
+            Cache::cache cap window full layer position used oldk oldv table reserve,
+            Buffer::buffer rn residual,
+            Buffer::buffer pn pre,
+            Buffer::buffer qwn qw,
+            Buffer::buffer kwn kw
+        ) =>
+            {
+                #match (oldk, oldv, table) {
+                    (Buffer::buffer _ oldk, Buffer::buffer _ oldv, Buffer::buffer tn table) =>
+                        {
+                            #let keep = #if full { used } #else #if i32_lt used window { used }
+                                #else { i32_sub window 1i32 };
+                            #let count = i32_add keep 1i32;
+                            #let cache_window = window;
+                            #let window = #if full { cap } #else { window };
+                            #let width = i32_mul heads 128i32;
+                            #let combined = i32_add width 256i32;
+                            #let kv_size = i32_mul count 128i32;
+                            #let score_size = i32_mul heads count;
+                            #let score_grid = i32_div (i32_add score_size 127i32) 128i32;
+                            #let rotation_grid = #if i32_lt count heads { heads } #else { count };
+                            #let project_grid = i32_div combined 4i32;
+                            #let split_grid = i32_div combined 128i32;
+                            #let parallel_path = #if i32_lt count 16i32 { false } #else {
+                                bool_not (i32_lt window 64i32)
+                            };
+                            #let (status, input) <- IO::arrayvlptx_new f32 hidden;
+                            #let _ <- cuda_check status;
+                            #let (status, projection) <- IO::arrayvlptx_new f32 combined;
+                            #let _ <- cuda_check status;
+                            #let (status, q) <- IO::arrayvlptx_new f32 width;
+                            #let _ <- cuda_check status;
+                            #let (status, k) <- IO::arrayvlptx_new f32 128i32;
+                            #let _ <- cuda_check status;
+                            #let (status, v) <- IO::arrayvlptx_new f32 128i32;
+                            #let _ <- cuda_check status;
+                            #let (status, qn) <- IO::arrayvlptx_new f32 width;
+                            #let _ <- cuda_check status;
+                            #let (status, kn) <- IO::arrayvlptx_new f32 128i32;
+                            #let _ <- cuda_check status;
+                            #let (status, nk) <- IO::arrayvlptx_new f32 kv_size;
+                            #let _ <- cuda_check status;
+                            #let (status, nv) <- IO::arrayvlptx_new f32 kv_size;
+                            #let _ <- cuda_check status;
+                            #let (status, qr) <- IO::arrayvlptx_new f32 width;
+                            #let _ <- cuda_check status;
+                            #let (status, kr) <- IO::arrayvlptx_new f32 kv_size;
+                            #let _ <- cuda_check status;
+                            #let (status, score) <- IO::arrayvlptx_new f32 score_size;
+                            #let _ <- cuda_check status;
+                            #let (status, prob) <- IO::arrayvlptx_new f32 score_size;
+                            #let _ <- cuda_check status;
+                            #let (status, out) <- IO::arrayvlptx_new f32 width;
+                            #let _ <- cuda_check status;
+                            #match batch {
+                                LayerAttention::individual =>
+                                    {
+                                        #let _ <- IO::panic "missing layer attention entries";
+                                    },
+                                LayerAttention::sequence pre_norm qkv split qnorm knorm append
+                                    rotate scores scalar parallel context pairs _ _ _ _ _ =>
+                                    {
+                                        #let
+                                            (
+                                                input,
+                                                weight,
+                                                projection,
+                                                q,
+                                                k,
+                                                v,
+                                                qw,
+                                                kw,
+                                                qn,
+                                                kn,
+                                                oldk,
+                                                oldv,
+                                                nk,
+                                                nv,
+                                                table,
+                                                qr,
+                                                kr,
+                                                score,
+                                                prob,
+                                                out,
+                                                residual,
+                                                pre,
+                                                status
+                                            ) <- #match weight {
+                                            ProjectionWeight::expanded weight =>
+                                                {
+                                                    #match weight {
+                                                        Buffer::buffer wn weight =>
+                                                            {
+                                                                #let
+                                                                    (
+                                                                        (
+                                                                            input,
+                                                                            weight,
+                                                                            projection,
+                                                                            q,
+                                                                            k,
+                                                                            v,
+                                                                            qw,
+                                                                            kw,
+                                                                            qn,
+                                                                            kn,
+                                                                            oldk,
+                                                                            oldv,
+                                                                            nk,
+                                                                            nv,
+                                                                            table,
+                                                                            qr,
+                                                                            kr,
+                                                                            score,
+                                                                            prob,
+                                                                            out,
+                                                                            residual,
+                                                                            pre,
+                                                                            _,
+                                                                            _,
+                                                                            _,
+                                                                            _,
+                                                                            _
+                                                                        ),
+                                                                        status
+                                                                    ) <- #if parallel_path {
+                                                                    IO::cu_launch_loaded_sequence10
+                                                                        plamo-math::inference_ptx::layer_pre_norm
+                                                                        plamo-math::inference_ptx::layer_qkv
+                                                                        plamo-math::inference_ptx::layer_split
+                                                                        plamo-math::inference_ptx::layer_qnorm
+                                                                        plamo-math::inference_ptx::layer_knorm
+                                                                        plamo-math::inference_ptx::layer_append
+                                                                        plamo-math::inference_ptx::layer_rotate
+                                                                        plamo-math::inference_ptx::layer_scores
+                                                                        plamo-math::inference_ptx::layer_parallel
+                                                                        plamo-math::inference_ptx::layer_context
+                                                                        pre_norm
+                                                                        qkv
+                                                                        split
+                                                                        qnorm
+                                                                        knorm
+                                                                        append
+                                                                        rotate
+                                                                        scores
+                                                                        parallel
+                                                                        context
+                                                                        (
+                                                                            input,
+                                                                            weight,
+                                                                            projection,
+                                                                            q,
+                                                                            k,
+                                                                            v,
+                                                                            qw,
+                                                                            kw,
+                                                                            qn,
+                                                                            kn,
+                                                                            oldk,
+                                                                            oldv,
+                                                                            nk,
+                                                                            nv,
+                                                                            table,
+                                                                            qr,
+                                                                            kr,
+                                                                            score,
+                                                                            prob,
+                                                                            out,
+                                                                            residual,
+                                                                            pre,
+                                                                            hidden,
+                                                                            heads,
+                                                                            used,
+                                                                            keep,
+                                                                            window
+                                                                        )
+                                                                        1i32
+                                                                        project_grid
+                                                                        split_grid
+                                                                        heads
+                                                                        1i32
+                                                                        count
+                                                                        rotation_grid
+                                                                        score_grid
+                                                                        heads
+                                                                        heads
+                                                                        128i32
+                                                                        1i32
+                                                                        1i32
+                                                                } #else {
+                                                                    IO::cu_launch_loaded_sequence10
+                                                                        plamo-math::inference_ptx::layer_pre_norm
+                                                                        plamo-math::inference_ptx::layer_qkv
+                                                                        plamo-math::inference_ptx::layer_split
+                                                                        plamo-math::inference_ptx::layer_qnorm
+                                                                        plamo-math::inference_ptx::layer_knorm
+                                                                        plamo-math::inference_ptx::layer_append
+                                                                        plamo-math::inference_ptx::layer_rotate
+                                                                        plamo-math::inference_ptx::layer_scores
+                                                                        plamo-math::inference_ptx::layer_scalar
+                                                                        plamo-math::inference_ptx::layer_context
+                                                                        pre_norm
+                                                                        qkv
+                                                                        split
+                                                                        qnorm
+                                                                        knorm
+                                                                        append
+                                                                        rotate
+                                                                        scores
+                                                                        scalar
+                                                                        context
+                                                                        (
+                                                                            input,
+                                                                            weight,
+                                                                            projection,
+                                                                            q,
+                                                                            k,
+                                                                            v,
+                                                                            qw,
+                                                                            kw,
+                                                                            qn,
+                                                                            kn,
+                                                                            oldk,
+                                                                            oldv,
+                                                                            nk,
+                                                                            nv,
+                                                                            table,
+                                                                            qr,
+                                                                            kr,
+                                                                            score,
+                                                                            prob,
+                                                                            out,
+                                                                            residual,
+                                                                            pre,
+                                                                            hidden,
+                                                                            heads,
+                                                                            used,
+                                                                            keep,
+                                                                            window
+                                                                        )
+                                                                        1i32
+                                                                        project_grid
+                                                                        split_grid
+                                                                        heads
+                                                                        1i32
+                                                                        count
+                                                                        rotation_grid
+                                                                        score_grid
+                                                                        score_grid
+                                                                        heads
+                                                                        128i32
+                                                                        1i32
+                                                                        1i32
+                                                                };
+                                                                (
+                                                                    input,
+                                                                    ProjectionWeight::expanded
+                                                                        (Buffer::buffer wn weight),
+                                                                    projection,
+                                                                    q,
+                                                                    k,
+                                                                    v,
+                                                                    qw,
+                                                                    kw,
+                                                                    qn,
+                                                                    kn,
+                                                                    oldk,
+                                                                    oldv,
+                                                                    nk,
+                                                                    nv,
+                                                                    table,
+                                                                    qr,
+                                                                    kr,
+                                                                    score,
+                                                                    prob,
+                                                                    out,
+                                                                    residual,
+                                                                    pre,
+                                                                    status
+                                                                )
+                                                            },
+                                                    }
+                                                },
+                                            ProjectionWeight::paired weight =>
+                                                {
+                                                    #match pairs {
+                                                        QkvPairEntries::entries pre_norm qkv split
+                                                            qnorm knorm append rotate _ scores
+                                                            scalar parallel context =>
+                                                            {
+                                                                #let
+                                                                    (
+                                                                        (
+                                                                            input,
+                                                                            weight,
+                                                                            projection,
+                                                                            q,
+                                                                            k,
+                                                                            v,
+                                                                            qw,
+                                                                            kw,
+                                                                            qn,
+                                                                            kn,
+                                                                            oldk,
+                                                                            oldv,
+                                                                            nk,
+                                                                            nv,
+                                                                            table,
+                                                                            qr,
+                                                                            kr,
+                                                                            score,
+                                                                            prob,
+                                                                            out,
+                                                                            residual,
+                                                                            pre,
+                                                                            _,
+                                                                            _,
+                                                                            _,
+                                                                            _,
+                                                                            _
+                                                                        ),
+                                                                        status
+                                                                    ) <- #if parallel_path {
+                                                                    IO::cu_launch_loaded_sequence10
+                                                                        plamo-math::inference_ptx::layer_pre_norm_bf16
+                                                                        plamo-math::packed_ptx::layer_qkv_bf16
+                                                                        plamo-math::inference_ptx::layer_split_bf16
+                                                                        plamo-math::inference_ptx::layer_qnorm_bf16
+                                                                        plamo-math::inference_ptx::layer_knorm_bf16
+                                                                        plamo-math::inference_ptx::layer_append_bf16
+                                                                        plamo-math::inference_ptx::layer_rotate_bf16
+                                                                        plamo-math::inference_ptx::layer_scores_bf16
+                                                                        plamo-math::inference_ptx::layer_parallel_bf16
+                                                                        plamo-math::inference_ptx::layer_context_bf16
+                                                                        pre_norm
+                                                                        qkv
+                                                                        split
+                                                                        qnorm
+                                                                        knorm
+                                                                        append
+                                                                        rotate
+                                                                        scores
+                                                                        parallel
+                                                                        context
+                                                                        (
+                                                                            input,
+                                                                            weight,
+                                                                            projection,
+                                                                            q,
+                                                                            k,
+                                                                            v,
+                                                                            qw,
+                                                                            kw,
+                                                                            qn,
+                                                                            kn,
+                                                                            oldk,
+                                                                            oldv,
+                                                                            nk,
+                                                                            nv,
+                                                                            table,
+                                                                            qr,
+                                                                            kr,
+                                                                            score,
+                                                                            prob,
+                                                                            out,
+                                                                            residual,
+                                                                            pre,
+                                                                            hidden,
+                                                                            heads,
+                                                                            used,
+                                                                            keep,
+                                                                            window
+                                                                        )
+                                                                        1i32
+                                                                        project_grid
+                                                                        split_grid
+                                                                        heads
+                                                                        1i32
+                                                                        count
+                                                                        rotation_grid
+                                                                        score_grid
+                                                                        heads
+                                                                        heads
+                                                                        128i32
+                                                                        1i32
+                                                                        1i32
+                                                                } #else {
+                                                                    IO::cu_launch_loaded_sequence10
+                                                                        plamo-math::inference_ptx::layer_pre_norm_bf16
+                                                                        plamo-math::packed_ptx::layer_qkv_bf16
+                                                                        plamo-math::inference_ptx::layer_split_bf16
+                                                                        plamo-math::inference_ptx::layer_qnorm_bf16
+                                                                        plamo-math::inference_ptx::layer_knorm_bf16
+                                                                        plamo-math::inference_ptx::layer_append_bf16
+                                                                        plamo-math::inference_ptx::layer_rotate_bf16
+                                                                        plamo-math::inference_ptx::layer_scores_bf16
+                                                                        plamo-math::inference_ptx::layer_scalar_bf16
+                                                                        plamo-math::inference_ptx::layer_context_bf16
+                                                                        pre_norm
+                                                                        qkv
+                                                                        split
+                                                                        qnorm
+                                                                        knorm
+                                                                        append
+                                                                        rotate
+                                                                        scores
+                                                                        scalar
+                                                                        context
+                                                                        (
+                                                                            input,
+                                                                            weight,
+                                                                            projection,
+                                                                            q,
+                                                                            k,
+                                                                            v,
+                                                                            qw,
+                                                                            kw,
+                                                                            qn,
+                                                                            kn,
+                                                                            oldk,
+                                                                            oldv,
+                                                                            nk,
+                                                                            nv,
+                                                                            table,
+                                                                            qr,
+                                                                            kr,
+                                                                            score,
+                                                                            prob,
+                                                                            out,
+                                                                            residual,
+                                                                            pre,
+                                                                            hidden,
+                                                                            heads,
+                                                                            used,
+                                                                            keep,
+                                                                            window
+                                                                        )
+                                                                        1i32
+                                                                        project_grid
+                                                                        split_grid
+                                                                        heads
+                                                                        1i32
+                                                                        count
+                                                                        rotation_grid
+                                                                        score_grid
+                                                                        score_grid
+                                                                        heads
+                                                                        128i32
+                                                                        1i32
+                                                                        1i32
+                                                                };
+                                                                (
+                                                                    input,
+                                                                    ProjectionWeight::paired weight,
+                                                                    projection,
+                                                                    q,
+                                                                    k,
+                                                                    v,
+                                                                    qw,
+                                                                    kw,
+                                                                    qn,
+                                                                    kn,
+                                                                    oldk,
+                                                                    oldv,
+                                                                    nk,
+                                                                    nv,
+                                                                    table,
+                                                                    qr,
+                                                                    kr,
+                                                                    score,
+                                                                    prob,
+                                                                    out,
+                                                                    residual,
+                                                                    pre,
+                                                                    status
+                                                                )
+                                                            },
+                                                    }
+                                                },
+                                        };
+                                        #let _ <- cuda_check status;
+                                        #let _ <- IO::device_free input;
+                                        #let _ <- IO::device_free projection;
+                                        #let _ <- IO::device_free q;
+                                        #let _ <- IO::device_free k;
+                                        #let _ <- IO::device_free v;
+                                        #let _ <- IO::device_free qn;
+                                        #let _ <- IO::device_free kn;
+                                        #let _ <- IO::device_free oldk;
+                                        #let _ <- IO::device_free oldv;
+                                        #let _ <- IO::device_free qr;
+                                        #let _ <- IO::device_free kr;
+                                        #let _ <- IO::device_free score;
+                                        #let _ <- IO::device_free prob;
+                                        (
+                                            Cache::cache
+                                                cap
+                                                cache_window
+                                                full
+                                                layer
+                                                (i32_add position 1i32)
+                                                count
+                                                (Buffer::buffer kv_size nk)
+                                                (Buffer::buffer kv_size nv)
+                                                (Buffer::buffer tn table)
+                                                reserve,
+                                            Buffer::buffer rn residual,
+                                            Buffer::buffer pn pre,
+                                            weight,
+                                            Buffer::buffer qwn qw,
+                                            Buffer::buffer kwn kw,
+                                            Buffer::buffer width out
+                                        )
+                                    },
+                            }
+                        },
+                }
+            },
+    }
+}
+
+#fn block_tail_individual : (context : Buffer) ->
+    (op : Buffer) ->
+    (post : Buffer) ->
+    (x : Buffer) ->
+    (prem : Buffer) ->
+    (gate : GateProjection) ->
+    (tensor_down : TensorDown) ->
+    (postm : Buffer) ->
+    (width : i32) ->
+    (hidden : i32) ->
+    (inner : i32) ->
+    (kernel : NormKernel) ->
+    (project : ProjectKernel) ->
+    (add : KernelEntry) ->
+    (norm_add : KernelEntry) ->
+    (pair : KernelEntry) ->
+    (swiglu : KernelEntry) ->
+    (mlp : MlpEntries) ->
+    (Buffer, Buffer, Buffer, Buffer, GateProjection, TensorDown, Buffer, Result Buffer ())
+    #with IO
+{
+    #let (context, op, result) <- project_with_kernel context op 1i32 width hidden project;
+    #let projected <- require result;
+    #let _ <- free context;
+    #let (post, x, y) <- #match norm_add {
+        KernelEntry::per_call =>
+            {
+                #let (projected, post, result) <- norm_with_kernel
+                    projected
+                    post
+                    1i32
+                    hidden
+                    0.000001f32
+                    0.2f32
+                    kernel;
+                #let normalized <- require result;
+                #let _ <- free projected;
+                #let (x, normalized, result) <- add_with_kernel x normalized hidden add;
+                #let y <- require result;
+                #let _ <- free normalized;
+                (post, x, y)
+            },
+        KernelEntry::resident entry =>
+            {
+                #let (post, x, y) <- norm_add_residual projected post x hidden 0.2f32 entry;
+                (post, x, y)
+            },
+    };
+    #let (y, prem, result) <- norm_with_kernel y prem 1i32 hidden 0.000001f32 1.0f32 kernel;
+    #let z <- require result;
+    #let (gate, tensor_down, projected) <- run_mlp
+        z
+        gate
+        tensor_down
+        hidden
+        inner
+        project
+        pair
+        swiglu
+        mlp;
+    #let (postm, result) <- #match norm_add {
+        KernelEntry::per_call =>
+            {
+                #let (projected, postm, result) <- norm_with_kernel
+                    projected
+                    postm
+                    1i32
+                    hidden
+                    0.000001f32
+                    0.08944271909999159f32
+                    kernel;
+                #let normalized <- require result;
+                #let _ <- free projected;
+                #let (y, normalized, result) <- add_with_kernel y normalized hidden add;
+                #let _ <- free y;
+                #let _ <- free normalized;
+                (postm, result)
+            },
+        KernelEntry::resident entry =>
+            {
+                #let (postm, y, out) <- norm_add_residual
+                    projected
+                    postm
+                    y
+                    hidden
+                    0.08944271909999159f32
+                    entry;
+                #let _ <- free y;
+                (postm, Result::ok Buffer () out)
+            },
+    };
+    (op, post, x, prem, gate, tensor_down, postm, result)
+}
+
+// Move the two chunk outputs into the joined kernel owner pack. Swapping
+// again restores the single-row scratch used by the decode path.
+#fn swap_prefill_mlp_rows : (scratch : LayerScratch) ->
+    (batch_y : ArrayVLPTX f32) ->
+    (batch_z : ArrayVLPTX f32) ->
+    (LayerScratch, ArrayVLPTX f32, ArrayVLPTX f32)
+    #with IO
+{
+    #match scratch {
+        LayerScratch::none _ =>
+            {
+                #let _ <- IO::panic "prefill requires reserved scratch";
+            },
+        LayerScratch::buffers capacity spare input projection q k v qn kn qr kr score prob out
+            attn_projected y z up active down_out =>
+            (
+                LayerScratch::buffers
+                    capacity
+                    spare
+                    input
+                    projection
+                    q
+                    k
+                    v
+                    qn
+                    kn
+                    qr
+                    kr
+                    score
+                    prob
+                    out
+                    attn_projected
+                    batch_y
+                    batch_z
+                    up
+                    active
+                    down_out,
+                y,
+                z
+            ),
+    }
+}
+
+// One layer reads and writes the chunk directly while processing attention in causal order.
+#pub #fn prefill_chunk : (block : Block) ->
+    (cache : Cache) ->
+    (chunk : Chunk) ->
+    (start : i32) ->
+    (entries : CacheEntries) ->
+    (scratch : LayerScratch) ->
+    (gpu : Entries) ->
+    (share : bool) ->
+    (wait : bool) ->
+    (Block, Cache, Chunk, LayerScratch)
+    #with IO
+{
+    #let share = #if share {
+        #match cache {
+            Cache::cache cap window full layer position used k v table reserve =>
+                {
+                    #let end = i32_add start (plamo-math::prefill::rows ());
+                    #let use_pairs = #if i32_lt start 128i32 { false } #else #if i32_lt 512i32 end {
+                        false
+                    } #else { #if full { true } #else { bool_not (i32_lt window end) } };
+                    (Cache::cache cap window full layer position used k v table reserve, use_pairs)
+                },
+        }
+    } #else { (cache, false) };
+    #let (cache, share) = share;
+    #let mode = #if share { 2i32 } #else { 1i32 };
+    #let rotate_chunk_entry = plamo-math::prefill::rotate_chunk_entry gpu;
+    #let (block, cache, chunk, scratch) <- #match chunk {
+        Chunk::chunk tokens batch_y batch_z gate active projected rounded partial =>
+            {
+                #let batch = Buffer::buffer 24576i32 tokens;
+                #let (scratch, y, z) <- swap_prefill_mlp_rows scratch batch_y batch_z;
+                #let (block, cache, batch, scratch, _) <- #loop
+                    (block : Block = block)
+                    (cache : Cache = cache)
+                    (batch : Buffer = batch)
+                    (scratch : LayerScratch = scratch)
+                    (i : i32 = 0i32)
+                {
+                    #if i32_eq i (plamo-math::prefill::rows ()) {
+                        #break (block, cache, batch, scratch, i);
+                    };
+                    #let (block, cache, batch, r, scratch) <- block_step_packed_or_scalar
+                        block
+                        cache
+                        batch
+                        (i32_add start i)
+                        (plamo-math::norm_per_call ())
+                        (plamo-math::ops::project_per_call ())
+                        KernelEntry::per_call
+                        entries
+                        KernelEntry::per_call
+                        MlpEntries::individual
+                        scratch
+                        i
+                        mode
+                        rotate_chunk_entry
+                        false;
+                    #let spare <- require r;
+                    #let scratch <- reclaim_layer_input scratch spare;
+                    #continue block cache batch scratch (i32_add i 1i32);
+                };
+                #let (scratch, batch_y, batch_z) <- swap_prefill_mlp_rows scratch y z;
+                #match batch {
+                    Buffer::buffer _ tokens =>
+                        {
+                            (
+                                block,
+                                cache,
+                                Chunk::chunk
+                                    tokens
+                                    batch_y
+                                    batch_z
+                                    gate
+                                    active
+                                    projected
+                                    rounded
+                                    partial,
+                                scratch
+                            )
+                        },
+                }
+            },
+    };
+    #let (block, cache, chunk, scratch) <- #if share {
+        finish_shared_attention block cache chunk scratch gpu
+    } #else { (block, cache, chunk, scratch) };
+    #let (block, chunk) <- #match block {
+        Block::block hidden heads inner layer
+            (BlockWeights::weights pre qkv qw kw op post prem postm)
+            (GateProjection::paired g cached) (TensorDown::paired d down_cache) =>
+            {
+                #let (chunk, g, d, postm) <- plamo-math::packed::prefill_mlp
+                    chunk
+                    g
+                    d
+                    postm
+                    gpu
+                    wait;
+                (
+                    Block::block
+                        hidden
+                        heads
+                        inner
+                        layer
+                        (BlockWeights::weights pre qkv qw kw op post prem postm)
+                        (GateProjection::paired g cached)
+                        (TensorDown::paired d down_cache),
+                    chunk
+                )
+            },
+        unpacked =>
+            {
+                #let _ <- block_free unpacked;
+                #let _ <- IO::panic "prefill chunk requires packed weights";
+            },
+    };
+    (block, cache, chunk, scratch)
+}
+
+#fn finish_shared_attention : (block : Block) ->
+    (cache : Cache) ->
+    (chunk : Chunk) ->
+    (scratch : LayerScratch) ->
+    (gpu : Entries) ->
+    (Block, Cache, Chunk, LayerScratch)
+    #with IO
+{
+    #match scratch {
+        LayerScratch::none _ =>
+            {
+                #let _ <- IO::panic "prefill attention requires scratch";
+            },
+        LayerScratch::buffers capacity spare input projection q k v qn kn qr kr score prob out
+            attn_projected y z up active down_out =>
+            {
+                #match cache {
+                    Cache::cache cap window full layer position used keys (Buffer::buffer n values)
+                        table reserve =>
+                        {
+                            // Pair attention uses the uncropped scratch rotation below the persistent
+                            // rotated-key threshold. The ordinary path owns the persistent cache.
+                            #let (chunk, up, kr, values) <- plamo-math::prefill::attend
+                                chunk
+                                up
+                                kr
+                                values
+                                used
+                                gpu;
+                            #let (block, chunk) <- #match block {
+                                Block::block hidden heads inner layer
+                                    (
+                                        BlockWeights::weights pre qkv qw kw
+                                            (ProjectionWeight::paired op) post prem postm
+                                    ) g d =>
+                                    {
+                                        #let (chunk, op, post, prem) <-
+                                            plamo-math::prefill::project_attention
+                                                chunk
+                                                op
+                                                post
+                                                prem
+                                                gpu;
+                                        (
+                                            Block::block
+                                                hidden
+                                                heads
+                                                inner
+                                                layer
+                                                (
+                                                    BlockWeights::weights
+                                                        pre
+                                                        qkv
+                                                        qw
+                                                        kw
+                                                        (ProjectionWeight::paired op)
+                                                        post
+                                                        prem
+                                                        postm
+                                                )
+                                                g
+                                                d,
+                                            chunk
+                                        )
+                                    },
+                                unpacked =>
+                                    {
+                                        #let _ <- block_free unpacked;
+                                        #let _ <- IO::panic
+                                            "prefill attention requires packed output weights";
+                                    },
+                            };
+                            (
+                                block,
+                                Cache::cache
+                                    cap
+                                    window
+                                    full
+                                    layer
+                                    position
+                                    used
+                                    keys
+                                    (Buffer::buffer n values)
+                                    table
+                                    reserve,
+                                chunk,
+                                LayerScratch::buffers
+                                    capacity
+                                    spare
+                                    input
+                                    projection
+                                    q
+                                    k
+                                    v
+                                    qn
+                                    kn
+                                    qr
+                                    kr
+                                    score
+                                    prob
+                                    out
+                                    attn_projected
+                                    y
+                                    z
+                                    up
+                                    active
+                                    down_out
+                            )
+                        },
+                }
+            },
+    }
+}
+
+#pub #fn prepack_prefill_weights : (block : Block) ->
+    (entry : i64) ->
+    (cache_gate : bool) ->
+    (cache_down : bool) ->
+    Block
+    #with IO
+{
+    #match block {
+        Block::block hidden heads inner layer ws gate down =>
+            {
+                #let gate <- #if cache_gate {
+                    #match gate {
+                        GateProjection::paired w (Option::none _) =>
+                            {
+                                #let (w, cached) <- plamo-math::packed::prepack_prefix_weight
+                                    w
+                                    entry
+                                    1536i32
+                                    12288i32;
+                                GateProjection::paired w cached
+                            },
+                        gate => gate,
+                    }
+                } #else { gate };
+                #let down <- #if cache_down {
+                    #match down {
+                        TensorDown::paired w (Option::none _) =>
+                            {
+                                #let (w, cached) <- plamo-math::packed::prepack_prefix_weight
+                                    w
+                                    entry
+                                    6144i32
+                                    1536i32;
+                                TensorDown::paired w cached
+                            },
+                        down => down,
+                    }
+                } #else { down };
+                Block::block hidden heads inner layer ws gate down
+            },
+    }
+}
+
+#pub #fn prefill_prefix_layer : (block : Block) ->
+    (cache : Cache) ->
+    (chunk : plamo-math::prefix::Chunk) ->
+    (count : i32) ->
+    (gpu : plamo-math::prefix::Entries) ->
+    (Block, Cache, plamo-math::prefix::Chunk)
+    #with IO
+{
+    #match (block, cache) {
+        (
+            Block::block hidden heads inner layer
+                (
+                    BlockWeights::weights pre (ProjectionWeight::paired qkv) qw kw
+                        (ProjectionWeight::paired op) post prem postm
+                ) (GateProjection::paired g cached) (TensorDown::paired d down_cache),
+            Cache::cache cap window full ci _ _ k v table (CacheReserve::pair other_k other_v kr)
+        ) =>
+            {
+                #let (chunk, pre, qkv) <- plamo-math::prefix::project_qkv
+                    chunk
+                    pre
+                    qkv
+                    count
+                    layer
+                    gpu;
+                #let (chunk, qw, kw, k, v, table, kr) <- plamo-math::prefix::attend_prefix
+                    chunk
+                    qw
+                    kw
+                    k
+                    v
+                    table
+                    kr
+                    count
+                    gpu;
+                #let (chunk, op, post, prem) <- plamo-math::prefix::project_attention
+                    chunk
+                    op
+                    post
+                    prem
+                    count
+                    gpu;
+                #let (chunk, g, d, postm, cached, down_cache) <- plamo-math::packed::prefix_mlp
+                    chunk
+                    g
+                    d
+                    postm
+                    gpu
+                    count
+                    layer
+                    cached
+                    down_cache;
+                (
+                    Block::block
+                        hidden
+                        heads
+                        inner
+                        layer
+                        (
+                            BlockWeights::weights
+                                pre
+                                (ProjectionWeight::paired qkv)
+                                qw
+                                kw
+                                (ProjectionWeight::paired op)
+                                post
+                                prem
+                                postm
+                        )
+                        (GateProjection::paired g cached)
+                        (TensorDown::paired d down_cache),
+                    Cache::cache
+                        cap
+                        window
+                        full
+                        ci
+                        count
+                        count
+                        k
+                        v
+                        table
+                        (CacheReserve::pair other_k other_v kr),
+                    chunk
+                )
+            },
+        (block, cache) =>
+            {
+                #let _ <- block_free block;
+                #let _ <- cache_free cache;
+                #let _ <- plamo-math::prefix::chunk_free chunk;
+                #let _ <- IO::panic "prefill requires packed weights and reserved KV";
+            },
+    }
+}

@@ -1,0 +1,6 @@
+{
+    "name": "rc-array-trap-copy-capacity",
+    "felis-bin-entrypoints": [
+        "src/rc-array-trap-copy-capacity.fe"
+    ]
+}

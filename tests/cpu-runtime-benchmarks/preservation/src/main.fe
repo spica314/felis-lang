@@ -1,0 +1,265 @@
+// CPU stack-operand preservation: full-width results, narrow padding, snapshots.
+#use std_core::io::IO;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_sub;
+#use std_core::primitive::i32::i32_mul;
+#use std_core::primitive::i32::i32_xor;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_lt;
+#use std_core::primitive::i32::i32_lte;
+#use std_core::primitive::i32::i32_gt;
+#use std_core::primitive::i32::i32_gte;
+#use std_core::primitive::i32::i32_div;
+#use std_core::primitive::i32::i32_mod;
+#use std_core::primitive::i32::i32_shl;
+#use std_core::primitive::i32::i32_shr;
+#use std_core::primitive::i64::i64_add;
+#use std_core::primitive::i64::i64_sub;
+#use std_core::primitive::i64::i64_mul;
+#use std_core::primitive::i64::i64_xor;
+#use std_core::primitive::i64::i64_eq;
+#use std_core::primitive::i64::i64_lt;
+#use std_core::primitive::i64::i64_lte;
+#use std_core::primitive::i64::i64_gt;
+#use std_core::primitive::i64::i64_gte;
+#use std_core::primitive::i64::i64_div;
+#use std_core::primitive::i64::i64_mod;
+#use std_core::primitive::i64::i64_shl;
+#use std_core::primitive::i64::i64_shr;
+#use std_core::primitive::u32::u32_add;
+#use std_core::primitive::u32::u32_sub;
+#use std_core::primitive::u32::u32_mul;
+#use std_core::primitive::u32::u32_xor;
+#use std_core::primitive::u32::u32_eq;
+#use std_core::primitive::u32::u32_lt;
+#use std_core::primitive::u32::u32_lte;
+#use std_core::primitive::u32::u32_gt;
+#use std_core::primitive::u32::u32_gte;
+#use std_core::primitive::u32::u32_div;
+#use std_core::primitive::u32::u32_mod;
+#use std_core::primitive::u32::u32_shl;
+#use std_core::primitive::u32::u32_shr;
+#use std_core::primitive::u64::u64_add;
+#use std_core::primitive::u64::u64_sub;
+#use std_core::primitive::u64::u64_mul;
+#use std_core::primitive::u64::u64_xor;
+#use std_core::primitive::u64::u64_eq;
+#use std_core::primitive::u64::u64_lt;
+#use std_core::primitive::u64::u64_lte;
+#use std_core::primitive::u64::u64_gt;
+#use std_core::primitive::u64::u64_gte;
+#use std_core::primitive::u64::u64_div;
+#use std_core::primitive::u64::u64_mod;
+#use std_core::primitive::u64::u64_shl;
+#use std_core::primitive::u64::u64_shr;
+#use std_core::primitive::u8::u8_add;
+#use std_core::primitive::u8::u8_sub;
+#use std_core::primitive::u8::u8_mul;
+#use std_core::primitive::u8::u8_eq;
+#use std_core::primitive::u8::u8_lt;
+#use std_core::primitive::u8::u8_lte;
+#use std_core::primitive::u8::u8_gt;
+#use std_core::primitive::u8::u8_gte;
+#use std_core::primitive::u8::u8_div;
+#use std_core::primitive::u8::u8_mod;
+#use std_core::primitive::array::arrayvl_new;
+#use std_core::primitive::array::array_get;
+#use std_core::primitive::array::array_set;
+#use std_core::primitive::array::array_free;
+#entrypoint main;
+#fn main : () #with IO {
+    #if i32_eq (i32_add 2147483647i32 1i32) -2147483648i32 {} #else {
+        #let _ <- IO::sys_exit 1i32;
+    };
+    #if i32_eq (i32_sub -2147483648i32 1i32) 2147483647i32 {} #else {
+        #let _ <- IO::sys_exit 1i32;
+    };
+    #if i32_eq (i32_mul 2147483647i32 2i32) -2i32 {} #else {
+        #let _ <- IO::sys_exit 1i32;
+    };
+    #if i32_eq (i32_div 2147483647i32 2i32) 1073741823i32 {} #else {
+        #let _ <- IO::sys_exit 1i32;
+    };
+    #if i32_eq (i32_mod 2147483647i32 2i32) 1i32 {} #else {
+        #let _ <- IO::sys_exit 1i32;
+    };
+    #if i32_eq (i32_xor 2147483647i32 2147483647i32) 0i32 {} #else {
+        #let _ <- IO::sys_exit 1i32;
+    };
+    #if i32_lt -2147483648i32 2147483647i32 {} #else {
+        #let _ <- IO::sys_exit 2i32;
+    };
+    #if i32_lte 2147483647i32 2147483647i32 {} #else {
+        #let _ <- IO::sys_exit 2i32;
+    };
+    #if i32_gt 2147483647i32 -2147483648i32 {} #else {
+        #let _ <- IO::sys_exit 2i32;
+    };
+    #if i32_gte -2147483648i32 2147483647i32 {
+        #let _ <- IO::sys_exit 2i32;
+    } #else {};
+    #if i32_eq 2147483647i32 -2147483648i32 {
+        #let _ <- IO::sys_exit 2i32;
+    } #else {};
+    #if i32_eq (i32_shr 2147483647i32 1i32) 1073741823i32 {} #else {
+        #let _ <- IO::sys_exit 3i32;
+    };
+    #if i64_eq (i64_add 9223372036854775807i64 1i64) -9223372036854775808i64 {} #else {
+        #let _ <- IO::sys_exit 1i32;
+    };
+    #if i64_eq (i64_sub -9223372036854775808i64 1i64) 9223372036854775807i64 {} #else {
+        #let _ <- IO::sys_exit 1i32;
+    };
+    #if i64_eq (i64_mul 9223372036854775807i64 2i64) -2i64 {} #else {
+        #let _ <- IO::sys_exit 1i32;
+    };
+    #if i64_eq (i64_div 9223372036854775807i64 2i64) 4611686018427387903i64 {} #else {
+        #let _ <- IO::sys_exit 1i32;
+    };
+    #if i64_eq (i64_mod 9223372036854775807i64 2i64) 1i64 {} #else {
+        #let _ <- IO::sys_exit 1i32;
+    };
+    #if i64_eq (i64_xor 9223372036854775807i64 9223372036854775807i64) 0i64 {} #else {
+        #let _ <- IO::sys_exit 1i32;
+    };
+    #if i64_lt -9223372036854775808i64 9223372036854775807i64 {} #else {
+        #let _ <- IO::sys_exit 2i32;
+    };
+    #if i64_lte 9223372036854775807i64 9223372036854775807i64 {} #else {
+        #let _ <- IO::sys_exit 2i32;
+    };
+    #if i64_gt 9223372036854775807i64 -9223372036854775808i64 {} #else {
+        #let _ <- IO::sys_exit 2i32;
+    };
+    #if i64_gte -9223372036854775808i64 9223372036854775807i64 {
+        #let _ <- IO::sys_exit 2i32;
+    } #else {};
+    #if i64_eq 9223372036854775807i64 -9223372036854775808i64 {
+        #let _ <- IO::sys_exit 2i32;
+    } #else {};
+    #if i64_eq (i64_shr 9223372036854775807i64 1i64) 4611686018427387903i64 {} #else {
+        #let _ <- IO::sys_exit 3i32;
+    };
+    #if u32_eq (u32_add 4294967295u32 1u32) 0u32 {} #else {
+        #let _ <- IO::sys_exit 1i32;
+    };
+    #if u32_eq (u32_sub 0u32 1u32) 4294967295u32 {} #else {
+        #let _ <- IO::sys_exit 1i32;
+    };
+    #if u32_eq (u32_mul 4294967295u32 2u32) 4294967294u32 {} #else {
+        #let _ <- IO::sys_exit 1i32;
+    };
+    #if u32_eq (u32_div 4294967295u32 2u32) 2147483647u32 {} #else {
+        #let _ <- IO::sys_exit 1i32;
+    };
+    #if u32_eq (u32_mod 4294967295u32 2u32) 1u32 {} #else {
+        #let _ <- IO::sys_exit 1i32;
+    };
+    #if u32_eq (u32_xor 4294967295u32 4294967295u32) 0u32 {} #else {
+        #let _ <- IO::sys_exit 1i32;
+    };
+    #if u32_lt 0u32 4294967295u32 {} #else {
+        #let _ <- IO::sys_exit 2i32;
+    };
+    #if u32_lte 4294967295u32 4294967295u32 {} #else {
+        #let _ <- IO::sys_exit 2i32;
+    };
+    #if u32_gt 4294967295u32 0u32 {} #else {
+        #let _ <- IO::sys_exit 2i32;
+    };
+    #if u32_gte 0u32 4294967295u32 {
+        #let _ <- IO::sys_exit 2i32;
+    } #else {};
+    #if u32_eq 4294967295u32 0u32 {
+        #let _ <- IO::sys_exit 2i32;
+    } #else {};
+    #if u32_eq (u32_shr 4294967295u32 1u32) 2147483647u32 {} #else {
+        #let _ <- IO::sys_exit 3i32;
+    };
+    #if u64_eq (u64_add 18446744073709551615u64 1u64) 0u64 {} #else {
+        #let _ <- IO::sys_exit 1i32;
+    };
+    #if u64_eq (u64_sub 0u64 1u64) 18446744073709551615u64 {} #else {
+        #let _ <- IO::sys_exit 1i32;
+    };
+    #if u64_eq (u64_mul 18446744073709551615u64 2u64) 18446744073709551614u64 {} #else {
+        #let _ <- IO::sys_exit 1i32;
+    };
+    #if u64_eq (u64_div 18446744073709551615u64 2u64) 9223372036854775807u64 {} #else {
+        #let _ <- IO::sys_exit 1i32;
+    };
+    #if u64_eq (u64_mod 18446744073709551615u64 2u64) 1u64 {} #else {
+        #let _ <- IO::sys_exit 1i32;
+    };
+    #if u64_eq (u64_xor 18446744073709551615u64 18446744073709551615u64) 0u64 {} #else {
+        #let _ <- IO::sys_exit 1i32;
+    };
+    #if u64_lt 0u64 18446744073709551615u64 {} #else {
+        #let _ <- IO::sys_exit 2i32;
+    };
+    #if u64_lte 18446744073709551615u64 18446744073709551615u64 {} #else {
+        #let _ <- IO::sys_exit 2i32;
+    };
+    #if u64_gt 18446744073709551615u64 0u64 {} #else {
+        #let _ <- IO::sys_exit 2i32;
+    };
+    #if u64_gte 0u64 18446744073709551615u64 {
+        #let _ <- IO::sys_exit 2i32;
+    } #else {};
+    #if u64_eq 18446744073709551615u64 0u64 {
+        #let _ <- IO::sys_exit 2i32;
+    } #else {};
+    #if u64_eq (u64_shr 18446744073709551615u64 1u64) 9223372036854775807u64 {} #else {
+        #let _ <- IO::sys_exit 3i32;
+    };
+    #if u8_eq (u8_add 255u8 1u8) 0u8 {} #else {
+        #let _ <- IO::sys_exit 1i32;
+    };
+    #if u8_eq (u8_sub 0u8 1u8) 255u8 {} #else {
+        #let _ <- IO::sys_exit 1i32;
+    };
+    #if u8_eq (u8_mul 255u8 2u8) 254u8 {} #else {
+        #let _ <- IO::sys_exit 1i32;
+    };
+    #if u8_eq (u8_div 255u8 2u8) 127u8 {} #else {
+        #let _ <- IO::sys_exit 1i32;
+    };
+    #if u8_eq (u8_mod 255u8 2u8) 1u8 {} #else {
+        #let _ <- IO::sys_exit 1i32;
+    };
+    #if u8_lt 0u8 255u8 {} #else {
+        #let _ <- IO::sys_exit 2i32;
+    };
+    #if u8_lte 255u8 255u8 {} #else {
+        #let _ <- IO::sys_exit 2i32;
+    };
+    #if u8_gt 255u8 0u8 {} #else {
+        #let _ <- IO::sys_exit 2i32;
+    };
+    #if u8_gte 0u8 255u8 {
+        #let _ <- IO::sys_exit 2i32;
+    } #else {};
+    #if u8_eq 255u8 0u8 {
+        #let _ <- IO::sys_exit 2i32;
+    } #else {};
+    #let a = arrayvl_new i32 1i32;
+    #let a = array_set a 0i32 7i32;
+    #let (a, snapshot) = array_get a 0i32;
+    #let a = array_set a 0i32 9i32;
+    #let (a, latest) = array_get a 0i32;
+    array_free a;
+    #if i32_eq (i32_sub snapshot latest) -2i32 {} #else {
+        #let _ <- IO::sys_exit 4i32;
+    };
+    // Identical SSA operands and live values across loop edges.
+    #let sum = #loop (x : i32 = 10i32) (sum : i32 = 0i32) {
+        #if i32_eq x 0i32 {
+            #break sum;
+        };
+        #continue (i32_sub x 1i32) (i32_add sum (i32_mul x x));
+    };
+    #if i32_eq sum 385i32 {} #else {
+        #let _ <- IO::sys_exit 5i32;
+    };
+    ()
+}

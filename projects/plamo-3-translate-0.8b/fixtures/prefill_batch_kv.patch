@@ -1,0 +1,377 @@
+--- a/projects/plamo-3-translate-0.8b/plamo-math/src/block.fe
++++ b/projects/plamo-3-translate-0.8b/plamo-math/src/block.fe
+@@ -971,6 +971,15 @@
+   },
+   unpacked => { #let _ <- block_free unpacked; #let _ <- IO::panic "prefill requires packed QKV"; },
+  };
++ #let (cache,batch) = #match cache { Cache::cache cap window full layer pos used k v table reserve => {
++  #let limit = #if full { cap } #else { window };
++  #let batch = bool_and share (bool_and (i32_eq start 0i32)
++   (bool_and (i32_eq used 0i32) (bool_and (bool_not (i32_lt limit count)) (bool_not (i32_lt 2048i32 count)))));
++  (Cache::cache cap window full layer pos used k v table reserve,batch)
++ }, };
++ #let (block,cache,chunk,scratch) <- #if batch {
++  prefix_attention block cache chunk count gpu scratch
++ } #else {
+  #let (block,cache,chunk,scratch,_) <- #loop (block : Block = block) (cache : Cache = cache)
+   (chunk : Chunk = chunk) (scratch : LayerScratch = scratch) (base : i32 = 0i32) {
+   #if i32_eq base count { #break (block,cache,chunk,scratch,base); };
+@@ -986,6 +995,8 @@
+   } #else { (cache,chunk,scratch) };
+   #continue block cache chunk scratch end;
+  };
++  (block,cache,chunk,scratch)
++ };
+  #match block {
+   Block::block hidden heads inner layer (BlockWeights::weights pre qkv qw kw (ProjectionWeight::paired op) post prem postm)
+    (GateProjection::paired g) (TensorDown::paired d) => {
+@@ -1013,3 +1024,20 @@
+  },
+  }
+ }
++
++#fn prefix_attention : (block : Block) -> (cache : Cache) -> (chunk : Chunk)
++ -> (count : i32) -> (gpu : Entries) -> (scratch : LayerScratch)
++ -> (Block,Cache,Chunk,LayerScratch) #with IO {
++ #match (block,cache) {
++ (Block::block hidden heads inner layer (BlockWeights::weights pre qkv qw kw op post prem postm) g d,
++  Cache::cache cap window full ci _ _ k v table (CacheReserve::pair other_k other_v kr)) => {
++  #let (chunk,qw,kw,k,v,table,kr) <- plamo-math::prefill::attend_prefix chunk qw kw k v table kr count gpu;
++  (Block::block hidden heads inner layer (BlockWeights::weights pre qkv qw kw op post prem postm) g d,
++   Cache::cache cap window full ci count count k v table (CacheReserve::pair other_k other_v kr),chunk,scratch)
++ },
++ (block,cache) => {
++  #let _ <- block_free block; #let _ <- cache_free cache; #let _ <- plamo-math::prefill::chunk_free chunk;
++  #let _ <- layer_scratch_free scratch; #let _ <- IO::panic "prefill requires reserved KV";
++ },
++ }
++}
+--- a/projects/plamo-3-translate-0.8b/plamo-math/src/prefill.fe
++++ b/projects/plamo-3-translate-0.8b/plamo-math/src/prefill.fe
+@@ -17,6 +17,13 @@
+ #use std_core::ptx::shared_f32;
+ #use std_core::ptx::shared_end;
+ #use std_core::ptx::ctaid_x;
++#use std_core::ptx::SharedView;
++#use std_core::ptx::shared_get;
++#use std_core::ptx::shared_set;
++#use std_core::ptx::block_barrier;
++#use std_core::primitive::f32::f32_add;
++#use std_core::primitive::f32::f32_sub;
++#use std_core::primitive::f32::f32_mul;
+ #use std_core::ptx::tid_x;
+ #use plamo-math::Buffer;
+ 
+@@ -30,9 +37,9 @@
+  #pub chunk : ArrayVLPTX f32 -> ArrayVLPTX f32 -> ArrayVLPTX f32 -> ArrayVLPTX f32
+    -> ArrayVLPTX f32 -> ArrayVLPTX f32 -> ArrayVLPTX f32 -> ArrayVLPTX f32 -> ArrayVLPTX f32 -> Chunk,
+ }
+-#type PairEntries : Type[0] { pair : i64 -> i64 -> i64 -> PairEntries, }
++#type PairEntries : Type[0] { pair : i64 -> i64 -> i64 -> i64 -> i64 -> PairEntries, }
+ #pub #type Entries : Type[0] { entries : i64 -> i64 -> i64 -> i64 -> i64 -> i64 -> i64 -> PairEntries -> Entries, }
+-#pub #type Modules : Type[0] { modules : i64 -> i64 -> i64 -> i64 -> i64 -> i64 -> i64 -> i64 -> i64 -> i64 -> Entries -> Modules, }
++#pub #type Modules : Type[0] { modules : i64 -> i64 -> i64 -> i64 -> i64 -> i64 -> i64 -> i64 -> i64 -> i64 -> i64 -> i64 -> Entries -> Modules, }
+ #fn check : (status : i32) -> () #with IO {
+  #if bool_not (i32_eq status 0i32) { #let _ <- IO::panic "PLaMo prefill CUDA status"; }; ()
+ }
+@@ -49,7 +56,7 @@
+  #let projected <- alloc (i32_mul capacity 1536i32);
+  #let rounded <- alloc (i32_mul capacity 18432i32);
+  // On short requests use minimal owners rather than reserving eight tiles per query.
+- #let partial <- alloc (#if share { 266240i32 } #else { 1i32 });
++ #let partial <- alloc (#if share { (i32_mul 33280i32 (i32_div (i32_add (#if i32_lt count 2048i32 { count } #else { 2048i32 }) 63i32) 64i32)) } #else { 1i32 });
+  #let qkv <- alloc (i32_mul capacity 2304i32);
+  Chunk::chunk tokens residual normalized gate active projected rounded partial qkv
+ }
+@@ -101,30 +108,36 @@
+  #let (status,finish) <- IO::cu_module_load_data finish_residual_ptx; #let _ <- check status;
+  #let (status,norm) <- plamo-math::ptx::load_norm_module (); #let _ <- check status;
+  #let ne <- get_entry norm "plamo_kernel_norm";
+- #let (rotate_chunk,tile,merge,qe,te,ae) <- #if share {
++ #let (rotate_chunk,tile,merge,prep,prefix,qe,te,ae,prepe,xe) <- #if share {
+   #let (status,rotate_chunk) <- plamo-math::inference_ptx::load_joined_rotate_chunk (); #let _ <- check status;
+   #let (status,tile) <- plamo-math::prefill_attention::load_tile (); #let _ <- check status;
+   #let (status,merge) <- plamo-math::prefill_attention::load_merge (); #let _ <- check status;
+   #let qe <- get_entry rotate_chunk "joined_rotate_chunk";
+   #let te <- get_entry tile "prefill_tile_pair";
+   #let ae <- get_entry merge "prefill_merge";
+-  (rotate_chunk,tile,merge,qe,te,ae)
+- } #else { (0i64,0i64,0i64,0i64,0i64,0i64) };
++  #let (status,prep) <- IO::cu_module_load_data prepare_prefix_ptx; #let _ <- check status;
++  #let (status,prefix) <- plamo-math::prefill_attention::load_prefix_tile (); #let _ <- check status;
++  #let prepe <- get_entry prep "prepare_prefix";
++  #let xe <- get_entry prefix "prefill_tile_prefix";
++  (rotate_chunk,tile,merge,prep,prefix,qe,te,ae,prepe,xe)
++ } #else { (0i64,0i64,0i64,0i64,0i64,0i64,0i64,0i64,0i64,0i64) };
+  #let ce <- get_entry copy "embed_prefix";
+  #let re <- get_entry round "round_input";
+  #let se <- get_entry swiglu "plamo_kernel_swiglu";
+  #let fe <- get_entry finish "finish_residual";
+  #let pe <- get_entry pad "round_input_prefill";
+  #let we <- get_entry wide "bf16_mma_prefill";
+- Modules::modules copy round pad wide swiglu finish norm rotate_chunk tile merge
+-  (Entries::entries ce re pe we se fe ne (PairEntries::pair qe te ae))
++ Modules::modules copy round pad wide swiglu finish norm rotate_chunk tile merge prep prefix
++  (Entries::entries ce re pe we se fe ne (PairEntries::pair qe te ae prepe xe))
+ }
+ #pub #fn entries : (m : Modules) -> (Modules,Entries) {
+- #match m { Modules::modules c r p w s f n q t a entries => (Modules::modules c r p w s f n q t a entries,entries), }
++ #match m { Modules::modules c r p w s f n q t a pmod xmod entries => (Modules::modules c r p w s f n q t a pmod xmod entries,entries), }
+ }
+ #pub #fn unload : (modules : Modules) -> (share : bool) -> () #with IO {
+- #match modules { Modules::modules copy round pad wide swiglu finish norm rotate_chunk tile merge _ => {
++ #match modules { Modules::modules copy round pad wide swiglu finish norm rotate_chunk tile merge prep prefix _ => {
+  #let _ <- #if share {
++  #let s <- IO::cu_module_unload prefix; #let _ <- check s;
++  #let s <- IO::cu_module_unload prep; #let _ <- check s;
+   #let s <- IO::cu_module_unload merge; #let _ <- check s;
+   #let s <- IO::cu_module_unload tile; #let _ <- check s;
+   #let s <- IO::cu_module_unload rotate_chunk; #let _ <- check s;
+@@ -224,13 +237,13 @@
+ }
+ 
+ #pub #fn rotate_chunk_entry : (e : Entries) -> i64 {
+- #match e { Entries::entries _ _ _ _ _ _ _ (PairEntries::pair gather _ _) => gather, }
++ #match e { Entries::entries _ _ _ _ _ _ _ (PairEntries::pair gather _ _ _ _) => gather, }
+ }
+ #pub #fn attend : (chunk : Chunk) -> (q : ArrayVLPTX f32) -> (key : ArrayVLPTX f32) -> (value : ArrayVLPTX f32)
+  -> (count : i32) -> (base : i32) -> (e : Entries) -> (Chunk,ArrayVLPTX f32,ArrayVLPTX f32,ArrayVLPTX f32) #with IO {
+  #match (chunk,e) {
+  (Chunk::chunk tokens y z gate active projected scratch partial qkv,
+-  Entries::entries _ _ _ _ _ _ _ (PairEntries::pair _ tile merge)) => {
++  Entries::entries _ _ _ _ _ _ _ (PairEntries::pair _ tile merge _ _)) => {
+  #let tiles = i32_div (i32_add count 63i32) 64i32;
+  #let ((q,key,value,partial,_,_),s) <- IO::cu_launch_loaded_sequence1_wait plamo-math::prefill_attention::prefill_tile_pair tile
+   (q,key,value,partial,count,tiles) (i32_mul 128i32 tiles) 128i32 1i32 1i32 false;
+@@ -266,3 +279,87 @@
+  (Chunk::chunk tokens y z gate active projected scratch pair qkv,weight,Buffer::buffer pn post,Buffer::buffer mn pre_mlp)
+  }, }
+ }
++
++// Q/K normalization writes each lane to shared memory as well as returning
++// its value. RoPE then reads the normalized lane from the other half.
++#fn rotate_prefix_head : (lanes : SharedView f32) -> (table : DeviceView f32)
++ -> (to : DeviceView f32) -> (row : i32) -> (target : i32)
++ -> (SharedView f32,DeviceView f32,DeviceView f32) #with PTX {
++ #let _ <- block_barrier ();
++ #let low = i32_lt tid_x 64i32;
++ #let column = #if low { tid_x } #else { i32_sub tid_x 64i32 };
++ #let (lanes,a) <- shared_get lanes column;
++ #let (lanes,b) <- shared_get lanes (i32_add column 64i32);
++ #let index = i32_add (i32_mul row 128i32) column;
++ #let (table,c) <- device_get table index;
++ #let (table,s) <- device_get table (i32_add index 64i32);
++ #let value = #if low { f32_sub (f32_mul a c) (f32_mul b s) } #else { f32_add (f32_mul b c) (f32_mul a s) };
++ #let to <- device_set to (i32_add target tid_x) value;
++ (lanes,table,to)
++}
++
++#fn prepare_prefix : (qkv : DeviceView f32) -> (qw : DeviceView f32) -> (kw : DeviceView f32)
++ -> (q : DeviceView f32) -> (k : DeviceView f32) -> (v : DeviceView f32)
++ -> (table : DeviceView f32) -> (kr : DeviceView f32)
++ -> (DeviceView f32,DeviceView f32,DeviceView f32,DeviceView f32,DeviceView f32,DeviceView f32,DeviceView f32,DeviceView f32) #with PTX {
++ #let scratch <- shared_f32 128i32;
++ #let row = i32_div ctaid_x 18i32;
++ #let head = i32_sub ctaid_x (i32_mul row 18i32);
++ #let key = i32_mul row 128i32;
++ #let projection = i32_add (i32_mul row 18i32) head;
++ #let (qkv,qw,kw,q,k,v,table,kr,scratch) <- #if i32_lt head 16i32 {
++  #let (qkv,qw,scratch,normalized) <- plamo-math::ptx::attention_normalized_lane qkv qw projection scratch;
++  #let _ <- block_barrier ();
++  #let scratch <- shared_set scratch tid_x normalized;
++  #let qbase = i32_mul (i32_add (i32_mul row 16i32) head) 128i32;
++  #let (scratch,table,q) <- rotate_prefix_head scratch table q row qbase;
++  (qkv,qw,kw,q,k,v,table,kr,scratch)
++ } #else #if i32_eq head 16i32 {
++  #let (qkv,kw,scratch,normalized) <- plamo-math::ptx::attention_normalized_lane qkv kw projection scratch;
++  #let _ <- block_barrier ();
++  #let scratch <- shared_set scratch tid_x normalized;
++  #let k <- device_set k (i32_add key tid_x) normalized;
++  #let (scratch,table,kr) <- rotate_prefix_head scratch table kr row key;
++  (qkv,qw,kw,q,k,v,table,kr,scratch)
++ } #else {
++  #let (qkv,value) <- device_get qkv (i32_add (i32_mul projection 128i32) tid_x);
++  #let v <- device_set v (i32_add key tid_x) value;
++  (qkv,qw,kw,q,k,v,table,kr,scratch)
++ };
++ #let _ <- shared_end scratch;
++ (qkv,qw,kw,q,k,v,table,kr)
++}
++#compile_ptx prepare_prefix #to prepare_prefix_ptx;
++
++#pub #fn attend_prefix : (chunk : Chunk) -> (qw : Buffer) -> (kw : Buffer) -> (k : Buffer) -> (v : Buffer)
++ -> (table : Buffer) -> (kr : Buffer) -> (count : i32) -> (e : Entries)
++ -> (Chunk,Buffer,Buffer,Buffer,Buffer,Buffer,Buffer) #with IO {
++ #match (chunk,qw,kw,k,v,table,kr,e) {
++ (Chunk::chunk tokens y z gate active projected rounded partial qkv,
++ Buffer::buffer qn qw, Buffer::buffer kn kw, Buffer::buffer ks k, Buffer::buffer vs v,
++ Buffer::buffer tn table, Buffer::buffer rs kr,
++ Entries::entries _ _ _ _ _ _ _ (PairEntries::pair _ _ merge prepare tile)) => {
++ #let ((qkv,qw,kw,active,k,v,table,kr),s) <- IO::cu_launch_loaded_sequence1_wait prepare_prefix prepare
++  (qkv,qw,kw,active,k,v,table,kr) (i32_mul count 18i32) 128i32 1i32 1i32 false;
++ #let _ <- check s;
++ #let (active,kr,v,partial,gate,_) <- #loop (q : ArrayVLPTX f32 = active) (kr : ArrayVLPTX f32 = kr)
++  (v : ArrayVLPTX f32 = v) (partial : ArrayVLPTX f32 = partial) (gate : ArrayVLPTX f32 = gate) (base : i32 = 0i32) {
++  #if i32_eq base count { #break (q,kr,v,partial,gate,base); };
++  #let next = i32_add base 1i32;
++  #let end = #if i32_lt count next { count } #else { next };
++  #let queries = i32_sub end base;
++  #let tiles = i32_div (i32_add end 63i32) 64i32;
++  #let pairs = i32_div (i32_add queries 1i32) 2i32;
++  #let ((q,kr,v,partial,_,_,_),s) <- IO::cu_launch_loaded_sequence1_wait plamo-math::prefill_attention::prefill_tile_prefix tile
++   (q,kr,v,partial,base,end,tiles) (i32_mul (i32_mul pairs 16i32) tiles) 128i32 1i32 1i32 false;
++  #let _ <- check s;
++  #let ((partial,gate,_,_),s) <- IO::cu_launch_loaded_sequence1_wait plamo-math::prefill_attention::prefill_merge merge
++   (partial,gate,end,base) (i32_mul queries 16i32) 128i32 1i32 1i32 false;
++  #let _ <- check s;
++  #continue q kr v partial gate end;
++ };
++ (Chunk::chunk tokens y z gate active projected rounded partial qkv,
++  Buffer::buffer qn qw, Buffer::buffer kn kw, Buffer::buffer ks k, Buffer::buffer vs v,
++  Buffer::buffer tn table, Buffer::buffer rs kr)
++ }, }
++}
+--- a/projects/plamo-3-translate-0.8b/plamo-math/src/prefill_attention.fe
++++ b/projects/plamo-3-translate-0.8b/plamo-math/src/prefill_attention.fe
+@@ -63,28 +63,17 @@
+ }
+ // One CTA uses each K and V fragment for two adjacent queries. Each query
+ // keeps its own max/mass and masks the later query's additional key.
+-#pub #fn prefill_tile_pair : (q : DeviceView f32) -> (k : DeviceView f32) -> (v : DeviceView f32)
+- -> (partial : DeviceView f32) -> (count : i32) -> (tiles : i32)
+- -> (DeviceView f32,DeviceView f32,DeviceView f32,DeviceView f32) #with PTX {
+- #let left <- shared_f32 64i32;
+- #let right <- shared_f32 64i32;
+- #let lw <- shared_f32 128i32;
+- #let rw <- shared_f32 128i32;
+- #let pair_head = i32_div ctaid_x tiles;
+- #let tile = i32_sub ctaid_x (i32_mul pair_head tiles);
++#fn tile_pair_at : (q : DeviceView f32) -> (k : DeviceView f32) -> (v : DeviceView f32)
++ -> (partial : DeviceView f32) -> (tiles : i32) -> (row_head : i32) -> (head : i32)
++ -> (slot_a : i32) -> (slot_b : i32) -> (stride : i32) -> (end_a : i32) -> (end_b : i32)
++ -> (paired : bool) -> (left : SharedView f32) -> (right : SharedView f32)
++ -> (lw : SharedView f32) -> (rw : SharedView f32) -> (DeviceView f32,DeviceView f32,DeviceView f32,DeviceView f32) #with PTX {
++ #let tile = i32_mod ctaid_x tiles;
+  #let offset = i32_mul tile 64i32;
+- #let pair = i32_div pair_head 16i32;
+- #let head = i32_sub pair_head (i32_mul pair 16i32);
+- #let row_head = i32_add (i32_mul pair 32i32) head;
+  #let warp = i32_div tid_x 32i32;
+  #let lane = i32_sub tid_x (i32_mul warp 32i32);
+- // The scratch uses an absolute-position ring to keep row copies in the pack.
+- #let slot_a = i32_mod (i32_add (i32_sub count 16i32) (i32_mul pair 2i32)) 16i32;
+- #let slot_b = i32_mod (i32_add slot_a 1i32) 16i32;
+- #let (q,a) <- load_fragment q (i32_add (i32_add (i32_mul slot_a 2048i32) (i32_mul head 128i32)) lane);
+- #let (q,b) <- load_fragment q (i32_add (i32_add (i32_mul slot_b 2048i32) (i32_mul head 128i32)) lane);
+- #let end_a = i32_add (i32_sub count 15i32) (i32_mul pair 2i32);
+- #let end_b = i32_add end_a 1i32;
++ #let (q,a) <- load_fragment q (i32_add (i32_add (i32_mul slot_a stride) (i32_mul head 128i32)) lane);
++ #let (q,b) <- #if paired { load_fragment q (i32_add (i32_add (i32_mul slot_b stride) (i32_mul head 128i32)) lane) } #else { (q,a) };
+  #let (k,left,right) <- #loop (k : DeviceView f32 = k) (left : SharedView f32 = left)
+   (right : SharedView f32 = right) (j : i32 = 0i32) {
+   #if i32_lt j 64i32 {
+@@ -94,7 +83,7 @@
+     load_fragment k (i32_add (i32_mul index 128i32) lane)
+    } #else { (k,(0.0f32,0.0f32,0.0f32,0.0f32)) };
+    #let score_a <- dot a fragment;
+-   #let score_b <- dot b fragment;
++   #let score_b <- #if paired { dot b fragment } #else { 0.0f32 };
+    #let (left,right) <- #if i32_eq lane 0i32 {
+     #let left <- shared_set left at score_a;
+     #let right <- shared_set right at score_b;
+@@ -105,7 +94,7 @@
+  };
+  #let _ <- block_barrier ();
+  #let (left,lw,ma,sa) <- weights left lw end_a offset;
+- #let (right,rw,mb,sb) <- weights right rw end_b offset;
++ #let (right,rw,mb,sb) <- #if paired { weights right rw end_b offset } #else { (right,rw,0.0f32,0.0f32) };
+  #let (v,lw,rw,sum_a,sum_b) <- #loop (v : DeviceView f32 = v)
+   (lw : SharedView f32 = lw) (rw : SharedView f32 = rw) (j : i32 = 0i32)
+   (sum_a : f32 = 0.0f32) (sum_b : f32 = 0.0f32) {
+@@ -114,16 +103,56 @@
+    #if i32_lt index end_b {
+     #let (v,x) <- device_get v (i32_add (i32_mul index 128i32) tid_x);
+     #let (lw,pa) <- shared_get lw j;
+-    #let (rw,pb) <- shared_get rw j;
++    #let (rw,pb) <- #if paired { shared_get rw j } #else { (rw,0.0f32) };
+     #continue v lw rw (i32_add j 1i32) (f32_add sum_a (f32_mul pa x)) (f32_add sum_b (f32_mul pb x));
+    } #else { #break (v,lw,rw,sum_a,sum_b); };
+   } #else { #break (v,lw,rw,sum_a,sum_b); };
+  };
+  #let partial <- store partial row_head tiles tile ma sa sum_a;
+- #let partial <- store partial (i32_add row_head 16i32) tiles tile mb sb sum_b;
++ #let partial <- #if paired { store partial (i32_add row_head 16i32) tiles tile mb sb sum_b } #else { partial };
+  #let _ <- shared_end left; #let _ <- shared_end right; #let _ <- shared_end lw; #let _ <- shared_end rw;
+  (q,k,v,partial)
+ }
++#pub #fn prefill_tile_pair : (q : DeviceView f32) -> (k : DeviceView f32) -> (v : DeviceView f32)
++ -> (partial : DeviceView f32) -> (count : i32) -> (tiles : i32)
++ -> (DeviceView f32,DeviceView f32,DeviceView f32,DeviceView f32) #with PTX {
++ #let left <- shared_f32 64i32;
++ #let right <- shared_f32 64i32;
++ #let lw <- shared_f32 128i32;
++ #let rw <- shared_f32 128i32;
++ #let pair_head = i32_div ctaid_x tiles;
++ #let pair = i32_div pair_head 16i32;
++ #let head = i32_sub pair_head (i32_mul pair 16i32);
++ #let row_head = i32_add (i32_mul pair 32i32) head;
++ // The scratch uses an absolute-position ring to keep row copies in the pack.
++ #let slot_a = i32_mod (i32_add (i32_sub count 16i32) (i32_mul pair 2i32)) 16i32;
++ #let slot_b = i32_mod (i32_add slot_a 1i32) 16i32;
++ #let end_a = i32_add (i32_sub count 15i32) (i32_mul pair 2i32);
++ #let end_b = i32_add end_a 1i32;
++ tile_pair_at q k v partial tiles row_head head slot_a slot_b 2048i32 end_a end_b true left right lw rw
++}
++// Read consecutive queries with independent causal limits.
++#pub #fn prefill_tile_prefix : (q : DeviceView f32) -> (k : DeviceView f32) -> (v : DeviceView f32)
++ -> (partial : DeviceView f32) -> (base : i32) -> (count : i32) -> (tiles : i32)
++ -> (DeviceView f32,DeviceView f32,DeviceView f32,DeviceView f32) #with PTX {
++ #let left <- shared_f32 64i32;
++ #let right <- shared_f32 64i32;
++ #let lw <- shared_f32 128i32;
++ #let rw <- shared_f32 128i32;
++ #let pair_head = i32_div ctaid_x tiles;
++ #let pair = i32_div pair_head 16i32;
++ #let head = i32_sub pair_head (i32_mul pair 16i32);
++ #let row_head = i32_add (i32_mul pair 32i32) head;
++ #let a = i32_add base (i32_mul pair 2i32);
++ #let b = i32_add a 1i32;
++ #let paired = i32_lt b count;
++ #let end_a = i32_add a 1i32;
++ #let end_b = #if paired { i32_add b 1i32 } #else { end_a };
++ tile_pair_at q k v partial tiles row_head head a b 2048i32 end_a end_b paired left right lw rw
++}
++#compile_ptx prefill_tile_prefix #to prefill_tile_prefix_ptx #with sm_52 #block_x 128;
++#pub #fn load_prefix_tile : (unit : ()) -> (i32,i64) #with IO { IO::cu_module_load_data prefill_tile_prefix_ptx }
++
+ #compile_ptx prefill_tile_pair #to prefill_tile_pair_ptx #with sm_52 #block_x 128;
+ #pub #fn load_tile : (unit : ()) -> (i32,i64) #with IO { IO::cu_module_load_data prefill_tile_pair_ptx }
+ 
+--- a/projects/plamo-3-translate-0.8b/plamo-math/src/ptx.fe
++++ b/projects/plamo-3-translate-0.8b/plamo-math/src/ptx.fe
+@@ -195,14 +195,21 @@
+ }
+ 
+ // The joined projection stores one 128-element head in each input row.
+-#pub #fn attention_norm_projected : (x : DeviceView f32) -> (w : DeviceView f32)
+- -> (out : DeviceView f32) -> (row : i32) -> (out_row : i32) -> (scratch : SharedView f32)
+- -> (DeviceView f32,DeviceView f32,DeviceView f32,SharedView f32) #with PTX {
++#pub #fn attention_normalized_lane : (x : DeviceView f32) -> (w : DeviceView f32)
++ -> (row : i32) -> (scratch : SharedView f32)
++ -> (DeviceView f32,DeviceView f32,SharedView f32,f32) #with PTX {
+  #let (x,scratch,sum) <- norm_sum x scratch row 128i32;
+  #let denom = f32_sqrt (f32_add (f32_div sum 128.0f32) 0.000001f32);
+  #let (x,value) <- device_get x (i32_add (i32_mul row 128i32) tid_x);
+  #let (w,scale) <- device_get w tid_x;
+- #let out <- device_set out (i32_add (i32_mul out_row 128i32) tid_x) (f32_mul (f32_add 1.0f32 scale) (f32_div value denom));
++ (x,w,scratch,f32_mul (f32_add 1.0f32 scale) (f32_div value denom))
++}
++
++#pub #fn attention_norm_projected : (x : DeviceView f32) -> (w : DeviceView f32)
++ -> (out : DeviceView f32) -> (row : i32) -> (out_row : i32) -> (scratch : SharedView f32)
++ -> (DeviceView f32,DeviceView f32,DeviceView f32,SharedView f32) #with PTX {
++ #let (x,w,scratch,value) <- attention_normalized_lane x w row scratch;
++ #let out <- device_set out (i32_add (i32_mul out_row 128i32) tid_x) value;
+  (x,w,out,scratch)
+ }
+ 

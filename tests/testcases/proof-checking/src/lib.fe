@@ -1,0 +1,15 @@
+#pub #prop P : Prop[0] {
+    p : P,
+}
+
+#pub #theorem identity : P -> P {
+    #fn proof : (x : P) -> P { x }
+}
+
+#theorem inhabited : P {
+    #fn proof : P { identity P::p }
+}
+
+#theorem application : (P -> P) -> P -> P {
+    #fn proof : (f : P -> P) -> (x : P) -> P { f x }
+}

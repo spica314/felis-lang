@@ -1,0 +1,43 @@
+#use std_core::collections::hash_map::HashMap;
+#use std_core::collections::hash_map::hash_map_new;
+#use std_core::collections::hash_map::hash_map_with_capacity;
+#use std_core::collections::hash_map::hash_map_len;
+#use std_core::collections::hash_map::hash_map_capacity;
+#use std_core::collections::hash_map::hash_map_insert;
+#use std_core::collections::hash_map::hash_map_remove;
+#use std_core::collections::hash_map::hash_map_contains_key;
+#use std_core::collections::hash_map::hash_map_pop_entry;
+#use std_core::collections::hash_map::hash_map_free_empty;
+#use std_core::option::Option;
+#use std_core::io::IO;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_lt;
+#use std_core::primitive::bool::bool;
+#use std_core::primitive::bool::bool_and;
+#use std_core::primitive::bool::true;
+#use std_core::primitive::bool::false;
+#use std_core::collections::hash_map::hash_map_get_clone;
+#use std_core::collections::hash_map::hash_map_free;
+#use std_core::string::String;
+#use std_core::string::string_from_static;
+#use std_core::string::string_free;
+#fn count : (m : HashMap String i32) -> (word : String) -> HashMap String i32 {
+ #let (m,word,n) = hash_map_get_clone String i32 m word;
+ #let n = #match n { Option::none _ => 0i32, Option::some _ n => n, };
+ #let (m,old) = hash_map_insert String i32 m word (i32_add n 1i32);
+ #match old { Option::none _ => (), Option::some _ old => { #let (key,n) = old; string_free key; }, };
+ m
+}
+#entrypoint main;
+#fn main : () #with IO {
+ #let m = hash_map_new String i32 ();
+ #let m = count m (string_from_static "cat");
+ #let m = count m (string_from_static "dog");
+ #let m = count m (string_from_static "cat");
+ #let (m,q,n) = hash_map_get_clone String i32 m (string_from_static "cat"); string_free q;
+ #let good = #match n {Option::none _ => false, Option::some _ n => i32_eq n 2i32,};
+ #let (m,n) = hash_map_len String i32 m;
+ hash_map_free String i32 m;
+ #let _ <- IO::sys_exit (#if bool_and good (i32_eq n 2i32) {37i32} #else {99i32}); ()
+}

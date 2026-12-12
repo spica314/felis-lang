@@ -1,0 +1,314 @@
+#use std_core::io::IO;
+#use std_core::string::string_from_static;
+#use std_core::string::string_as_arrayvl;
+#use std_core::string::string_len;
+#use std_core::primitive::array::array_free;
+#use std_core::primitive::bool::bool_and;
+#use std_core::primitive::i32::i32;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i64::i64;
+#use std_core::primitive::static_bytes::StaticBytes;
+#use std_core::result::Result;
+#use std_safetensors::SafetensorsIndexError;
+#use std_safetensors::SafetensorsTypedIndex;
+#fn error_code : (error : SafetensorsIndexError) -> i32 {
+    #match error {
+        SafetensorsIndexError::invalid_schema => 1i32,
+        SafetensorsIndexError::unsupported_dtype => 2i32,
+        SafetensorsIndexError::invalid_json => 3i32,
+        SafetensorsIndexError::resource_limit_exceeded => 4i32,
+    }
+}
+#fn check : (text : StaticBytes) -> (payload : i64) -> (typed : bool) -> (expected : i32) -> bool {
+    #let source = string_from_static text;
+    #let (source, len) = string_len source;
+    #let bytes = string_as_arrayvl source;
+    #let actual = #if typed {
+        #let (bytes, result) = std_safetensors::safetensors_typed_index bytes len payload;
+        array_free bytes;
+        #match result {
+            Result::ok _ _ index =>
+                {
+                    std_safetensors::safetensors_typed_index_free index;
+                    0i32
+                },
+            Result::err _ _ error => error_code error,
+        }
+    } #else {
+        #let (bytes, result) = std_safetensors::safetensors_tensor_index bytes len payload;
+        array_free bytes;
+        #match result {
+            Result::ok _ _ index =>
+                {
+                    std_safetensors::safetensors_tensor_index_free index;
+                    0i32
+                },
+            Result::err _ _ error => error_code error,
+        }
+    };
+    i32_eq actual expected
+}
+#entrypoint main;
+#fn main : () #with IO {
+    #if std_core::primitive::bool::bool_not
+        (check "{\"a\":{\"dtype\":\"BF16\",\"shape\":[1],\"data_offsets\":[0,2]}}" 2i64 true 0i32) {
+        #let _ <- IO::sys_exit 1i32;
+        ()
+    };
+    #if std_core::primitive::bool::bool_not
+        (check "{\"a\":{\"dtype\":\"BF16\",\"shape\":[1],\"data_offsets\":[0,2]}}" 2i64 false 2i32) {
+        #let _ <- IO::sys_exit 2i32;
+        ()
+    };
+    #if std_core::primitive::bool::bool_not
+        (check "{\"a\":{\"dtype\":\"F16\",\"shape\":[1],\"data_offsets\":[0,2]}}" 2i64 true 2i32) {
+        #let _ <- IO::sys_exit 3i32;
+        ()
+    };
+    #if std_core::primitive::bool::bool_not
+        (
+            check
+                "{\"a\":{\"dtype\":\"UNKNOWN\",\"shape\":[1],\"data_offsets\":[0,2]}}"
+                2i64
+                true
+                2i32
+        ) {
+        #let _ <- IO::sys_exit 4i32;
+        ()
+    };
+    #if std_core::primitive::bool::bool_not
+        (check "{\"a\":{\"dtype\":null,\"shape\":[1],\"data_offsets\":[0,2]}}" 2i64 true 1i32) {
+        #let _ <- IO::sys_exit 5i32;
+        ()
+    };
+    #if std_core::primitive::bool::bool_not
+        (check "{\"a\":{\"dtype\":\"BF16\",\"shape\":[],\"data_offsets\":[0,2]}}" 2i64 true 0i32) {
+        #let _ <- IO::sys_exit 6i32;
+        ()
+    };
+    #if std_core::primitive::bool::bool_not
+        (check "{\"a\":{\"dtype\":\"BF16\",\"shape\":[0],\"data_offsets\":[0,0]}}" 0i64 true 0i32) {
+        #let _ <- IO::sys_exit 7i32;
+        ()
+    };
+    #if std_core::primitive::bool::bool_not
+        (
+            check
+                "{\"a\":{\"dtype\":\"BF16\",\"shape\":[9223372036854775807,0],\"data_offsets\":[0,0]}}"
+                0i64
+                true
+                0i32
+        ) {
+        #let _ <- IO::sys_exit 8i32;
+        ()
+    };
+    #if std_core::primitive::bool::bool_not
+        (check "{\"a\":{\"dtype\":\"BF16\",\"shape\":[-1],\"data_offsets\":[0,2]}}" 2i64 true 1i32) {
+        #let _ <- IO::sys_exit 9i32;
+        ()
+    };
+    #if std_core::primitive::bool::bool_not
+        (
+            check
+                "{\"a\":{\"dtype\":\"BF16\",\"shape\":[4611686018427387904],\"data_offsets\":[0,2]}}"
+                2i64
+                true
+                1i32
+        ) {
+        #let _ <- IO::sys_exit 10i32;
+        ()
+    };
+    #if std_core::primitive::bool::bool_not
+        (
+            check
+                "{\"a\":{\"dtype\":\"BF16\",\"shape\":[4611686018427387800],\"data_offsets\":[0,9223372036854775600]}}"
+                9223372036854775600i64
+                true
+                0i32
+        ) {
+        #let _ <- IO::sys_exit 11i32;
+        ()
+    };
+    #if std_core::primitive::bool::bool_not
+        (
+            check
+                "{\"a\":{\"dtype\":\"BF16\",\"shape\":[9223372036854775807,2],\"data_offsets\":[0,2]}}"
+                2i64
+                true
+                1i32
+        ) {
+        #let _ <- IO::sys_exit 12i32;
+        ()
+    };
+    #if std_core::primitive::bool::bool_not
+        (check "{\"a\":{\"dtype\":\"BF16\",\"shape\":[1],\"data_offsets\":[0,1]}}" 1i64 true 1i32) {
+        #let _ <- IO::sys_exit 13i32;
+        ()
+    };
+    #if std_core::primitive::bool::bool_not
+        (check "{\"a\":{\"dtype\":\"BF16\",\"shape\":[1],\"data_offsets\":[1,3]}}" 3i64 true 1i32) {
+        #let _ <- IO::sys_exit 14i32;
+        ()
+    };
+    #if std_core::primitive::bool::bool_not
+        (check "{\"a\":{\"dtype\":\"BF16\",\"shape\":[1],\"data_offsets\":[0,3]}}" 3i64 true 1i32) {
+        #let _ <- IO::sys_exit 15i32;
+        ()
+    };
+    #if std_core::primitive::bool::bool_not
+        (
+            check
+                "{\"a\":{\"dtype\":\"BF16\",\"shape\":[1],\"data_offsets\":[0,2]},\"b\":{\"dtype\":\"BF16\",\"shape\":[1],\"data_offsets\":[0,2]}}"
+                2i64
+                true
+                1i32
+        ) {
+        #let _ <- IO::sys_exit 16i32;
+        ()
+    };
+    #if std_core::primitive::bool::bool_not
+        (check "{\"a\":{\"dtype\":\"BF16\",\"shape\":[1],\"data_offsets\":[2,4]}}" 4i64 true 1i32) {
+        #let _ <- IO::sys_exit 17i32;
+        ()
+    };
+    #if std_core::primitive::bool::bool_not
+        (check "{\"a\":{\"dtype\":\"BF16\",\"shape\":[1],\"data_offsets\":[0,2]}}" 3i64 true 1i32) {
+        #let _ <- IO::sys_exit 18i32;
+        ()
+    };
+    #if std_core::primitive::bool::bool_not
+        (check "{\"a\":{\"dtype\":\"BF16\",\"shape\":[1],\"data_offsets\":[0,2]}}" -1i64 true 1i32) {
+        #let _ <- IO::sys_exit 19i32;
+        ()
+    };
+    #if std_core::primitive::bool::bool_not
+        (
+            check
+                "{\"a\":{\"dtype\":\"BF16\",\"shape\":[1],\"data_offsets\":[0,2]},\"b\":{\"dtype\":\"F32\",\"shape\":[1],\"data_offsets\":[2,6]}}"
+                6i64
+                true
+                1i32
+        ) {
+        #let _ <- IO::sys_exit 20i32;
+        ()
+    };
+    #if std_core::primitive::bool::bool_not
+        (
+            check
+                "{\"b\":{\"dtype\":\"F32\",\"shape\":[1],\"data_offsets\":[4,8]},\"a\":{\"dtype\":\"BF16\",\"shape\":[2],\"data_offsets\":[0,4]}}"
+                8i64
+                true
+                0i32
+        ) {
+        #let _ <- IO::sys_exit 21i32;
+        ()
+    };
+    #if std_core::primitive::bool::bool_not
+        (
+            check
+                "{\"b\":{\"dtype\":\"F32\",\"shape\":[1],\"data_offsets\":[4,8]},\"a\":{\"dtype\":\"BF16\",\"shape\":[2],\"data_offsets\":[0,4]}}"
+                8i64
+                false
+                2i32
+        ) {
+        #let _ <- IO::sys_exit 22i32;
+        ()
+    };
+    #if std_core::primitive::bool::bool_not
+        (
+            check
+                "{\"__metadata__\":{\"format\":\"pt\"},\"a\":{\"dtype\":\"BF16\",\"shape\":[1],\"data_offsets\":[0,2]}}"
+                2i64
+                true
+                0i32
+        ) {
+        #let _ <- IO::sys_exit 23i32;
+        ()
+    };
+    #if std_core::primitive::bool::bool_not
+        (
+            check
+                "{\"a\":{\"dtype\":\"BF16\",\"shape\":[1],\"data_offsets\":[0,2],\"extra\":0}}"
+                2i64
+                true
+                1i32
+        ) {
+        #let _ <- IO::sys_exit 24i32;
+        ()
+    };
+    #if std_core::primitive::bool::bool_not
+        (check "{\"a\":{\"shape\":[1],\"data_offsets\":[0,2]}}" 2i64 true 1i32) {
+        #let _ <- IO::sys_exit 25i32;
+        ()
+    };
+    #if std_core::primitive::bool::bool_not
+        (
+            check
+                "{\"a\":{\"dtype\":\"BF16\",\"shape\":[1],\"data_offsets\":[0,2]},\"\\u0061\":{\"dtype\":\"BF16\",\"shape\":[1],\"data_offsets\":[2,4]}}"
+                4i64
+                true
+                1i32
+        ) {
+        #let _ <- IO::sys_exit 26i32;
+        ()
+    };
+    // Synthetic headers exercise real offsets above 2GiB without allocating payloads.
+    // The second tensor starts beyond signed i32; mixed widths remain aligned.
+    #if std_core::primitive::bool::bool_not
+        (
+            check
+                "{\"b\":{\"dtype\":\"F32\",\"shape\":[1],\"data_offsets\":[2147483652,2147483656]},\"a\":{\"dtype\":\"BF16\",\"shape\":[1073741826],\"data_offsets\":[0,2147483652]}}"
+                2147483656i64
+                true
+                0i32
+        ) {
+        #let _ <- IO::sys_exit 27i32;
+        ()
+    };
+    #if std_core::primitive::bool::bool_not
+        (
+            check
+                "{\"b\":{\"dtype\":\"F32\",\"shape\":[1],\"data_offsets\":[2147483652,2147483656]},\"a\":{\"dtype\":\"BF16\",\"shape\":[1073741826],\"data_offsets\":[0,2147483652]}}"
+                2147483655i64
+                true
+                1i32
+        ) {
+        #let _ <- IO::sys_exit 28i32;
+        ()
+    };
+    #if std_core::primitive::bool::bool_not
+        (
+            check
+                "{\"a\":{\"dtype\":\"BF16\",\"shape\":[1073741826],\"data_offsets\":[0,2147483652]},\"b\":{\"dtype\":\"F32\",\"shape\":[1],\"data_offsets\":[2147483656,2147483660]}}"
+                2147483660i64
+                true
+                1i32
+        ) {
+        #let _ <- IO::sys_exit 29i32;
+        ()
+    };
+    #let source = string_from_static
+        "{\"a\":{\"dtype\":\"BF16\",\"shape\":[2],\"data_offsets\":[0,4]},\"b\":{\"dtype\":\"F32\",\"shape\":[1],\"data_offsets\":[4,8]}}";
+    #let (source, len) = string_len source;
+    #let (bytes, result) = std_safetensors::safetensors_typed_index
+        (string_as_arrayvl source)
+        len
+        8i64;
+    array_free bytes;
+    #let ok = #match result {
+        Result::err _ _ _ => false,
+        Result::ok _ _ typed =>
+            #match typed {
+                SafetensorsTypedIndex::typed_index index widths =>
+                    {
+                        #let (widths, a) = std_core::primitive::vec::vec_get i32 widths 0i32;
+                        #let (widths, b) = std_core::primitive::vec::vec_get i32 widths 1i32;
+                        std_core::primitive::vec::vec_free i32 widths;
+                        std_safetensors::safetensors_tensor_index_free index;
+                        bool_and (i32_eq a 2i32) (i32_eq b 4i32)
+                    },
+            },
+    };
+    #let _ <- IO::sys_exit (#if ok { 42i32 } #else { 99i32 });
+    ()
+}

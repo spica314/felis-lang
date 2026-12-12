@@ -1,0 +1,273 @@
+#use std_inference::http::parse_stream_request_with_limits;
+#use std_http::server::receive_with_limits_and_bodyless_get;
+#use plamo-math::shape::context_capacity;
+#use std_core::io::IO;
+#use std_core::io::FileDescriptor;
+#use std_core::result::Result;
+#use std_core::primitive::array::ArrayVL;
+#use std_core::primitive::array::arrayvl_new;
+#use std_core::primitive::array::array_set;
+#use std_core::primitive::array::array_free;
+#use std_core::primitive::u8::u8;
+#use std_core::primitive::i32::i32;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_sub;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_lt;
+#use std_core::primitive::i32::i32_gt;
+#use std_core::primitive::bool::bool_not;
+#use std_core::primitive::bool::bool_or;
+#use std_core::string::String;
+#use std_core::string::string_len;
+#use std_core::string::string_get_u8;
+#use std_core::string::string_free;
+#use std_core::string::string_from_static;
+#use plamo-openai::backend::State;
+
+#type Languages : Type[0] {
+    pair : ArrayVL u8 -> i32 -> ArrayVL u8 -> i32 -> bool -> Languages,
+}
+
+#fn bytes : (s : String) -> (ArrayVL u8, i32) {
+    #let (s, n) = string_len s;
+    #let (s, out) = #loop (s : String = s) (out : ArrayVL u8 = arrayvl_new u8 n) (i : i32 = 0i32) {
+        #if i32_eq i n {
+            #break (s, out);
+        };
+        #let (s, b) = string_get_u8 s i;
+        #continue s (array_set out i b) (i32_add i 1i32);
+    };
+    string_free s;
+    (out, n)
+}
+
+#fn prompt : (source : ArrayVL u8) ->
+    (n : i32) ->
+    (langs : Languages) ->
+    (Languages, ArrayVL u8, i32) {
+    #match langs {
+        Languages::pair target tn from fn has_from =>
+            {
+                #let (source, target, from, out, size) = plamo-pfml3::prompt_long_checked
+                    source
+                    n
+                    target
+                    tn
+                    from
+                    fn
+                    has_from
+                    2097152i32;
+                array_free source;
+                (Languages::pair target tn from fn has_from, out, size)
+            },
+    }
+}
+
+#fn serve_chat : (fd : FileDescriptor) ->
+    (state : State) ->
+    (langs : Languages) ->
+    (body : ArrayVL u8) ->
+    (request_id : i32) ->
+    (FileDescriptor, State, Languages)
+    #with IO
+{
+    #let (body, model, r) = parse_stream_request_with_limits
+        body
+        (string_from_static "plamo-3-translate-0.8b")
+        (context_capacity ())
+        2097152i32;
+    array_free body;
+    string_free model;
+    #match r {
+        Result::err _ _ _ =>
+            {
+                #let fd <- plamo-openai::backend::error fd 400i32;
+                (fd, state, langs)
+            },
+        Result::ok _ _ r =>
+            {
+                #let (text, n, count, stream) = std_inference::http::into_stream_parts r;
+                #let (langs, text, n) = prompt text n langs;
+                #if i32_lt n 0i32 {
+                    array_free text;
+                    #let fd <- plamo-openai::backend::error fd 400i32;
+                    (fd, state, langs)
+                } #else {
+                    #let (state, fd) <- plamo-openai::backend::complete
+                        state
+                        fd
+                        text
+                        n
+                        count
+                        stream
+                        request_id;
+                    (fd, state, langs)
+                }
+            },
+    }
+}
+
+#fn serve : (fd : FileDescriptor) ->
+    (state : State) ->
+    (langs : Languages) ->
+    (request_id : i32) ->
+    (State, Languages)
+    #with IO
+{
+    // JSON can represent each decoded byte with up to six bytes of escapes.
+    #let (fd, r) <- receive_with_limits_and_bodyless_get fd 12587008i32;
+    #let (fd, state, langs) <- #match r {
+        Result::err _ _ e =>
+            {
+                #let fd <- plamo-openai::backend::error fd (std_http::server::error_status e);
+                (fd, state, langs)
+            },
+        Result::ok _ _ r =>
+            {
+                #let (method, mn, target, tn, headers, hn, body, bn) = std_http::server::into_parts
+                    r;
+                #let (target, models) = std_inference::http::same
+                    target
+                    tn
+                    (string_from_static "/v1/models");
+                #if models {
+                    #let (method, get) = std_inference::http::same
+                        method
+                        mn
+                        (string_from_static "GET");
+                    array_free method;
+                    array_free target;
+                    array_free headers;
+                    array_free body;
+                    #let fd <- #if get {
+                        #let (body, n) = plamo-openai::wire::models ();
+                        plamo-openai::backend::json fd 200i32 body n
+                    } #else { plamo-openai::backend::error fd 405i32 };
+                    (fd, state, langs)
+                } #else {
+                    #let (method, target, headers, status) = std_inference::http::route
+                        method
+                        mn
+                        target
+                        tn
+                        headers
+                        hn;
+                    array_free method;
+                    array_free target;
+                    array_free headers;
+                    #if i32_eq status 200i32 { serve_chat fd state langs body request_id } #else {
+                        array_free body;
+                        #let fd <- plamo-openai::backend::error fd status;
+                        (fd, state, langs)
+                    }
+                }
+            },
+    };
+    #let _ <- std_core::net::close fd;
+    (state, langs)
+}
+
+#fn positive_arg : (index : i32) -> i32 #with IO {
+    #let s <- IO::arg index;
+    #let (s, n) = string_len s;
+    #let (s, r) = std_core::integer_text::parse_i32_decimal s 0i32 n;
+    string_free s;
+    #match r {
+        Result::ok _ _ value =>
+            {
+                #if i32_lt value 1i32 {
+                    #let _ <- IO::panic "expected a positive integer\n";
+                };
+                value
+            },
+        Result::err _ _ _ =>
+            {
+                #let _ <- IO::panic "expected a positive integer\n";
+            },
+    }
+}
+
+#pub #fn run : (unit : ()) -> () #with IO {
+    #let argc <- IO::argc ();
+    #if bool_or (i32_lt argc 5i32) (i32_gt argc 7i32) {
+        #let _ <- IO::panic
+            "usage: plamo-openai PLT2 CHECKPOINT TARGET SOURCE_OR_DASH [PORT [MAX_CONNECTIONS]]\n";
+    };
+    #let port <- #if i32_gt argc 5i32 { positive_arg 5i32 } #else { 8080i32 };
+    #if i32_gt port 65535i32 {
+        #let _ <- IO::panic "port must be 1..65535\n";
+    };
+    #let limit <- #if i32_gt argc 6i32 { positive_arg 6i32 } #else { 0i32 };
+    #let target <- IO::arg 3i32;
+    #let (target, tn) = bytes target;
+    #let from <- IO::arg 4i32;
+    #let (from, dash, auto) = std_core::string::mark_string_eq from (string_from_static "-");
+    string_free dash;
+    #let (from, fn) = bytes from;
+    #let has_from = bool_not (i32_eq auto 1i32);
+    #let langs = Languages::pair target tn from (#if has_from { fn } #else { 0i32 }) has_from;
+    #let (dummy, dn) = bytes (string_from_static "x");
+    #let (langs, test, n) = prompt dummy dn langs;
+    array_free test;
+    #if i32_lt n 0i32 {
+        #let _ <- IO::panic "invalid translation languages\n";
+    };
+    #let vocab <- IO::arg 1i32;
+    #let weights <- IO::arg 2i32;
+    #let r <- std_core::net::listen_any_ipv4 port 16i32;
+    #let listener <- #match r {
+        Result::ok _ _ fd => fd,
+        Result::err _ _ _ =>
+            {
+                #let _ <- IO::panic "listen failed\n";
+            },
+    };
+    #let state <- plamo-openai::backend::prepare vocab weights;
+    #let err <- IO::stderr;
+    #let _ <- IO::sys_write err "R\n" 2i32;
+    #let (listener, state, langs, ok) <- #loop
+        (listener : FileDescriptor = listener)
+        (state : State = state)
+        (langs : Languages = langs)
+        (remaining : i32 = limit)
+        (request_id : i32 = 1i32)
+    {
+        #let (listener, r) <- std_core::net::accept listener;
+        #match r {
+            Result::err _ _ _ =>
+                {
+                    #break (listener, state, langs, false);
+                },
+            Result::ok _ _ fd =>
+                {
+                    #let (state, langs) <- serve fd state langs request_id;
+                    #if i32_eq remaining 1i32 {
+                        #break (listener, state, langs, true);
+                    };
+                    #continue
+                        listener
+                        state
+                        langs
+                        (#if i32_eq remaining 0i32 { 0i32 } #else { i32_sub remaining 1i32 })
+                        (
+                            #if i32_eq request_id 2147483647i32 { 1i32 } #else {
+                                i32_add request_id 1i32
+                            }
+                        );
+                },
+        }
+    };
+    #match langs {
+        Languages::pair target _ from _ _ =>
+            {
+                array_free target;
+                array_free from;
+            },
+    };
+    #let _ <- plamo-openai::backend::free state;
+    #let _ <- std_core::net::close listener;
+    #if bool_not ok {
+        #let _ <- IO::panic "accept failed\n";
+    };
+    ()
+}

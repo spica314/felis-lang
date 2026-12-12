@@ -1,0 +1,39 @@
+#use std_core::io::IO;
+#use std_core::path::pathbuf_new;
+#use std_core::path::pathbuf_push;
+#use std_core::string::string_from_static;
+#use std_core::string::string_free;
+#use std_core::primitive::array::array_free;
+#use std_core::primitive::array::array_get;
+#use std_core::primitive::array::array_len;
+#use std_core::primitive::f32::f32;
+#use std_core::primitive::f32::f32_eq;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::result::Result;
+#use std_safetensors::safetensors_read_f32_tensor;
+
+#entrypoint main;
+#fn main : () #with IO {
+    #let path = pathbuf_new 32i32;
+    #let name = string_from_static "fixture.safetensors";
+    #let (path, name) = pathbuf_push path name;
+    string_free name;
+    #let result <- safetensors_read_f32_tensor path "a" 8i32;
+    #let code = #match result {
+        Result::err _ _ _ => 1i32,
+        Result::ok _ _ values =>
+            {
+                #let (values, len) = array_len values;
+                #let (values, first) = array_get values 0i32;
+                #let (values, second) = array_get values 1i32;
+                array_free values;
+                #if f32_eq first 1.0f32 {
+                    #if f32_eq second -2.5f32 {
+                        #if std_core::primitive::i32::i32_eq len 2i32 { 42i32 } #else { 3i32 }
+                    } #else { 4i32 }
+                } #else { 5i32 }
+            },
+    };
+    #let _ <- IO::sys_exit code;
+    ()
+}

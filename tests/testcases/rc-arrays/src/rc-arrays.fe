@@ -1,0 +1,151 @@
+#use std_core::primitive::array::Array;
+#use std_core::primitive::array::ArrayVL;
+#use std_core::primitive::array::array_new;
+#use std_core::primitive::array::arrayvl_new;
+#use std_core::primitive::array::arrayvl_resize;
+#use std_core::primitive::array::array_set;
+#use std_core::primitive::array::array_len;
+#use std_core::primitive::array::array_free;
+#use std_core::primitive::array::array_share_get;
+#use std_core::primitive::array::array_share_clone;
+#use std_core::primitive::rc::Rc;
+#use std_core::primitive::rc::rc_new;
+#use std_core::primitive::rc::rc_share;
+#use std_core::primitive::rc::rc_read;
+#use std_core::primitive::rc::rc_release;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_gte;
+#use std_core::primitive::vec::Vec;
+#use std_core::primitive::vec::vec_new;
+#use std_core::primitive::vec::vec_push;
+#use std_core::primitive::vec::vec_set;
+#use std_core::primitive::vec::vec_len;
+#use std_core::primitive::vec::vec_capacity;
+#use std_core::primitive::vec::vec_arrayvl;
+#use std_core::primitive::vec::vec_free;
+#use std_core::primitive::vec::vec_share_get;
+#use std_core::primitive::vec::vec_share_copy_into;
+
+#fn check : (actual : i32) -> (expected : i32) -> i32 {
+    #if i32_eq actual expected { 0i32 } #else { 1i32 }
+}
+#fn read_check : (r : Rc i32) -> (expected : i32) -> i32 {
+    #let (r, n) = rc_read i32 r;
+    rc_release i32 r;
+    check n expected
+}
+#struct Store : Type[0] {
+    items : ArrayVL (Rc i32),
+}
+#type Pack : Type[0] {
+    pack : ArrayVL (Rc i32) -> Pack,
+}
+#fn pass : (a : ArrayVL (Rc i32)) -> ArrayVL (Rc i32) {
+    #let Store {
+        items = a
+    }
+    = Store {
+        items = a
+    };
+    #let (a, n) = (a, 0i32);
+    #match Pack::pack a {
+        Pack::pack a => { a },
+    }
+}
+#type Chain : Type[0] {
+    end : Chain,
+    next : Rc i32 -> Rc Chain -> Chain,
+}
+#entrypoint main;
+#fn main : () #with IO {
+    // Empty fixed/runtime arrays and zero-capacity vectors.
+    array_free (array_new (Rc i32) 0i32);
+    array_free (arrayvl_new (Rc i32) 0i32);
+    vec_free (Rc i32) (vec_new (Rc i32) 0i32);
+    // Sparse fixed array, explicit sharing of one payload, independent storage.
+    #let r = rc_new i32 37i32;
+    #let (r, s) = rc_share i32 r;
+    #let a = array_new (Rc i32) 3i32;
+    #let a = array_set a 0i32 r;
+    #let a = array_set a 2i64 s;
+    #let (a, b) = array_share_clone a;
+    #let a = array_set a 0i32 (rc_new i32 9i32);
+    #let (a, r) = array_share_get a 0i64;
+    #let errors = read_check r 9i32;
+    #let (b, r) = array_share_get b 0i32;
+    array_free a;
+    #let errors = i32_add errors (read_check r 37i32);
+    #let (b, r) = array_share_get b 2i32;
+    array_free b;
+    #let errors = i32_add errors (read_check r 37i32);
+    // Rc children inside an immutable recursive payload must also be released.
+    #let a = arrayvl_new (Rc Chain) 2i32;
+    #let a = array_set
+        a
+        1i32
+        (rc_new Chain (Chain::next (rc_new i32 5i32) (rc_new Chain Chain::end)));
+    #let (a, b) = array_share_clone a;
+    array_free a;
+    array_free b;
+    // Growth/shrink/re-expansion preserves kept slots and creates empty slots.
+    #let a = arrayvl_new (Rc i32) 4i32;
+    #let a = array_set a 0i32 (rc_new i32 11i32);
+    #let a = array_set a 3i32 (rc_new i32 13i32);
+    #let a = #if i32_eq errors 0i32 { pass a } #else { a };
+    #let a = #loop (a : ArrayVL (Rc i32) = a) (i : i32 = 0i32) {
+        #if i32_gte i 2i32 {
+            #break a;
+        };
+        #continue (pass a) (i32_add i 1i32);
+    };
+    #let a = arrayvl_resize a 7i32;
+    #let (a, r) = array_share_get a 3i32;
+    #let errors = i32_add errors (read_check r 13i32);
+    #let a = arrayvl_resize a 1i32;
+    #let a = arrayvl_resize a 4i32;
+    #let a = array_set a 3i32 (rc_new i32 17i32);
+    #let (a, r) = array_share_get a 0i32;
+    #let errors = i32_add errors (read_check r 11i32);
+    #let a = arrayvl_resize a 0i32;
+    #let a = arrayvl_resize a 1i32;
+    #let a = array_set a 0i32 (rc_new i32 19i32);
+    array_free a;
+    // Multiple capacity growths and logical-length operations.
+    #let v = #loop (v : Vec (Rc i32) = vec_new (Rc i32) 0i32) (i : i32 = 0i32) {
+        #if i32_gte i 9i32 {
+            #break v;
+        };
+        #continue (vec_push (Rc i32) v (rc_new i32 i)) (i32_add i 1i32);
+    };
+    #let (v, n) = vec_len (Rc i32) v;
+    #let errors = i32_add errors (check n 9i32);
+    #let (v, n) = vec_capacity (Rc i32) v;
+    #let errors = i32_add errors (check n 16i32);
+    #let (v, r) = vec_share_get (Rc i32) v 8i32;
+    // Replacing with a distinct ownership of the same payload is safe.
+    #let (r, s) = rc_share i32 r;
+    #let v = vec_set (Rc i32) v 8i32 s;
+    #let dest = arrayvl_new (Rc i32) 11i32;
+    #let dest = array_set dest 0i32 (rc_new i32 100i32);
+    #let dest = array_set dest 10i32 (rc_new i32 101i32);
+    #let (v, dest) = vec_share_copy_into (Rc i32) v dest;
+    vec_free (Rc i32) v;
+    #let errors = i32_add errors (read_check r 8i32);
+    #let (dest, r) = array_share_get dest 8i32;
+    #let errors = i32_add errors (read_check r 8i32);
+    #let (dest, r) = array_share_get dest 10i32;
+    #let errors = i32_add errors (read_check r 101i32);
+    array_free dest;
+    #let v = vec_push (Rc i32) (vec_new (Rc i32) 4i32) (rc_new i32 23i32);
+    #let a = vec_arrayvl (Rc i32) v;
+    #let (a, n) = array_len a;
+    #let errors = i32_add errors (check n 4i32);
+    array_free a;
+    // Empty backing storage can be released through a checked vector.
+    vec_free
+        (Rc i32)
+        (std_core::primitive::vec::vec_from_arrayvl (Rc i32) (arrayvl_new (Rc i32) 3i32) 0i32);
+    #let _ : () <- IO::sys_exit errors;
+    ()
+}

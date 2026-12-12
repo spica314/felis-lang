@@ -1,0 +1,9 @@
+[package]
+name = "neco-rs-codegen"
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+
+[dependencies]
+neco-rs-ir.workspace = true
+neco-rs-linker.workspace = true

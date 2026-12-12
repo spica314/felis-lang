@@ -113,7 +113,7 @@
           }
         },
         {
-          "match": "(#(?:struct|type|prop)(?:\\([A-Za-z_][A-Za-z0-9_]*\\))?)\\s+([A-Z][A-Za-z0-9_]*)\\b",
+          "match": "(#(?:struct|type_alias|type|prop|trait)(?:\\([A-Za-z_][A-Za-z0-9_]*\\))?)\\s+([A-Z][A-Za-z0-9_]*)\\b",
           "captures": {
             "1": {
               "name": "keyword.declaration.type.felis"
@@ -166,7 +166,7 @@
         },
         {
           "name": "keyword.declaration.felis",
-          "match": "#(?:bind_builtin|compile_ptx|entrypoint|fn|let|mod|prop|pub|struct|theorem|type|use)\\b"
+          "match": "#(?:bind_builtin|compile_ptx|entrypoint|fn|let|mod|prop|pub|struct|theorem|trait|impl|requires|type_alias|type|use)\\b"
         },
         {
           "name": "keyword.operator.felis",

@@ -1,0 +1,6 @@
+{
+    "name": "string-append",
+    "felis-bin-entrypoints": [
+        "src/main.fe"
+    ]
+}

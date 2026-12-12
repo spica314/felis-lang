@@ -1,0 +1,6 @@
+{
+    "name": "rc-array-trap-negative-resize",
+    "felis-bin-entrypoints": [
+        "src/rc-array-trap-negative-resize.fe"
+    ]
+}

@@ -1,0 +1,14 @@
+#type Pair : Type[0] -> Type[0] -> Type[0] {
+    pair : (A : Type[0]) -> (B : Type[0]) -> A -> B -> Pair A B,
+}
+#fn constructor : (n : i32) -> (Type[0] -> Type[0] -> Type[0]) {
+    #if i32_eq n 0i32 { Pair } #else { constructor (i32_sub n 1i32) }
+}
+#fn keep : (F : Type[0] -> Type[0] -> Type[0]) -> (A : Type[0]) -> (B : Type[0]) -> (x : F A B) -> F A B { x }
+#entrypoint main;
+#fn main : () #with IO {
+    #let F = constructor 2i32;
+    #let p = keep F i32 i32 (Pair::pair i32 i32 17i32 20i32);
+    #let n = #match p { Pair::pair A B x y => i32_add x y, };
+    #let _ : () <- IO::sys_exit n; ()
+}

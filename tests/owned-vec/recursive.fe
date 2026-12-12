@@ -1,0 +1,36 @@
+#use std_core::owned_vec::OwnedVec;
+#use std_core::owned_vec::owned_vec_new;
+#use std_core::owned_vec::owned_vec_len;
+#use std_core::owned_vec::owned_vec_push;
+#use std_core::owned_vec::owned_vec_pop;
+#use std_core::owned_vec::owned_vec_replace;
+#use std_core::owned_vec::owned_vec_reserve;
+#use std_core::owned_vec::owned_vec_free_empty;
+#use std_core::option::Option;
+#use std_core::primitive::i32::i32_add;
+#use std_core::io::IO;
+#use std_core::primitive::rc::Rc;
+#use std_core::primitive::rc::rc_new;
+#use std_core::primitive::rc::rc_read_shared;
+#use std_core::primitive::rc::rc_release;
+#type Chain : Type[0] { end : Chain, link : i32 -> Rc Chain -> Chain, }
+#fn consume : (value : Chain) -> i32 {
+    #match value { Chain::end => 0i32, Chain::link n child => { rc_release Chain child; n }, }
+}
+#entrypoint main;
+#fn main : () #with IO {
+    #let child = rc_new Chain Chain::end;
+    #let root = rc_new Chain (Chain::link 37i32 child);
+    #let slots = owned_vec_new (Rc Chain) 0i32;
+    #let slots = owned_vec_push (Rc Chain) slots root;
+    #let slots = owned_vec_reserve (Rc Chain) slots 8i32;
+    #let (slots, result) = owned_vec_pop (Rc Chain) slots;
+    #let n = #match result { Option::none _ => 99i32, Option::some _ r => {
+        #let (r, payload) = rc_read_shared Chain r;
+        rc_release Chain r;
+        consume payload
+    }, };
+    owned_vec_free_empty (Rc Chain) slots;
+    #let _ : () <- IO::sys_exit n;
+    ()
+}

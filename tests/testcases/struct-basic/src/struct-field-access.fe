@@ -7,14 +7,15 @@
     end : i32,
 }
 
-#fn span_len : (span : Span) -> i32 {
-    i32_add span.start span.end
-}
+#fn span_len : (span : Span) -> i32 { i32_add span.start span.end }
 
 #entrypoint main;
 
 #fn main : () #with IO {
-    #let span : Span = Span { start = 20i32, end = 22i32 };
+    #let span : Span = Span {
+        start = 20i32,
+        end = 22i32
+    };
     #let code : i32 = span_len span;
     #let _ : () <- IO::sys_exit code;
     ()

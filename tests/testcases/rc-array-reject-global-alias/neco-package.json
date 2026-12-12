@@ -1,0 +1,6 @@
+{
+    "name": "rc-array-reject-global-alias",
+    "felis-bin-entrypoints": [
+        "src/rc-array-reject-global-alias.fe"
+    ]
+}

@@ -1,0 +1,6 @@
+{
+    "name": "clone-reject-owner-reuse",
+    "felis-bin-entrypoints": [
+        "src/main.fe"
+    ]
+}

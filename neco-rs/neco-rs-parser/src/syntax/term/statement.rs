@@ -6,6 +6,7 @@ pub enum Statement {
     Let(LetStatement),
     If(IfStatement),
     Loop(LoopStatement),
+    Return(Box<Term>),
     Break(Option<Box<Term>>),
     Continue(Vec<Term>),
     Item(Box<Item>),

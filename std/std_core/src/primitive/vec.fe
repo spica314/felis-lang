@@ -1,3 +1,4 @@
+#use std_core::primitive::array::array_share_get;
 #use std_core::primitive::array::ArrayVL;
 #use std_core::primitive::array::arrayvl_new;
 #use std_core::primitive::array::arrayvl_resize;
@@ -5,10 +6,14 @@
 #use std_core::primitive::array::array_len;
 #use std_core::primitive::array::array_set;
 #use std_core::primitive::array::array_free;
+#bind_builtin "array_validate_prefix" #as array_validate_prefix;
+#bind_builtin "array_vec_free" #as array_vec_free;
 #use std_core::primitive::i32::i32_add;
 #use std_core::primitive::i32::i32_gte;
 #use std_core::primitive::i32::i32_gt;
+#use std_core::primitive::i32::i32_lt;
 #use std_core::primitive::i32::i32_mul;
+#use std_core::primitive::i32::i32_sub;
 
 // Owned-only implementation. An ArrayVL stores capacity, while len records the
 // initialized prefix. Both travel together in the same linear value.
@@ -21,79 +26,266 @@
 }
 
 #fn vec_arrayvl : (t : Type[0]) -> (value : Vec t) -> ArrayVL t {
-    #match value { Vec::vec _ array _ => array, }
+    #match value {
+        Vec::vec _ array len =>
+            {
+                #let (array, capacity) = std_core::primitive::array::array_len array;
+                #let array = #if i32_lt len 0i32 { array_validate_prefix array len } #else {
+                    array
+                };
+                #let array = #if i32_gt len capacity { array_validate_prefix array len } #else {
+                    array
+                };
+                array_validate_prefix array len
+            },
+    }
 }
 
 #fn vec_len : (t : Type[0]) -> (value : Vec t) -> (Vec t, i32) {
     #match value {
-        Vec::vec _ array len => (Vec::vec t array len, len),
+        Vec::vec _ array len =>
+            {
+                #let (array, capacity) = std_core::primitive::array::array_len array;
+                #let array = #if i32_lt len 0i32 { array_validate_prefix array len } #else {
+                    array
+                };
+                #let array = #if i32_gt len capacity { array_validate_prefix array len } #else {
+                    array
+                };
+                #let array = array_validate_prefix array len;
+                (Vec::vec t array len, len)
+            },
     }
 }
 
 #fn vec_capacity : (t : Type[0]) -> (value : Vec t) -> (Vec t, i32) {
     #match value {
-        Vec::vec _ array len => {
-            #let (array, capacity) = std_core::primitive::array::array_len array;
-            (Vec::vec t array len, capacity)
-        },
+        Vec::vec _ array len =>
+            {
+                #let (array, capacity) = std_core::primitive::array::array_len array;
+                #let array = #if i32_lt len 0i32 { array_validate_prefix array len } #else {
+                    array
+                };
+                #let array = #if i32_gt len capacity { array_validate_prefix array len } #else {
+                    array
+                };
+                #let array = array_validate_prefix array len;
+                (Vec::vec t array len, capacity)
+            },
     }
 }
 
 #fn vec_get : (t : Type[0]) -> (value : Vec t) -> (index : i32) -> (Vec t, t) {
     #match value {
-        Vec::vec _ array len => {
-            #let (array, capacity) = std_core::primitive::array::array_len array;
-            #let checked_index = #if std_core::primitive::i32::i32_gte index len { capacity } #else { index };
-            #let (array, element) = std_core::primitive::array::array_get array checked_index;
-            (Vec::vec t array len, element)
-        },
+        Vec::vec _ array len =>
+            {
+                #let (array, capacity) = std_core::primitive::array::array_len array;
+                #let array = #if i32_lt len 0i32 { array_validate_prefix array len } #else {
+                    array
+                };
+                #let array = #if i32_gt len capacity { array_validate_prefix array len } #else {
+                    array
+                };
+                #let array = array_validate_prefix array len;
+                #let checked_index = #if std_core::primitive::i32::i32_gte index len { capacity }
+                    #else { index };
+                #let (array, element) = std_core::primitive::array::array_get array checked_index;
+                (Vec::vec t array len, element)
+            },
     }
 }
 
 #fn vec_set : (t : Type[0]) -> (value : Vec t) -> (index : i32) -> (element : t) -> Vec t {
     #match value {
-        Vec::vec _ array len => {
-            #let (array, capacity) = std_core::primitive::array::array_len array;
-            #let checked_index = #if std_core::primitive::i32::i32_gte index len { capacity } #else { index };
-            Vec::vec t (std_core::primitive::array::array_set array checked_index element) len
-        },
+        Vec::vec _ array len =>
+            {
+                #let (array, capacity) = std_core::primitive::array::array_len array;
+                #let array = #if i32_lt len 0i32 { array_validate_prefix array len } #else {
+                    array
+                };
+                #let array = #if i32_gt len capacity { array_validate_prefix array len } #else {
+                    array
+                };
+                #let array = array_validate_prefix array len;
+                #let checked_index = #if std_core::primitive::i32::i32_gte index len { capacity }
+                    #else { index };
+                Vec::vec t (std_core::primitive::array::array_set array checked_index element) len
+            },
+    }
+}
+
+// Validated len/capacity enter here. -1 requests the existing resize trap.
+#fn vec_growth_capacity : (len : i32) -> (capacity : i32) -> (additional : i32) -> i32 {
+    #if std_core::primitive::bool::bool_or
+        (i32_lt additional 0i32)
+        (i32_gt additional (i32_sub 2147483647i32 len)) { -1i32 } #else {
+        #let required = i32_add len additional;
+        #loop (capacity : i32 = capacity) {
+            #if i32_gte capacity required {
+                #break capacity;
+            };
+            #if i32_gt capacity 1073741823i32 {
+                #break -1i32;
+            };
+            #let next = #if i32_gt capacity 0i32 { i32_mul capacity 2i32 } #else { 1i32 };
+            #continue next;
+        }
+    }
+}
+
+#fn vec_reserve : (t : Type[0]) -> (value : Vec t) -> (additional : i32) -> Vec t {
+    #match value {
+        Vec::vec _ array len =>
+            {
+                #let (array, capacity) = std_core::primitive::array::array_len array;
+                #let array = array_validate_prefix array len;
+                #let next = std_core::primitive::vec::vec_growth_capacity len capacity additional;
+                #let array = #if std_core::primitive::i32::i32_eq next capacity { array } #else {
+                    std_core::primitive::array::arrayvl_resize array next
+                };
+                Vec::vec t array len
+            },
     }
 }
 
 #fn vec_push : (t : Type[0]) -> (value : Vec t) -> (element : t) -> Vec t {
     #match value {
-        Vec::vec _ array len => {
-            #let (array, capacity) = std_core::primitive::array::array_len array;
-            #let array = #if std_core::primitive::i32::i32_gte len capacity {
-                #let next_capacity = #if std_core::primitive::i32::i32_gt capacity 0i32 {
-                    std_core::primitive::i32::i32_mul capacity 2i32
-                } #else { 1i32 };
-                std_core::primitive::array::arrayvl_resize array next_capacity
-            } #else { array };
-            Vec::vec t (std_core::primitive::array::array_set array len element) (std_core::primitive::i32::i32_add len 1i32)
-        },
+        Vec::vec _ array len =>
+            {
+                #let (array, capacity) = std_core::primitive::array::array_len array;
+                #let array = #if i32_lt len 0i32 { array_validate_prefix array len } #else {
+                    array
+                };
+                #let array = #if i32_gt len capacity { array_validate_prefix array len } #else {
+                    array
+                };
+                #let array = array_validate_prefix array len;
+                #let next_capacity = std_core::primitive::vec::vec_growth_capacity
+                    len
+                    capacity
+                    1i32;
+                #let array = #if std_core::primitive::i32::i32_eq next_capacity capacity { array }
+                    #else { std_core::primitive::array::arrayvl_resize array next_capacity };
+                Vec::vec
+                    t
+                    (std_core::primitive::array::array_set array len element)
+                    (std_core::primitive::i32::i32_add len 1i32)
+            },
     }
 }
 
-#fn vec_copy_into : (t : Type[0]) -> (source : Vec t) -> (destination : ArrayVL t) -> (Vec t, ArrayVL t) {
+#fn vec_copy_into : (t : Type[0]) ->
+    (source : Vec t) ->
+    (destination : ArrayVL t) ->
+    (Vec t, ArrayVL t) {
     #match source {
-        Vec::vec _ source_array len => {
-            #let (source_array, destination) = #loop
-                (source_array : ArrayVL t = source_array)
-                (destination : ArrayVL t = destination)
-                (index : i32 = 0i32) {
-                #if std_core::primitive::i32::i32_gte index len { #break (source_array, destination); };
-                #let (source_array, element) = std_core::primitive::array::array_get source_array index;
-                #let destination = std_core::primitive::array::array_set destination index element;
-                #continue source_array destination (std_core::primitive::i32::i32_add index 1i32);
-            };
-            (Vec::vec t source_array len, destination)
-        },
+        Vec::vec _ source_array len =>
+            {
+                #let (source_array, source_capacity) = std_core::primitive::array::array_len
+                    source_array;
+                #let source_array = #if i32_lt len 0i32 { array_validate_prefix source_array len }
+                    #else { source_array };
+                #let source_array = #if i32_gt len source_capacity {
+                    array_validate_prefix source_array len
+                } #else { source_array };
+                #let source_array = array_validate_prefix source_array len;
+                #let (destination, capacity) = std_core::primitive::array::array_len destination;
+                #let destination = #if i32_gt len capacity { array_validate_prefix destination len }
+                    #else { destination };
+                #let (source_array, destination) = #loop
+                    (source_array : ArrayVL t = source_array)
+                    (destination : ArrayVL t = destination)
+                    (index : i32 = 0i32)
+                {
+                    #if std_core::primitive::i32::i32_gte index len {
+                        #break (source_array, destination);
+                    };
+                    #let (source_array, element) = std_core::primitive::array::array_get
+                        source_array
+                        index;
+                    #let destination = std_core::primitive::array::array_set
+                        destination
+                        index
+                        element;
+                    #continue
+                        source_array
+                        destination
+                        (std_core::primitive::i32::i32_add index 1i32);
+                };
+                (Vec::vec t source_array len, destination)
+            },
+    }
+}
+
+#fn vec_share_get : (t : Type[0]) -> (value : Vec t) -> (index : i32) -> (Vec t, t) {
+    #match value {
+        Vec::vec _ array len =>
+            {
+                #let (array, capacity) = std_core::primitive::array::array_len array;
+                #let array = #if i32_lt len 0i32 { array_validate_prefix array len } #else {
+                    array
+                };
+                #let array = #if i32_gt len capacity { array_validate_prefix array len } #else {
+                    array
+                };
+                #let array = array_validate_prefix array len;
+                #let checked_index = #if std_core::primitive::i32::i32_gte index len { capacity }
+                    #else { index };
+                #let (array, element) = std_core::primitive::array::array_share_get
+                    array
+                    checked_index;
+                (Vec::vec t array len, element)
+            },
+    }
+}
+
+#fn vec_share_copy_into : (t : Type[0]) ->
+    (source : Vec t) ->
+    (destination : ArrayVL t) ->
+    (Vec t, ArrayVL t) {
+    #match source {
+        Vec::vec _ source_array len =>
+            {
+                #let (source_array, source_capacity) = std_core::primitive::array::array_len
+                    source_array;
+                #let source_array = #if i32_lt len 0i32 { array_validate_prefix source_array len }
+                    #else { source_array };
+                #let source_array = #if i32_gt len source_capacity {
+                    array_validate_prefix source_array len
+                } #else { source_array };
+                #let source_array = array_validate_prefix source_array len;
+                #let (destination, capacity) = std_core::primitive::array::array_len destination;
+                #let destination = #if i32_gt len capacity { array_validate_prefix destination len }
+                    #else { destination };
+                #let (source_array, destination) = #loop
+                    (source_array : ArrayVL t = source_array)
+                    (destination : ArrayVL t = destination)
+                    (index : i32 = 0i32)
+                {
+                    #if std_core::primitive::i32::i32_gte index len {
+                        #break (source_array, destination);
+                    };
+                    #let (source_array, element) = std_core::primitive::array::array_share_get
+                        source_array
+                        index;
+                    #let destination = std_core::primitive::array::array_set
+                        destination
+                        index
+                        element;
+                    #continue
+                        source_array
+                        destination
+                        (std_core::primitive::i32::i32_add index 1i32);
+                };
+                (Vec::vec t source_array len, destination)
+            },
     }
 }
 
 #fn vec_free : (t : Type[0]) -> (value : Vec t) -> () {
-    std_core::primitive::array::array_free (std_core::primitive::vec::vec_arrayvl t value)
+    #match value {
+        Vec::vec _ array len => { array_vec_free array len },
+    }
 }
 
 #pub #use Vec;
@@ -106,3 +298,13 @@
 #pub #use vec_push;
 #pub #use vec_copy_into;
 #pub #use vec_free;
+
+#pub #use vec_share_get;
+#pub #use vec_share_copy_into;
+
+#pub #use vec_reserve;
+
+// Construct a vector only after checking the initialized prefix.
+#pub #fn vec_from_arrayvl : (t : Type[0]) -> (array : ArrayVL t) -> (len : i32) -> Vec t {
+    Vec::vec t (array_validate_prefix array len) len
+}

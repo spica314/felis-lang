@@ -1,0 +1,11 @@
+#use std_core::string::string_from_static;
+#use std_core::string::string_eq;
+#use std_core::string::string_free;
+#entrypoint main;
+#fn main : () {
+    #let source = string_from_static "abc";
+    #let (left, right, _) = string_eq source source;
+    string_free left;
+    string_free right;
+    ()
+}

@@ -4,12 +4,18 @@ mod constructor_declaration;
 mod declared_name;
 mod entry_point_declaration;
 mod function_declaration;
-mod item;
+mod implementation_declaration;
+mod model_declaration;
 mod module_declaration;
+#[path = "item/item.rs"]
+mod node;
 mod prop_declaration;
 mod struct_declaration;
 mod struct_field_declaration;
 mod theorem_declaration;
+mod trait_declaration;
+mod trait_method_declaration;
+mod type_alias_declaration;
 mod type_declaration;
 mod use_declaration;
 
@@ -19,12 +25,17 @@ pub use constructor_declaration::ConstructorDeclaration;
 pub use declared_name::DeclaredName;
 pub use entry_point_declaration::EntryPointDeclaration;
 pub use function_declaration::FunctionDeclaration;
-pub use item::Item;
+pub use implementation_declaration::{ImplementationDeclaration, TraitRequirement};
+pub use model_declaration::{ModelDeclaration, ModelGuard, ModelMember, ModelMemberKind};
 pub use module_declaration::ModuleDeclaration;
+pub use node::Item;
 pub use prop_declaration::PropDeclaration;
 pub use struct_declaration::StructDeclaration;
 pub use struct_field_declaration::StructFieldDeclaration;
 pub use theorem_declaration::TheoremDeclaration;
+pub use trait_declaration::TraitDeclaration;
+pub use trait_method_declaration::TraitMethodDeclaration;
+pub use type_alias_declaration::TypeAliasDeclaration;
 pub use type_declaration::TypeDeclaration;
 pub use use_declaration::UseDeclaration;
 

@@ -1,0 +1,111 @@
+#use std_core::io::IO;
+#use std_core::primitive::array::ArrayVL;
+#use std_core::primitive::array::arrayvl_new;
+#use std_core::primitive::array::array_get;
+#use std_core::primitive::array::array_set;
+#use std_core::primitive::array::array_free;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_sub;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_lt;
+#use std_core::primitive::i32::i32_gte;
+#use std_core::result::Result;
+#use std_core::integer_text::FormatIntError;
+#use std_core::integer_text::write_i32_decimal_into;
+#use std_core::io::FileDescriptor;
+#use std_core::io::StandardDescriptor;
+#use std_core::io::file_descriptor_code;
+#use std_core::path::pathbuf_new;
+#use std_core::path::pathbuf_push;
+#use std_core::path::pathbuf_free;
+#use std_core::string::string_free;
+// Move the remaining prefix down after a short write; no syscall offset API.
+#fn compact : (bytes : ArrayVL u8) -> (used : i32) -> (count : i32) -> ArrayVL u8 {
+    #loop (bytes : ArrayVL u8 = bytes) (index : i32 = used) {
+        #if i32_gte index count {
+            #break bytes;
+        };
+        #let (bytes, byte) = array_get bytes index;
+        #let bytes = array_set bytes (i32_sub index used) byte;
+        #continue bytes (i32_add index 1i32);
+    }
+}
+#fn write_all : (fd : StandardDescriptor) ->
+    (bytes : ArrayVL u8) ->
+    (count : i32) ->
+    (ArrayVL u8, i32)
+    #with IO
+{
+    #loop (bytes : ArrayVL u8 = bytes) (remaining : i32 = count) {
+        #if i32_eq remaining 0i32 {
+            #break (bytes, 0i32);
+        };
+        #let (bytes, written) <- IO::sys_write fd bytes remaining;
+        #if i32_lt written 1i32 {
+            #break (bytes, 3i32);
+        };
+        #let bytes = compact bytes written remaining;
+        #continue bytes (i32_sub remaining written);
+    }
+}
+#fn copy_file : (input : FileDescriptor) -> (output : StandardDescriptor) -> (FileDescriptor, i32)
+    #with IO
+{
+    #let bytes = arrayvl_new u8 64i32;
+    #let (input, bytes, code, total) <- #loop
+        (input : FileDescriptor = input)
+        (bytes : ArrayVL u8 = bytes)
+        (total : i32 = 0i32)
+    {
+        #let (input, bytes, count) <- IO::sys_read input bytes 64i32;
+        #if i32_lt count 0i32 {
+            #break (input, bytes, 2i32, total);
+        };
+        #if i32_eq count 0i32 {
+            #break (input, bytes, 0i32, total);
+        };
+        #if std_core::primitive::i32::i32_gt total (i32_sub 2147483647i32 count) {
+            #break (input, bytes, 4i32, total);
+        };
+        #let (bytes, status) <- write_all output bytes count;
+        #if i32_eq status 0i32 {} #else {
+            #break (input, bytes, status, total);
+        };
+        #continue input bytes (i32_add total count);
+    };
+    array_free bytes;
+    // Return status; report the number of bytes separately on stderr.
+    #let stderr <- IO::stderr;
+    #let report = arrayvl_new u8 11i32;
+    #let (report, formatted) = write_i32_decimal_into report 0i32 total;
+    #let (report, report_status) <- #match formatted {
+        Result::ok _ _ length => write_all stderr report length,
+        Result::err _ _ _ => (report, 3i32),
+    };
+    array_free report;
+    (input, #if i32_eq report_status 0i32 { code } #else { report_status })
+}
+#entrypoint main;
+#fn main : () #with IO {
+    #let argc <- IO::argc ();
+    #let code <- #if i32_lt argc 2i32 { 64i32 } #else {
+        #let name <- IO::arg 1i32;
+        #let path = pathbuf_new 0i32;
+        #let (path, name) = pathbuf_push path name;
+        string_free name;
+        #let (path, opened) <- IO::sys_open path 0i32 0i32;
+        pathbuf_free path;
+        #match opened {
+            Result::err _ _ code => 1i32,
+            Result::ok _ _ fd =>
+                {
+                    #let stdout <- IO::stdout;
+                    #let (fd, code) <- copy_file fd stdout;
+                    #let _ <- IO::sys_close fd;
+                    code
+                },
+        }
+    };
+    #let _ <- IO::sys_exit code;
+    ()
+}

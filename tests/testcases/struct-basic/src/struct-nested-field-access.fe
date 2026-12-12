@@ -22,8 +22,16 @@
 
 #fn main : () #with IO {
     #let segment : Segment = Segment {
-        start = Point { x = 10i32, y = 11i32 },
-        end = Point { x = 9i32, y = 12i32 },
+        start =
+            Point {
+                x = 10i32,
+                y = 11i32
+            },
+        end =
+            Point {
+                x = 9i32,
+                y = 12i32
+            },
     };
     #let code : i32 = segment_code segment;
     #let _ : () <- IO::sys_exit code;

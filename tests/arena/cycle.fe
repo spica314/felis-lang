@@ -1,0 +1,42 @@
+#use std_core::arena::Arena;
+#use std_core::arena::ArenaId;
+#use std_core::arena::arena_new;
+#use std_core::arena::arena_len;
+#use std_core::arena::arena_insert;
+#use std_core::arena::arena_take;
+#use std_core::arena::arena_put;
+#use std_core::arena::arena_drain_next;
+#use std_core::arena::arena_free_empty;
+#use std_core::option::Option;
+#use std_core::io::IO;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::bool::bool_and;
+#use std_core::string::String;
+#use std_core::string::string_new;
+#use std_core::string::string_free;
+#type Node : Type[0] { node : String -> Option (ArenaId Node) -> Node, }
+#fn finish : (value : Option Node) -> () {
+    #match value { Option::none _ => (), Option::some _ value => {
+        #match value { Node::node text _ => string_free text, }
+    }, }
+}
+#entrypoint main;
+#fn main : () #with IO {
+    #let a = arena_new Node 1i32;
+    #let (a, first) = arena_insert Node a (Node::node (string_new 1i32) (Option::none (ArenaId Node)));
+    #let (a, second) = arena_insert Node a (Node::node (string_new 2i32) (Option::some (ArenaId Node) first));
+    #let (a, old) = arena_take Node a first;
+    finish old;
+    #let a = arena_put Node a first (Node::node (string_new 3i32) (Option::some (ArenaId Node) second));
+    #let (a, cursor, one) = arena_drain_next Node a 0i32;
+    finish one;
+    #let (a, cursor, two) = arena_drain_next Node a cursor;
+    finish two;
+    #let (a, end, empty) = arena_drain_next Node a cursor;
+    finish empty;
+    arena_free_empty Node a;
+    #let code = #if i32_eq end 2i32 {37i32} #else {99i32};
+    #let _ : () <- IO::sys_exit code;
+    ()
+}

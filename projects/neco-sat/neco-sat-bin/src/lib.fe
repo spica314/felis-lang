@@ -1,1 +1,4 @@
-#mod solver;
+#pub #mod solver;
+#pub #use #package::solver::parse_header;
+#pub #use #package::solver::parse_clause_literals;
+#pub #use #package::solver::solve;

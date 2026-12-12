@@ -1,0 +1,72 @@
+#use std_core::primitive::i32::i32;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_sub;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::io::IO;
+#pub #mod contracts;
+#pub #mod facade;
+#use #package::facade::Step;
+#use #package::contracts::Other;
+#use #package::contracts::GpuStep;
+#use #package::contracts::Swap;
+#use #package::contracts::TypeName;
+#impl TypeName i32 {
+    #fn get : (v : Type[0]) -> Type[0] { v }
+}
+#use #package::contracts::IdentityIO;
+#impl Swap i32 {
+    #fn swap : (v : Type[0]) -> (x : i32) -> (y : v) -> (v, i32) { (y, x) }
+}
+#impl IdentityIO i32 {
+    #fn identity : (x : i32) -> i32 #with IO { x }
+}
+#struct Box : Type[0] {
+    value : i32,
+}
+#impl Step Box {
+    #fn step : (x : Box) -> Box {
+        Box {
+            value = i32_add x.value 10i32
+        }
+    }
+}
+#impl Other i32 {
+    #fn step : (x : i32) -> i32 { i32_add x 2i32 }
+}
+#fn step : (x : i32) -> i32 { x }
+#impl GpuStep i32 {
+    #fn step : (x : i32) -> i32 #with PTX { i32_add x 1i32 }
+}
+#fn kernel : (view : DeviceView i32) -> DeviceView i32 #with PTX {
+    #let (view, source) <- device_get view 0i32;
+    #let value = GpuStep::step i32 source;
+    #let view <- device_set view 0i32 value;
+    view
+}
+#compile_ptx kernel #to kernel_ptx;
+#impl Step i32 {
+    #fn step : (x : i32) -> i32 { i32_add x 1i32 }
+}
+#fn twice : (t : Type[0]) -> (x : t) -> t #requires Step t { Step::step t (Step::step t x) }
+#fn forward : (t : Type[0]) -> (x : t) -> t #requires Step t { twice t x }
+#fn recurse : (t : Type[0]) -> (x : t) -> (n : i32) -> t #requires Step t {
+    #if i32_eq n 0i32 { x } #else { recurse t (Step::step t x) (i32_sub n 1i32) }
+}
+#entrypoint main;
+#fn main : () #with IO {
+    #let chosen = TypeName::get i32 i32;
+    #let answer = recurse chosen (forward chosen 34i32) 1i32;
+    #let box = forward
+        Box
+        (
+            Box {
+                value = 17i32
+            }
+        );
+    #let other = Other::step i32 35i32;
+    #let result = step (i32_add answer (i32_sub box.value other));
+    #let (swapped, original) = Swap::swap i32 i32 35i32 result;
+    #let result <- IdentityIO::identity i32 (i32_add swapped (i32_sub original 35i32));
+    #let _ <- IO::sys_exit result;
+    ()
+}

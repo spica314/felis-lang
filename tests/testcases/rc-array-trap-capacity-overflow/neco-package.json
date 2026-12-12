@@ -1,0 +1,6 @@
+{
+    "name": "rc-array-trap-capacity-overflow",
+    "felis-bin-entrypoints": [
+        "src/rc-array-trap-capacity-overflow.fe"
+    ]
+}

@@ -1,0 +1,52 @@
+#fn select : () {
+    #match input {
+        First => short,
+        Second
+            #if predicate
+                first_argument_with_descriptive_name
+                second_argument_with_descriptive_name =>
+            assemble first_argument_with_descriptive_name second_argument_with_descriptive_name,
+        Third => /* result attachment 猫 */
+            assemble first_argument_with_descriptive_name second_argument_with_descriptive_name,
+        Fourth => // result line
+            assemble first_argument_with_descriptive_name second_argument_with_descriptive_name,
+        Fifth =>
+            {
+                #let value = first;
+                value
+            }
+        Sixth => #if condition { first } #else { second },
+        _ =>
+            #match other {
+                A => first,
+                B => second,
+            },
+    }
+}
+#fn nested : () {
+    #match input {
+        Choice::Case (first, second) #if predicate first second =>
+            Point {
+                x = first,
+                y = second
+            },
+        _ =>
+            call
+                #loop (state : T = initial) {
+                    #break state;
+                }
+                final_argument_with_descriptive_name,
+    }
+}
+#fn comments : () {
+    call
+        [
+            /* type parameter */
+            First -> Second
+        ]
+        (
+            first,
+            /* argument */
+            second
+        )
+}

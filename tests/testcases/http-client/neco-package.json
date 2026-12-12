@@ -1,0 +1,6 @@
+{
+    "name": "http-client",
+    "felis-bin-entrypoints": [
+        "src/main.fe"
+    ]
+}

@@ -1,0 +1,7 @@
+/* A semicolon here; belongs to the comment. */
+#entrypoint start_here;
+
+// Grouping does not change the unit value.
+#pub #fn start_here : () {
+    (((())))
+}

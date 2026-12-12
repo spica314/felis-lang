@@ -1,0 +1,399 @@
+#use std_felis_parser::Declaration;
+#use std_felis_parser::DeclarationError;
+#use std_felis_parser::DeclarationErrorKind;
+#use std_felis_parser::EntryPointDeclaration;
+#use std_felis_parser::FunctionDeclaration;
+#use std_felis_parser::ParsedDeclaration;
+#use std_felis_parser::Span;
+#use std_felis_parser::TermErrorKind;
+#use std_felis_parser::TermKind;
+#use std_felis_parser::TermNode;
+#use std_felis_parser::TokenKind;
+#use std_core::option::Option;
+#use std_core::io::IO;
+#use std_core::string::string_eq;
+#use std_core::string::string_free;
+#use std_core::string::string_from_static;
+#use std_core::primitive::bool::bool_and;
+#use std_core::primitive::bool::bool_not;
+#use std_core::primitive::bool::bool_or;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_eq;
+
+#fn require : (ok : bool) -> () #with IO {
+    #if bool_not ok {
+        #let _ <- IO::sys_exit 2i32;
+    };
+    ()
+}
+#fn check_span : (span : Span) -> (lo : i32) -> (hi : i32) -> () #with IO {
+    #let Span {
+        source_id = id,
+        start = start,
+        end = end
+    }
+    = span;
+    require (i32_eq id 17i32);
+    require (bool_and (i32_eq start lo) (i32_eq end hi));
+    ()
+}
+#fn check_text : (parsed : ParsedDeclaration) ->
+    (span : Span) ->
+    (spelling : StaticBytes) ->
+    ParsedDeclaration
+    #with IO
+{
+    #let (parsed, text) = std_felis_parser::declaration_text parsed span;
+    #match text {
+        Option::none _ =>
+            {
+                require false;
+                parsed
+            },
+        Option::some _ text =>
+            {
+                #let (text, expected, equal) = string_eq text (string_from_static spelling);
+                string_free text;
+                string_free expected;
+                require equal;
+                parsed
+            },
+    }
+}
+#fn check_no_node : (parsed : ParsedDeclaration) -> (index : i32) -> ParsedDeclaration #with IO {
+    #let (parsed, node) = std_felis_parser::declaration_term_node parsed index;
+    #match node {
+        Option::none _ => (),
+        _ =>
+            {
+                require false;
+            },
+    };
+    parsed
+}
+#fn check_entrypoint : (unit : ()) -> () #with IO {
+    #let parsed = std_felis_parser::parse_declaration_with_limits
+        17i32
+        (string_from_static " /*猫*/#entrypoint run;\r\n")
+        0i32
+        0i32;
+    #let (parsed, root) = std_felis_parser::declaration_root parsed;
+    #let parsed <- #match root {
+        Option::some _ (Declaration::entrypoint entrypoint) =>
+            {
+                #let EntryPointDeclaration {
+                    span = span,
+                    name = name
+                }
+                = entrypoint;
+                check_span span 8i32 24i32;
+                check_span name 20i32 23i32;
+                check_text parsed name "run"
+            },
+        _ =>
+            {
+                require false;
+                parsed
+            },
+    };
+    #let (parsed, error) = std_felis_parser::declaration_error parsed;
+    #match error {
+        Option::none _ => (),
+        _ =>
+            {
+                require false;
+            },
+    };
+    #let parsed <- check_no_node parsed 0i32;
+    std_felis_parser::declaration_free parsed;
+    ()
+}
+#fn check_node : (parsed : ParsedDeclaration) ->
+    (index : i32) ->
+    (is_arrow : bool) ->
+    (lo : i32) ->
+    (hi : i32) ->
+    (left : i32) ->
+    (right : i32) ->
+    ParsedDeclaration
+    #with IO
+{
+    #let (parsed, node) = std_felis_parser::declaration_term_node parsed index;
+    #match node {
+        Option::none _ =>
+            {
+                require false;
+                parsed
+            },
+        Option::some _ node =>
+            {
+                #let TermNode {
+                    kind = kind,
+                    span = span,
+                    left = a,
+                    right = b
+                }
+                = node;
+                #let shape = #match kind {
+                    TermKind::arrow => is_arrow,
+                    TermKind::name => bool_not is_arrow,
+                    _ => false,
+                };
+                require shape;
+                check_span span lo hi;
+                #let l = #match a {
+                    Option::some _ index => index,
+                    Option::none _ => -1i32,
+                };
+                #let r = #match b {
+                    Option::some _ index => index,
+                    Option::none _ => -1i32,
+                };
+                require (bool_and (i32_eq l left) (i32_eq r right));
+                parsed
+            },
+    }
+}
+#fn check_function : (unit : ()) -> () #with IO {
+    #let parsed = std_felis_parser::parse_declaration
+        17i32
+        (string_from_static "/*猫*/ #pub #fn id : (x : A) -> A #with IO { x }\r\n");
+    #let (parsed, root) = std_felis_parser::declaration_root parsed;
+    #let parsed <- #match root {
+        Option::some _ (Declaration::function function) =>
+            {
+                #let FunctionDeclaration {
+                    span = span,
+                    visibility = visibility,
+                    name = name,
+                    ty = ty,
+                    effect = effect,
+                    body = body,
+                    tail = tail
+                }
+                = function;
+                check_span span 8i32 49i32;
+                check_span name 17i32 19i32;
+                check_span body 44i32 49i32;
+                #match visibility {
+                    Option::some _ span =>
+                        {
+                            check_span span 8i32 12i32;
+                        },
+                    _ =>
+                        {
+                            require false;
+                        },
+                };
+                #match effect {
+                    Option::some _ span =>
+                        {
+                            check_span span 41i32 43i32;
+                        },
+                    _ =>
+                        {
+                            require false;
+                        },
+                };
+                #match tail {
+                    Option::some _ index =>
+                        {
+                            require (i32_eq index 5i32);
+                        },
+                    _ =>
+                        {
+                            require false;
+                        },
+                };
+                require (i32_eq ty 4i32);
+                #let parsed <- check_text parsed name "id";
+                #let parsed <- check_node parsed ty true 22i32 34i32 2i32 3i32;
+                check_node parsed 5i32 false 46i32 47i32 -1i32 -1i32
+            },
+        _ =>
+            {
+                require false;
+                parsed
+            },
+    };
+    #let (parsed, n) = std_felis_parser::declaration_term_len parsed;
+    require (i32_eq n 6i32);
+    #let parsed <- check_no_node parsed -1i32;
+    #let parsed <- check_no_node parsed 2147483647i32;
+    #let (parsed, foreign) = std_felis_parser::declaration_text
+        parsed
+        (
+            Span {
+                source_id = 18i32,
+                start = 17i32,
+                end = 19i32
+            }
+        );
+    #match foreign {
+        Option::none _ => (),
+        Option::some _ text =>
+            {
+                string_free text;
+                require false;
+            },
+    };
+    #let (parsed, invalid) = std_felis_parser::declaration_text
+        parsed
+        (
+            Span {
+                source_id = 17i32,
+                start = 19i32,
+                end = 17i32
+            }
+        );
+    #match invalid {
+        Option::none _ => (),
+        Option::some _ text =>
+            {
+                string_free text;
+                require false;
+            },
+    };
+    std_felis_parser::declaration_free parsed;
+    ()
+}
+#fn check_failure : (parsed : ParsedDeclaration) ->
+    (code : i32) ->
+    (lo : i32) ->
+    (hi : i32) ->
+    ParsedDeclaration
+    #with IO
+{
+    #let (parsed, root) = std_felis_parser::declaration_root parsed;
+    #match root {
+        Option::none _ => (),
+        _ =>
+            {
+                require false;
+            },
+    };
+    #let (parsed, error) = std_felis_parser::declaration_error parsed;
+    #match error {
+        Option::some _ error =>
+            {
+                #let DeclarationError {
+                    kind = kind,
+                    span = span,
+                    actual = actual
+                }
+                = error;
+                check_span span lo hi;
+                #let got = #match (kind, actual) {
+                    (DeclarationErrorKind::expected_function, Option::some _ TokenKind::keyword) =>
+                        1i32,
+                    (
+                        DeclarationErrorKind::expected_token TokenKind::semicolon,
+                        Option::some _ TokenKind::eof
+                    ) =>
+                        2i32,
+                    (
+                        DeclarationErrorKind::expected_token TokenKind::right_brace,
+                        Option::some _ TokenKind::eof
+                    ) =>
+                        3i32,
+                    (
+                        DeclarationErrorKind::term TermErrorKind::expected_eof,
+                        Option::some _ TokenKind::keyword
+                    ) =>
+                        4i32,
+                    (DeclarationErrorKind::term TermErrorKind::resource_limit, Option::none _) =>
+                        5i32,
+                    (
+                        DeclarationErrorKind::term TermErrorKind::resource_limit,
+                        Option::some _ TokenKind::identifier
+                    ) =>
+                        6i32,
+                    (DeclarationErrorKind::term TermErrorKind::lexical_error, Option::none _) =>
+                        7i32,
+                    _ => 0i32,
+                };
+                require (i32_eq got code);
+            },
+        _ =>
+            {
+                require false;
+            },
+    };
+    parsed
+}
+#fn bad_source : (source : StaticBytes) -> (code : i32) -> (lo : i32) -> (hi : i32) -> () #with IO {
+    #let parsed = std_felis_parser::parse_declaration 17i32 (string_from_static source);
+    #let parsed <- check_failure parsed code lo hi;
+    #let lexed = std_felis_parser::declaration_into_lexed parsed;
+    #let (lexed, text) = std_felis_parser::lexed_source lexed;
+    #let (text, expected, equal) = string_eq text (string_from_static source);
+    string_free text;
+    string_free expected;
+    require equal;
+    std_felis_parser::lexed_free lexed;
+    ()
+}
+#fn check_limits : (unit : ()) -> () #with IO {
+    // The body shares the type's node budget. A rejected tail leaves the type readable.
+    #let lexed = std_felis_parser::lex 17i32 (string_from_static "#fn f : A -> B { c }");
+    #let parsed = std_felis_parser::parse_declaration_tokens_with_limits lexed 3i32 2i32;
+    #let parsed <- check_failure parsed 5i32 17i32 18i32;
+    #let parsed <- check_node parsed 2i32 true 8i32 14i32 0i32 1i32;
+    #let parsed <- check_no_node parsed 3i32;
+    #let lexed = std_felis_parser::declaration_into_lexed parsed;
+    #let parsed = std_felis_parser::parse_declaration_tokens_with_limits lexed 4i32 2i32;
+    #let (parsed, root) = std_felis_parser::declaration_root parsed;
+    #match root {
+        Option::some _ (Declaration::function _) => (),
+        _ =>
+            {
+                require false;
+            },
+    };
+    std_felis_parser::declaration_free parsed;
+    #let parsed = std_felis_parser::parse_declaration_with_limits
+        17i32
+        (string_from_static "#fn f : A -> B { c }")
+        4i32
+        1i32;
+    #let parsed <- check_failure parsed 6i32 13i32 14i32;
+    std_felis_parser::declaration_free parsed;
+    ()
+}
+
+#fn parses_and_frees : (source : StaticBytes) -> bool {
+    #let parsed = std_felis_parser::parse_declaration 17i32 (string_from_static source);
+    #let (parsed, root) = std_felis_parser::declaration_root parsed;
+    std_felis_parser::declaration_free parsed;
+    #match root {
+        Option::some _ _ => true,
+        Option::none _ => false,
+    }
+}
+
+#pub #fn check_declarations : (unit : ()) -> () #with IO {
+    check_entrypoint ();
+    check_function ();
+    check_limits ();
+    bad_source "#pub #entrypoint a;" 1i32 5i32 16i32;
+    bad_source "#entrypoint a" 2i32 13i32 13i32;
+    bad_source "#entrypoint a; #entrypoint b;" 4i32 15i32 26i32;
+    bad_source "#fn f : () { f" 3i32 14i32 14i32;
+    bad_source "#entrypoint a; /*" 7i32 15i32 17i32;
+
+    // Accumulate outcomes after freeing each owner. Success and syntax failure
+    // both build term nodes; lexical failure retains the original source.
+    #let repeated = #loop (i : i32 = 0i32) (ok : bool = true) {
+        #if i32_eq i 32i32 {
+            #break ok;
+        };
+        #let success = parses_and_frees "#fn f : () { () }";
+        #let syntax = parses_and_frees "#fn f : () { f";
+        #let lexical = parses_and_frees "#entrypoint a; /*";
+        #continue
+            (i32_add i 1i32)
+            (bool_and ok (bool_and success (bool_not (bool_or syntax lexical))));
+    };
+    require repeated;
+    ()
+}

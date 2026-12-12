@@ -1,0 +1,64 @@
+#use neco-felis-compiler::frontend::Program;
+#use std_core::primitive::array::ArrayVL;
+#use std_core::primitive::array::array_set;
+#use std_core::primitive::array::arrayvl_new;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::u8::u8_from_u64;
+#use std_core::primitive::u64::u64_add;
+#use std_core::primitive::u64::u64_from_i32;
+#use std_core::primitive::u64::u64_shr;
+
+// Callers provide complete in-bounds ELF fields, at most eight bytes wide.
+#fn put_le : (image : ArrayVL u8) -> (offset : i32) -> (width : i32) -> (bits : u64) -> ArrayVL u8 {
+    #loop (image : ArrayVL u8 = image) (index : i32 = 0i32) (bits : u64 = bits) {
+        #if i32_eq index width {
+            #break image;
+        };
+        #let image = array_set image (i32_add offset index) (u8_from_u64 bits);
+        #continue image (i32_add index 1i32) (u64_shr bits 8u64);
+    }
+}
+
+#pub #fn emit : (program : Program) -> ArrayVL u8 {
+    #let Program {
+        exit_status = status
+    }
+    = program;
+    #let elf_header_size = 64i32;
+    #let program_header_size = 56i32;
+    #let stack_header = i32_add elf_header_size program_header_size;
+    #let code = i32_add stack_header program_header_size;
+    #let size = i32_add code 12i32;
+    #let base = 4194304u64;
+    #let image = arrayvl_new u8 size;
+    // ELF64, little endian, version 1. All other identification bytes are zero.
+    #let image = put_le image 0i32 8i32 0x00010102464c457fu64;
+    #let image = put_le image 16i32 2i32 2u64; // ET_EXEC
+    #let image = put_le image 18i32 2i32 62u64; // EM_X86_64
+    #let image = put_le image 20i32 4i32 1u64; // EV_CURRENT
+    #let image = put_le image 24i32 8i32 (u64_add base (u64_from_i32 code));
+    #let image = put_le image 32i32 8i32 (u64_from_i32 elf_header_size);
+    #let image = put_le image 52i32 2i32 (u64_from_i32 elf_header_size);
+    #let image = put_le image 54i32 2i32 (u64_from_i32 program_header_size);
+    #let image = put_le image 56i32 2i32 2u64;
+
+    // PT_LOAD maps the file from offset zero as read/execute.
+    #let image = put_le image elf_header_size 4i32 1u64;
+    #let image = put_le image (i32_add elf_header_size 4i32) 4i32 5u64;
+    #let image = put_le image (i32_add elf_header_size 16i32) 8i32 base;
+    #let image = put_le image (i32_add elf_header_size 24i32) 8i32 base;
+    #let image = put_le image (i32_add elf_header_size 32i32) 8i32 (u64_from_i32 size);
+    #let image = put_le image (i32_add elf_header_size 40i32) 8i32 (u64_from_i32 size);
+    #let image = put_le image (i32_add elf_header_size 48i32) 8i32 4096u64;
+    // PT_GNU_STACK requests a read/write stack without execute permission.
+    #let image = put_le image stack_header 4i32 0x6474e551u64;
+    #let image = put_le image (i32_add stack_header 4i32) 4i32 6u64;
+
+    // mov edi, status; mov eax, SYS_exit; syscall.
+    #let image = array_set image code 0xbfu8;
+    #let image = put_le image (i32_add code 1i32) 4i32 (u64_from_i32 status);
+    #let image = array_set image (i32_add code 5i32) 0xb8u8;
+    #let image = put_le image (i32_add code 6i32) 4i32 60u64;
+    put_le image (i32_add code 10i32) 2i32 0x050fu64
+}

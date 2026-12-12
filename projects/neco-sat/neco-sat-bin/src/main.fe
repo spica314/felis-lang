@@ -1,4 +1,5 @@
 #use std_core::io::FileDescriptor;
+#use std_core::io::StandardDescriptor;
 #use std_core::io::IO;
 #use std_core::primitive::array::Array;
 #use std_core::primitive::array::ArrayVL;
@@ -6,14 +7,68 @@
 #use std_core::primitive::array::arrayvl_new;
 #use std_core::primitive::array::array_free;
 #use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_sub;
+#use std_core::primitive::i32::i32_lt;
+#use std_core::primitive::i32::i32_gt;
+#use std_core::primitive::i32::i32_gte;
+#use std_core::primitive::array::array_get;
+#use std_core::primitive::array::array_set;
+
+// sys_read writes at offset zero. Accumulate only checked positive counts.
+#fn read_input : (fd : StandardDescriptor) -> (input : ArrayVL u8) -> (ArrayVL u8, i32, i32)
+    #with IO
+{
+    #let scratch = arrayvl_new u8 4096i32;
+    #let (input, scratch, len, ok) <- #loop
+        (input : ArrayVL u8 = input)
+        (scratch : ArrayVL u8 = scratch)
+        (len : i32 = 0i32)
+    {
+        #let remaining = i32_sub 10000i32 len;
+        #let request = #if i32_eq remaining 0i32 { 1i32 } #else #if i32_gt remaining 4096i32 {
+            4096i32
+        } #else { remaining };
+        #let (scratch, count) <- IO::sys_read fd scratch request;
+        #if i32_lt count 0i32 {
+            #break (input, scratch, len, 0i32);
+        };
+        #if i32_eq count 0i32 {
+            #break (input, scratch, len, 1i32);
+        };
+        #if i32_eq remaining 0i32 {
+            #break (input, scratch, len, 0i32);
+        };
+        #let (input, scratch) = #loop
+            (input : ArrayVL u8 = input)
+            (scratch : ArrayVL u8 = scratch)
+            (index : i32 = 0i32)
+        {
+            #if i32_gte index count {
+                #break (input, scratch);
+            };
+            #let (scratch, byte) = array_get scratch index;
+            #let input = array_set input (i32_add len index) byte;
+            #continue input scratch (i32_add index 1i32);
+        };
+        #continue input scratch (i32_add len count);
+    };
+    array_free scratch;
+    (input, len, ok)
+}
 
 #entrypoint main;
 
 #fn main : () #with IO {
-    #let stdin : FileDescriptor <- IO::stdin;
-    #let stdout : FileDescriptor <- IO::stdout;
+    #let stdin : StandardDescriptor <- IO::stdin;
+    #let stdout : StandardDescriptor <- IO::stdout;
     #let input : ArrayVL u8 = arrayvl_new u8 10000i32;
-    #let (input, len) <- IO::sys_read stdin input 10000i32;
+    #let (input, len, read_ok) <- read_input stdin input;
+    #if i32_eq read_ok 0i32 {
+        array_free input;
+        #let _ <- IO::sys_write stdout "ERROR\n" 6i32;
+        #let _ : () <- IO::sys_exit 2i32;
+    };
     #let (input, index, header_ok) = parse_header input len 0i32;
 
     #let assignments : Array i32 12i32 = array_new i32 12i32;
@@ -21,8 +76,31 @@
     #let lit_negated : Array i32 2048i32 = array_new i32 2048i32;
     #let clause_starts : Array i32 256i32 = array_new i32 256i32;
     #let clause_ends : Array i32 256i32 = array_new i32 256i32;
-    #let (input, lit_vars, lit_negated, clause_starts, clause_ends, index, var_count, clause_count, literal_count, ok) = #if i32_eq header_ok 1i32 {
-        parse_clause_literals input len index lit_vars lit_negated clause_starts clause_ends 0i32 0i32 0i32 1i32
+    #let
+        (
+            input,
+            lit_vars,
+            lit_negated,
+            clause_starts,
+            clause_ends,
+            index,
+            var_count,
+            clause_count,
+            literal_count,
+            ok
+        ) = #if i32_eq header_ok 1i32 {
+        parse_clause_literals
+            input
+            len
+            index
+            lit_vars
+            lit_negated
+            clause_starts
+            clause_ends
+            0i32
+            0i32
+            0i32
+            1i32
     } #else {
         (input, lit_vars, lit_negated, clause_starts, clause_ends, index, 0i32, 0i32, 0i32, 0i32)
     };
@@ -38,7 +116,14 @@
         #let _ : () <- IO::sys_exit 2i32;
     };
 
-    #let (assignments, lit_vars, lit_negated, clause_starts, clause_ends, found) = solve assignments lit_vars lit_negated clause_starts clause_ends var_count clause_count;
+    #let (assignments, lit_vars, lit_negated, clause_starts, clause_ends, found) = solve
+        assignments
+        lit_vars
+        lit_negated
+        clause_starts
+        clause_ends
+        var_count
+        clause_count;
     array_free input;
     array_free assignments;
     array_free lit_vars;

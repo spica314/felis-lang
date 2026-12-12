@@ -1,0 +1,102 @@
+#use std_core::primitive::i32::i32;
+#use std_core::primitive::i64::i64;
+#use std_core::primitive::u8::u8;
+#use std_core::primitive::u32::u32;
+#use std_core::primitive::u64::u64;
+#use std_core::primitive::bool::bool;
+#use std_core::primitive::bool::true;
+#use std_core::primitive::bool::false;
+#use std_core::key::KeyEq;
+#use std_core::key::KeyHash;
+#use std_core::string::String;
+#use std_core::string::string_new;
+#use std_core::string::string_push_u8;
+#use std_core::string::string_get_u8;
+#use std_core::string::string_len;
+#use std_core::string::string_capacity;
+#use std_core::string::string_free;
+#use std_core::primitive::u64::u64_eq;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::bool::bool_and;
+#use std_core::primitive::bool::bool_not;
+#use std_core::primitive::u8::u8_eq;
+#use std_core::io::IO;
+
+#fn compare : (t : Type[0]) -> (left : t) -> (right : t) -> (t, t, bool) #requires KeyEq t {
+    KeyEq::key_eq t left right
+}
+#fn hash : (t : Type[0]) -> (value : t) -> (t, u64) #requires KeyHash t {
+    KeyHash::key_hash t value
+}
+// Deliberate collisions are legal: equality, rather than hash alone, distinguishes keys.
+#struct Collision : Type[0] {
+    value : i32,
+}
+#impl KeyEq Collision {
+    #fn key_eq : (a : Collision) -> (b : Collision) -> (Collision, Collision, bool) {
+        (a, b, i32_eq a.value b.value)
+    }
+}
+#impl KeyHash Collision {
+    #fn key_hash : (v : Collision) -> (Collision, u64) { (v, 0u64) }
+}
+
+#entrypoint main;
+#fn main : () #with IO {
+    #let ok = true;
+    // SCALAR_CHECKS
+    #let a = string_push_u8 (string_push_u8 (string_push_u8 (string_new 3i32) 97u8) 0u8) 255u8;
+    #let b = string_push_u8 (string_push_u8 (string_push_u8 (string_new 16i32) 97u8) 0u8) 255u8;
+    #let (a, b, equal) = compare String a b;
+    #let (a, ha) = hash String a;
+    #let (b, hb) = hash String b;
+    #let ok = bool_and
+        ok
+        (bool_and equal (bool_and (u64_eq ha 16560349464773374177u64) (u64_eq ha hb)));
+    #let (a, length) = string_len a;
+    #let (b, capacity) = string_capacity b;
+    #let (a, byte) = string_get_u8 a 2i32;
+    #let ok = bool_and
+        ok
+        (bool_and (i32_eq length 3i32) (bool_and (i32_eq capacity 16i32) (u8_eq byte 255u8)));
+    #let (a, byte) = string_get_u8 a 0i32;
+    #let ok = bool_and ok (u8_eq byte 97u8);
+    #let (a, byte) = string_get_u8 a 1i32;
+    #let ok = bool_and ok (u8_eq byte 0u8);
+    #let (a, byte) = string_get_u8 a 2i32;
+    #let ok = bool_and ok (u8_eq byte 255u8);
+    #let (b, byte) = string_get_u8 b 0i32;
+    #let ok = bool_and ok (u8_eq byte 97u8);
+    #let (b, byte) = string_get_u8 b 1i32;
+    #let ok = bool_and ok (u8_eq byte 0u8);
+    #let (b, byte) = string_get_u8 b 2i32;
+    #let ok = bool_and ok (u8_eq byte 255u8);
+    #let different = string_push_u8 (string_new 1i32) 97u8;
+    #let (a, different, equal) = compare String a different;
+    #let ok = bool_and ok (bool_not equal);
+    #let _ = string_free a;
+    #let _ = string_free b;
+    #let _ = string_free different;
+    #let empty = string_new 0i32;
+    #let (empty, h) = hash String empty;
+    #let ok = bool_and ok (u64_eq h 14695981039346656037u64);
+    #let _ = string_free empty;
+    #let (a, ha) = hash
+        Collision
+        (
+            Collision {
+                value = 1i32
+            }
+        );
+    #let (b, hb) = hash
+        Collision
+        (
+            Collision {
+                value = 2i32
+            }
+        );
+    #let (_, _, equal) = compare Collision a b;
+    #let ok = bool_and ok (bool_and (u64_eq ha hb) (bool_not equal));
+    #let _ <- IO::sys_exit (#if ok { 37i32 } #else { 1i32 });
+    ()
+}

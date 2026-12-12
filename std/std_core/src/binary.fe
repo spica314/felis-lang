@@ -1,0 +1,171 @@
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_sub;
+#use std_core::primitive::i32::i32_lt;
+#use std_core::primitive::i32::i32_gt;
+#use std_core::primitive::i64::i64_add;
+#use std_core::primitive::i64::i64_mul;
+#use std_core::primitive::i64::i64_div;
+#use std_core::primitive::i64::i64_mod;
+#use std_core::primitive::i64::i64_lt;
+#use std_core::primitive::i64::i64_gt;
+#use std_core::primitive::i64::i64_from_u8;
+#use std_core::primitive::u8::u8_from_i64;
+#use std_core::primitive::bool::bool_or;
+#use std_core::primitive::array::ArrayVL;
+#use std_core::primitive::array::array_len;
+#use std_core::primitive::array::array_set;
+#use std_core::string::String;
+#use std_core::string::string_len;
+#use std_core::string::string_get_u8;
+#use std_core::result::Result;
+
+#pub #type BinaryError : Type[0] {
+    #pub invalid_offset : BinaryError,
+    #pub insufficient_bytes : BinaryError,
+    #pub value_out_of_range : BinaryError,
+}
+
+#fn read_u32_le : (source : String) -> (offset : i32) -> (String, Result i64 BinaryError) {
+    #let (source, len) = string_len source;
+    #if bool_or (i32_lt offset 0i32) (i32_gt offset len) {
+        (source, Result::err i64 BinaryError BinaryError::invalid_offset)
+    } #else #if i32_lt (i32_sub len offset) 4i32 {
+        (source, Result::err i64 BinaryError BinaryError::insufficient_bytes)
+    } #else {
+        #let (source, b0) = string_get_u8 source offset;
+        #let (source, b1) = string_get_u8 source (i32_add offset 1i32);
+        #let (source, b2) = string_get_u8 source (i32_add offset 2i32);
+        #let (source, b3) = string_get_u8 source (i32_add offset 3i32);
+        (
+            source,
+            Result::ok
+                i64
+                BinaryError
+                (
+                    i64_add
+                        (
+                            i64_mul
+                                (
+                                    i64_add
+                                        (
+                                            i64_mul
+                                                (
+                                                    i64_add
+                                                        (i64_mul (i64_from_u8 b3) 256i64)
+                                                        (i64_from_u8 b2)
+                                                )
+                                                256i64
+                                        )
+                                        (i64_from_u8 b1)
+                                )
+                                256i64
+                        )
+                        (i64_from_u8 b0)
+                )
+        )
+    }
+}
+
+#fn write_u32_le : (dest : ArrayVL u8) ->
+    (offset : i32) ->
+    (value : i64) ->
+    (ArrayVL u8, Result () BinaryError) {
+    #let (dest, capacity) = array_len dest;
+    #if bool_or (i32_lt offset 0i32) (i32_gt offset capacity) {
+        (dest, Result::err () BinaryError BinaryError::invalid_offset)
+    } #else #if i32_lt (i32_sub capacity offset) 4i32 {
+        (dest, Result::err () BinaryError BinaryError::insufficient_bytes)
+    } #else #if bool_or (i64_lt value 0i64) (i64_gt value 4294967295i64) {
+        (dest, Result::err () BinaryError BinaryError::value_out_of_range)
+    } #else {
+        #let dest = array_set dest offset (u8_from_i64 (i64_mod value 256i64));
+        #let dest = array_set
+            dest
+            (i32_add offset 1i32)
+            (u8_from_i64 (i64_mod (i64_div value 256i64) 256i64));
+        #let dest = array_set
+            dest
+            (i32_add offset 2i32)
+            (u8_from_i64 (i64_mod (i64_div value 65536i64) 256i64));
+        #let dest = array_set
+            dest
+            (i32_add offset 3i32)
+            (u8_from_i64 (i64_mod (i64_div value 16777216i64) 256i64));
+        (dest, Result::ok () BinaryError ())
+    }
+}
+
+#fn read_u32_be : (source : String) -> (offset : i32) -> (String, Result i64 BinaryError) {
+    #let (source, len) = string_len source;
+    #if bool_or (i32_lt offset 0i32) (i32_gt offset len) {
+        (source, Result::err i64 BinaryError BinaryError::invalid_offset)
+    } #else #if i32_lt (i32_sub len offset) 4i32 {
+        (source, Result::err i64 BinaryError BinaryError::insufficient_bytes)
+    } #else {
+        #let (source, b0) = string_get_u8 source offset;
+        #let (source, b1) = string_get_u8 source (i32_add offset 1i32);
+        #let (source, b2) = string_get_u8 source (i32_add offset 2i32);
+        #let (source, b3) = string_get_u8 source (i32_add offset 3i32);
+        (
+            source,
+            Result::ok
+                i64
+                BinaryError
+                (
+                    i64_add
+                        (
+                            i64_mul
+                                (
+                                    i64_add
+                                        (
+                                            i64_mul
+                                                (
+                                                    i64_add
+                                                        (i64_mul (i64_from_u8 b0) 256i64)
+                                                        (i64_from_u8 b1)
+                                                )
+                                                256i64
+                                        )
+                                        (i64_from_u8 b2)
+                                )
+                                256i64
+                        )
+                        (i64_from_u8 b3)
+                )
+        )
+    }
+}
+
+#fn write_u32_be : (dest : ArrayVL u8) ->
+    (offset : i32) ->
+    (value : i64) ->
+    (ArrayVL u8, Result () BinaryError) {
+    #let (dest, capacity) = array_len dest;
+    #if bool_or (i32_lt offset 0i32) (i32_gt offset capacity) {
+        (dest, Result::err () BinaryError BinaryError::invalid_offset)
+    } #else #if i32_lt (i32_sub capacity offset) 4i32 {
+        (dest, Result::err () BinaryError BinaryError::insufficient_bytes)
+    } #else #if bool_or (i64_lt value 0i64) (i64_gt value 4294967295i64) {
+        (dest, Result::err () BinaryError BinaryError::value_out_of_range)
+    } #else {
+        #let dest = array_set
+            dest
+            offset
+            (u8_from_i64 (i64_mod (i64_div value 16777216i64) 256i64));
+        #let dest = array_set
+            dest
+            (i32_add offset 1i32)
+            (u8_from_i64 (i64_mod (i64_div value 65536i64) 256i64));
+        #let dest = array_set
+            dest
+            (i32_add offset 2i32)
+            (u8_from_i64 (i64_mod (i64_div value 256i64) 256i64));
+        #let dest = array_set dest (i32_add offset 3i32) (u8_from_i64 (i64_mod value 256i64));
+        (dest, Result::ok () BinaryError ())
+    }
+}
+
+#pub #use read_u32_le;
+#pub #use write_u32_le;
+#pub #use read_u32_be;
+#pub #use write_u32_be;

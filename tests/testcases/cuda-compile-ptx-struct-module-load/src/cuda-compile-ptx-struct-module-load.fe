@@ -17,7 +17,11 @@
     #let (view, x) <- device_get view 0i32;
     #let (view, y) <- device_get view 1i32;
     #let (view, z) <- device_get view 2i32;
-    #let value = Vec3 { x = x, y = y, z = z };
+    #let value = Vec3 {
+        x = x,
+        y = y,
+        z = z
+    };
     #let sum = i32_add (i32_add value.x value.y) value.z;
     #let view <- device_set view 3i32 sum;
     view

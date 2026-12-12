@@ -1,0 +1,1 @@
+{"name":"standard-list-example","felis-bin-entrypoints":["src/main.fe"],"dependencies":{"std_math":{"workspace":true}}}

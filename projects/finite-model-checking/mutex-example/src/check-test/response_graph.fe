@@ -1,0 +1,159 @@
+#use finite_model::Action;
+#use finite_model::Model;
+#use finite_model::response::Response;
+#use finite_model::response::ResponseState;
+#use std_core::option::Option;
+#use std_core::result::Result;
+#use std_core::primitive::bool::bool;
+#use std_core::primitive::bool::false;
+#use std_core::primitive::bool::true;
+#use std_core::primitive::i32::i32;
+#use std_core::primitive::i32::i32_from_u32;
+#use std_core::primitive::static_bytes::StaticBytes;
+#use std_core::primitive::u32::u32;
+#use std_core::primitive::u32::u32_add;
+#use std_core::primitive::u32::u32_eq;
+#use std_core::primitive::u32::u32_mod;
+#use std_core::primitive::u32::u32_mul;
+#use std_core::primitive::u32::u32_shr;
+#use std_core::primitive::u64::u64;
+#use std_core::primitive::u64::u64_add;
+#use std_core::primitive::u64::u64_eq;
+
+#pub #type Mode : Type[0] {
+    #pub normal : Mode,
+    #pub deadlock : Mode,
+    #pub invariant : Mode,
+    #pub response_error : Mode,
+}
+
+#pub #type Graph : Type[0] {
+    // Nine row-major edge bits, three masks of vertices, and a test mode.
+    #pub config : u32 -> u32 -> u32 -> u32 -> Mode -> Graph,
+    #pub vertex : u32 -> Graph,
+}
+
+#fn bit_set : (bits : u32) -> (index : u32) -> bool {
+    u32_eq (u32_mod (u32_shr bits index) 2u32) 1u32
+}
+
+#fn select_vertex : (bits : u32) -> (ordinal : u64) -> Option Graph {
+    #loop (index : u32 = 0u32) (seen : u64 = 0u64) {
+        #if u32_eq index 3u32 {
+            #break (Option::none Graph);
+        };
+        #if bit_set bits index {
+            #if u64_eq seen ordinal {
+                #break (Option::some Graph (Graph::vertex index));
+            };
+            #continue (u32_add index 1u32) (u64_add seen 1u64);
+        };
+        #continue (u32_add index 1u32) seen;
+    }
+}
+
+#impl Model Graph {
+    #fn initial_at : (settings : Graph) -> (ordinal : u64) -> Result (Option Graph) StaticBytes {
+        #match settings {
+            Graph::config _ roots _ _ _ =>
+                Result::ok (Option Graph) StaticBytes (select_vertex roots ordinal),
+            Graph::vertex _ =>
+                Result::err (Option Graph) StaticBytes "expected graph configuration",
+        }
+    }
+
+    #fn next_at : (settings : Graph) ->
+        (state : Graph) ->
+        (ordinal : u64) ->
+        Result (Option (Action, Graph)) StaticBytes {
+        #match (settings, state) {
+            (Graph::config edges _ _ _ _, Graph::vertex from) =>
+                {
+                    #let row = u32_shr edges (u32_mul from 3u32);
+                    #let edge = #match select_vertex row ordinal {
+                        Option::some _ (Graph::vertex target) =>
+                            Option::some
+                                (Action, Graph)
+                                (
+                                    Action {
+                                        name = "edge",
+                                        argument = Option::some i32 (i32_from_u32 target)
+                                    },
+                                    Graph::vertex target
+                                ),
+                        _ => Option::none (Action, Graph),
+                    };
+                    Result::ok (Option (Action, Graph)) StaticBytes edge
+                },
+            _ => Result::err (Option (Action, Graph)) StaticBytes "expected graph and vertex",
+        }
+    }
+
+    #fn same_state : (left : Graph) -> (right : Graph) -> bool {
+        #match (left, right) {
+            (Graph::vertex a, Graph::vertex b) => u32_eq a b,
+            _ => false,
+        }
+    }
+
+    #fn invariant_failure : (settings : Graph) ->
+        (state : Graph) ->
+        Result (Option StaticBytes) StaticBytes {
+        #match (settings, state) {
+            (Graph::config _ _ _ _ Mode::invariant, Graph::vertex vertex) =>
+                {
+                    #if u32_eq vertex 2u32 {
+                        #return
+                            (
+                                Result::ok
+                                    (Option StaticBytes)
+                                    StaticBytes
+                                    (Option::some StaticBytes "test invariant")
+                            );
+                    };
+                    Result::ok (Option StaticBytes) StaticBytes (Option::none StaticBytes)
+                },
+            _ => Result::ok (Option StaticBytes) StaticBytes (Option::none StaticBytes),
+        }
+    }
+
+    #fn terminal : (settings : Graph) -> (state : Graph) -> Result bool StaticBytes {
+        #match settings {
+            Graph::config _ _ _ _ Mode::deadlock => Result::ok bool StaticBytes false,
+            _ => Result::ok bool StaticBytes true,
+        }
+    }
+}
+
+#impl Response Graph {
+    #fn classify : (settings : Graph) -> (state : Graph) -> Result ResponseState StaticBytes {
+        #match (settings, state) {
+            (Graph::config _ _ requests goals mode, Graph::vertex vertex) =>
+                {
+                    #match mode {
+                        Mode::response_error =>
+                            {
+                                #if u32_eq vertex 2u32 {
+                                    #return
+                                        (
+                                            Result::err
+                                                ResponseState
+                                                StaticBytes
+                                                "test response error"
+                                        );
+                                };
+                            },
+                        _ => (),
+                    };
+                    #if bit_set goals vertex {
+                        #return (Result::ok ResponseState StaticBytes ResponseState::goal);
+                    };
+                    #if bit_set requests vertex {
+                        #return (Result::ok ResponseState StaticBytes ResponseState::request);
+                    };
+                    Result::ok ResponseState StaticBytes ResponseState::other
+                },
+            _ => Result::err ResponseState StaticBytes "expected graph and vertex",
+        }
+    }
+}

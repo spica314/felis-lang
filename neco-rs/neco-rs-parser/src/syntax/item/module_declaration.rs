@@ -1,8 +1,6 @@
 use crate::lexer::{TokenIdentifier, TokenKeyword, TokenKeywordKind, TokenSemicolon};
 use crate::{Parse, Result, Token};
 
-use super::expected;
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModuleDeclaration {
     pub token_keyword_pub: Option<TokenKeyword>,
@@ -26,10 +24,14 @@ impl Parse for ModuleDeclaration {
             return Ok(None);
         };
         let Some(name) = TokenIdentifier::parse(tokens, &mut k)? else {
-            return Err(expected("module name"));
+            return Err(crate::Error::expected_at(tokens, k, "module name"));
         };
         let Some(_) = TokenSemicolon::parse(tokens, &mut k)? else {
-            return Err(expected("`;` after module declaration"));
+            return Err(crate::Error::expected_at(
+                tokens,
+                k,
+                "`;` after module declaration",
+            ));
         };
 
         *i = k;
