@@ -1990,6 +1990,12 @@ fn neco_sat_bounded_input_reads_and_faults() {
 }
 
 #[test]
+fn compiles_and_runs_sha256_fixture() {
+    let root = repo_root().join("tests/testcases/sha256");
+    assert_eq!(run_fixture_status(&root, "sha256").code(), Some(0));
+}
+
+#[test]
 fn compiles_and_runs_base64_fixture() {
     let root = repo_root().join("tests/testcases/base64");
     assert_eq!(run_fixture_status(&root, "base64").code(), Some(0));

@@ -281,3 +281,21 @@ and LF bytes with bounded streaming reads and explicit close/error handling.
 `Result i32 WriteAllError`, completes short writes and retries EINTR. See the
 [owner/IO contract table](../docs/the-felis-programming-language/src/reference/stdlib-cli-contracts.md) for compaction,
 progress, failure, cleanup and allocation limits. No model data or GPU is needed.
+
+## SHA-256
+
+`std_core::sha256::digest data n` hashes the first `n` bytes of an
+`ArrayVL u8`. It returns the unchanged array and a new 32-byte digest in
+big-endian order. A negative length or a length beyond the array returns
+an empty digest. The caller owns both arrays.
+
+`std_core::sha256::matches data n expected` returns the unchanged array
+and a boolean. The expected digest is a `StaticBytes` literal with exactly
+64 lowercase hexadecimal characters. Invalid lengths and malformed values
+return false. Use this for public checksums. Comparison can stop at the
+first difference.
+
+`std_core::sha256::matches_reader fd n expected` checks a stream from its
+current position with a 64 KiB buffer. It requires exactly `n` bytes followed
+by EOF. Read errors, extra bytes and premature EOF return false. The caller
+receives the descriptor back and must close it.

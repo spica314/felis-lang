@@ -1,0 +1,347 @@
+#use std_core::sha256::matches;
+#use std_core::primitive::i32::i32;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_sub;
+#use std_core::primitive::i32::i32_mul;
+#use std_core::primitive::i32::i32_div;
+#use std_core::primitive::i32::i32_shr;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_lt;
+#use std_core::primitive::i32::i32_gt;
+#use std_core::primitive::i32::i32_from_u8;
+#use std_core::primitive::u8::u8;
+#use std_core::primitive::u8::u8_from_i32;
+#use std_core::primitive::bool::true;
+#use std_core::primitive::bool::false;
+#use std_core::primitive::bool::bool_and;
+#use std_core::primitive::bool::bool_not;
+#use std_core::primitive::array::ArrayVL;
+#use std_core::primitive::array::arrayvl_new;
+#use std_core::primitive::array::array_get;
+#use std_core::primitive::array::array_set;
+#use std_core::primitive::array::array_free;
+#use std_core::io::IO;
+#use std_core::result::Result;
+#use std_core::string::String;
+#use std_core::string::string_free;
+#use std_core::path::pathbuf_new;
+#use std_core::path::pathbuf_push;
+#use std_core::path::pathbuf_free;
+#use std_core::utf8::utf8_next;
+#use std_json::json_cursor_bytes;
+#use plamo-tokenizer::io::read_bytes;
+
+// The SHA-256 check precedes all parsing. These sizes are for the pinned
+// vocabulary only. PLT2 offsets below count 32-bit words, except raw bytes.
+#fn vocab_size : (unit : ()) -> i32 { 107520i32 }
+#fn node_count : (unit : ()) -> i32 { 195624i32 }
+#fn edge_base : (unit : ()) -> i32 { i32_add 6i32 (i32_mul 4i32 (node_count ())) }
+#fn offsets : (unit : ()) -> i32 {
+    i32_add (edge_base ()) (i32_mul 2i32 (i32_sub (node_count ()) 1i32))
+}
+#fn bytes_map : (unit : ()) -> i32 { i32_add (offsets ()) (i32_add (vocab_size ()) 1i32) }
+#fn raw_base : (unit : ()) -> i32 { i32_mul 4i32 (i32_add (bytes_map ()) 256i32) }
+
+#fn put : (out : ArrayVL u8) -> (word : i32) -> (v : i32) -> ArrayVL u8 {
+    #let p = i32_mul word 4i32;
+    #let out = array_set out p (u8_from_i32 v);
+    #let out = array_set out (i32_add p 1i32) (u8_from_i32 (i32_shr v 8i32));
+    #let out = array_set out (i32_add p 2i32) (u8_from_i32 (i32_shr v 16i32));
+    array_set out (i32_add p 3i32) (u8_from_i32 (i32_shr v 24i32))
+}
+
+// Each node stores first child, degree, token, score, scalar and next sibling.
+// Node zero is the root and also the null link. A direct scalar index after
+// the nodes avoids scanning thousands of root children for every piece.
+#fn slot : (id : i32) -> (field : i32) -> i32 { i32_add (i32_mul id 6i32) field }
+#fn root_index : (cp : i32) -> i32 { slot (node_count ()) cp }
+#fn new_node : (tree : ArrayVL i32) -> (id : i32) -> (cp : i32) -> (next : i32) -> ArrayVL i32 {
+    #let tree = array_set tree (slot id 0i32) 0i32;
+    #let tree = array_set tree (slot id 1i32) 0i32;
+    #let tree = array_set tree (slot id 2i32) -1i32;
+    #let tree = array_set tree (slot id 3i32) 0i32;
+    #let tree = array_set tree (slot id 4i32) cp;
+    array_set tree (slot id 5i32) next
+}
+
+// Search a sorted sibling list, retaining the link to update on insertion.
+#fn child : (tree : ArrayVL i32) ->
+    (count : i32) ->
+    (parent : i32) ->
+    (cp : i32) ->
+    (ArrayVL i32, i32, i32) {
+    #let root = i32_eq parent 0i32;
+    #let start = #if root { root_index cp } #else { slot parent 0i32 };
+    #loop (tree : ArrayVL i32 = tree) (link : i32 = start) {
+        #let (tree, id) = array_get tree link;
+        #let (tree, key) = array_get tree (slot id 4i32);
+        #if bool_and (i32_gt id 0i32) (i32_eq key cp) {
+            #break (tree, count, id);
+        };
+        #if bool_and (i32_gt id 0i32) (i32_lt key cp) {
+            #continue tree (slot id 5i32);
+        };
+        #let (tree, degree) = array_get tree (slot parent 1i32);
+        #let tree = array_set tree (slot parent 1i32) (i32_add degree 1i32);
+        #let tree = new_node tree count cp id;
+        #break (array_set tree link count, i32_add count 1i32, count);
+    }
+}
+
+#fn link_root : (tree : ArrayVL i32) -> ArrayVL i32 {
+    #loop (tree : ArrayVL i32 = tree) (cp : i32 = 1114111i32) (head : i32 = 0i32) {
+        #if i32_lt cp 0i32 {
+            #break (array_set tree 0i32 head);
+        };
+        #let (tree, id) = array_get tree (root_index cp);
+        #if i32_eq id 0i32 {
+            #continue tree (i32_sub cp 1i32) head;
+        };
+        #continue (array_set tree (slot id 5i32) head) (i32_sub cp 1i32) id;
+    }
+}
+
+// Scores have a decimal point and one to four fractional digits. Scale
+// exactly by 10000, without a floating-point conversion.
+#fn score_at : (data : ArrayVL u8) -> (start : i32) -> (ArrayVL u8, i32, i32) {
+    #let (data, sign) = array_get data start;
+    #let negative = i32_eq (i32_from_u8 sign) 45i32;
+    #let p = #if negative { i32_add start 1i32 } #else { start };
+    #loop (data : ArrayVL u8 = data) (i : i32 = p) (value : i32 = 0i32) (scale : i32 = 0i32) {
+        #let (data, b) = array_get data i;
+        #let c = i32_from_u8 b;
+        #if i32_eq c 44i32 {
+            #let scaled = i32_mul value scale;
+            #let result = #if negative { i32_sub 0i32 scaled } #else { scaled };
+            #break (data, result, i32_add i 3i32);
+        };
+        #if i32_eq c 46i32 {
+            #continue data (i32_add i 1i32) value 10000i32;
+        };
+        #continue
+            data
+            (i32_add i 1i32)
+            (i32_add (i32_mul value 10i32) (i32_sub c 48i32))
+            (i32_div scale 10i32);
+    }
+}
+
+#fn hex_digit : (b : u8) -> i32 {
+    #let c = i32_from_u8 b;
+    #if i32_lt c 58i32 { i32_sub c 48i32 } #else { i32_sub c 55i32 }
+}
+
+#fn insert_piece : (tree : ArrayVL i32) ->
+    (count : i32) ->
+    (piece : ArrayVL u8) ->
+    (len : i32) ->
+    (token : i32) ->
+    (score : i32) ->
+    (ArrayVL i32, i32, ArrayVL u8) {
+    #loop
+        (tree : ArrayVL i32 = tree)
+        (count : i32 = count)
+        (piece : ArrayVL u8 = piece)
+        (p : i32 = 0i32)
+        (node : i32 = 0i32)
+    {
+        #if i32_eq p len {
+            #let tree = array_set tree (slot node 2i32) token;
+            #break (array_set tree (slot node 3i32) score, count, piece);
+        };
+        #let (piece, cp, next) = utf8_next piece len p;
+        #let (tree, count, id) = child tree count node cp;
+        #continue tree count piece next id;
+    }
+}
+
+#fn read_rows : (data : ArrayVL u8) ->
+    (n : i32) ->
+    (out : ArrayVL u8) ->
+    (ArrayVL i32, ArrayVL u8, i32, i32, i32)
+    #with IO
+{
+    #let tree = #loop
+        (tree : ArrayVL i32 = arrayvl_new i32 (root_index 1114112i32))
+        (cp : i32 = 0i32)
+    {
+        #if i32_eq cp 1114112i32 {
+            #break (new_node tree 0i32 0i32 0i32);
+        };
+        #continue (array_set tree (root_index cp) 0i32) (i32_add cp 1i32);
+    };
+    #loop
+        (data : ArrayVL u8 = data)
+        (p : i32 = 0i32)
+        (token : i32 = 0i32)
+        (tree : ArrayVL i32 = tree)
+        (count : i32 = 1i32)
+        (out : ArrayVL u8 = out)
+        (raw : i32 = 0i32)
+    {
+        #let out = put out (i32_add (offsets ()) token) raw;
+        #if i32_eq p n {
+            array_free data;
+            #break (tree, out, count, token, raw);
+        };
+        // Each verified line is [JSON string, decimal, "KIND"] followed by LF.
+        #let (data, end, piece, len, status) = json_cursor_bytes data (i32_add p 1i32);
+        #if bool_not (i32_eq status 0i32) {
+            #let _ <- IO::panic "invalid vocabulary piece\n";
+        };
+        #let (data, score, kind) = score_at data (i32_add end 2i32);
+        #let (data, b) = array_get data kind;
+        #let (data, next) = #loop (data : ArrayVL u8 = data) (j : i32 = kind) {
+            #let (data, c) = array_get data j;
+            #if i32_eq (i32_from_u8 c) 10i32 {
+                #break (data, i32_add j 1i32);
+            };
+            #continue data (i32_add j 1i32);
+        };
+        #let pos = i32_add (raw_base ()) raw;
+        // BYTE pieces encode one literal byte and do not take part in the trie.
+        #if i32_eq (i32_from_u8 b) 66i32 {
+            #let (piece, hi) = array_get piece 3i32;
+            #let (piece, lo) = array_get piece 4i32;
+            array_free piece;
+            #let value = i32_add (i32_mul (hex_digit hi) 16i32) (hex_digit lo);
+            #let out = put out (i32_add (bytes_map ()) value) token;
+            #continue
+                data
+                next
+                (i32_add token 1i32)
+                tree
+                count
+                (array_set out pos (u8_from_i32 value))
+                (i32_add raw 1i32);
+        };
+        #let (tree, count, piece) = insert_piece tree count piece len token score;
+        #let out = #loop (piece : ArrayVL u8 = piece) (out : ArrayVL u8 = out) (j : i32 = 0i32) {
+            #if i32_eq j len {
+                array_free piece;
+                #break out;
+            };
+            #let (piece, c) = array_get piece j;
+            #continue piece (array_set out (i32_add pos j) c) (i32_add j 1i32);
+        };
+        #continue data next (i32_add token 1i32) tree count out (i32_add raw len);
+    }
+}
+
+// Emit PLT2 records in insertion order and contiguous sorted edge ranges.
+#fn serialize : (tree : ArrayVL i32) -> (out : ArrayVL u8) -> (raw : i32) -> ArrayVL u8 {
+    #let out = put out 0i32 844385360i32;
+    #let out = put out 1i32 1i32;
+    #let out = put out 2i32 (vocab_size ());
+    #let out = put out 3i32 (node_count ());
+    #let out = put out 4i32 (i32_sub (node_count ()) 1i32);
+    #let out = put out 5i32 raw;
+    #loop
+        (tree : ArrayVL i32 = link_root tree)
+        (out : ArrayVL u8 = out)
+        (node : i32 = 0i32)
+        (edge : i32 = 0i32)
+    {
+        #if i32_eq node (node_count ()) {
+            array_free tree;
+            #break out;
+        };
+        #let base = i32_add 6i32 (i32_mul node 4i32);
+        #let (tree, first) = array_get tree (slot node 0i32);
+        #let (tree, degree) = array_get tree (slot node 1i32);
+        #let (tree, token) = array_get tree (slot node 2i32);
+        #let (tree, score) = array_get tree (slot node 3i32);
+        #let out = put out base edge;
+        #let out = put out (i32_add base 1i32) degree;
+        #let out = put out (i32_add base 2i32) token;
+        #let out = put out (i32_add base 3i32) score;
+        #let (tree, out, edge) = #loop
+            (tree : ArrayVL i32 = tree)
+            (out : ArrayVL u8 = out)
+            (edge : i32 = edge)
+            (id : i32 = first)
+        {
+            #if i32_eq id 0i32 {
+                #break (tree, out, edge);
+            };
+            #let (tree, cp) = array_get tree (slot id 4i32);
+            #let (tree, next) = array_get tree (slot id 5i32);
+            #let p = i32_add (edge_base ()) (i32_mul edge 2i32);
+            #let out = put out p cp;
+            #continue tree (put out (i32_add p 1i32) id) (i32_add edge 1i32) next;
+        };
+        #continue tree out (i32_add node 1i32) edge;
+    }
+}
+
+#fn save : (path : String) -> (out : ArrayVL u8) -> (n : i32) -> () #with IO {
+    #let (p, path) = pathbuf_push (pathbuf_new 4096i32) path;
+    string_free path;
+    // Linux O_WRONLY | O_CREAT | O_EXCL, mode 0600.
+    #let (p, opened) <- IO::sys_open p 193i32 384i32;
+    pathbuf_free p;
+    #let fd <- #match opened {
+        Result::ok _ _ fd => fd,
+        Result::err _ _ code =>
+            {
+                #let _ <- IO::panic "cannot create PLT2 output (requires a new path)\n";
+            },
+    };
+    #let (fd, out, written) <- IO::sys_write fd out n;
+    array_free out;
+    #let closed <- IO::sys_close fd;
+    #let ok = #match closed {
+        Result::ok _ _ unit => true,
+        Result::err _ _ code => false,
+    };
+    #if bool_not (bool_and ok (i32_eq n written)) {
+        #let _ <- IO::panic "incomplete PLT2 output\n";
+    };
+    ()
+}
+
+#entrypoint main;
+#fn main : () #with IO {
+    #let argc <- IO::argc ();
+    #if bool_not (i32_eq argc 3i32) {
+        #let _ <- IO::panic "usage: plamo-prepare-tokenizer TOKENIZER.jsonl NEW.plt2\n";
+    };
+    #let path <- IO::arg 1i32;
+    #let size = 3526723i32;
+    #let (data, n) <- read_bytes path size;
+    #if bool_not (i32_eq n size) {
+        #let _ <- IO::panic "wrong tokenizer.jsonl size\n";
+    };
+    #let (data, ok) = matches
+        data
+        n
+        "bdce9e430e65931b28c56de2054f52b4cf8ed59b322db125e016d724d06dbb0e";
+    #if bool_not ok {
+        #let _ <- IO::panic "wrong tokenizer.jsonl SHA-256\n";
+    };
+    #let length = 5986137i32;
+    #let (tree, out, count, rows, raw) <- read_rows data n (arrayvl_new u8 length);
+    #if bool_not
+        (
+            bool_and
+                (i32_eq rows (vocab_size ()))
+                (
+                    bool_and
+                        (i32_eq count (node_count ()))
+                        (i32_eq (i32_add (raw_base ()) raw) length)
+                )
+        ) {
+        #let _ <- IO::panic "unexpected PLT2 dimensions\n";
+    };
+    #let out = serialize tree out raw;
+    #let (out, ok) = matches
+        out
+        length
+        "859b17a705d7225bdc713052782ebde0d11a3437180f6c018d26cf064bc234af";
+    #if bool_not ok {
+        #let _ <- IO::panic "unexpected PLT2 SHA-256\n";
+    };
+    #let output <- IO::arg 2i32;
+    #let _ <- save output out length;
+    ()
+}

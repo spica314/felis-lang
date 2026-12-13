@@ -1,7 +1,8 @@
 # Local model data across workspaces
 
-Run the commands here from the published `felis-lang/` directory, with Python 3
-and a regular local filesystem for the cache. Model preparation is explicit;
+Run the commands here from the published `felis-lang/` directory, with Bash 4+,
+GNU coreutils, jq and a local filesystem supporting hard links for the cache.
+Downloading new files also requires curl. Model preparation is explicit;
 ordinary Cargo/neco builds and tests do not search the cache or download data.
 The runtime continues to read `projects/<project>/.local/`.
 
@@ -41,22 +42,34 @@ pins twelve upstream files at
 `tokenizer.jsonl`; there is no `tokenizer.json`. Both `LICENSE/en` and `LICENSE/ja`
 are required upstream inputs. The PLaMo scripts support these nested paths.
 
-From the published root, first try offline reuse:
+For offline reuse, run the following from the published root. This checks
+every cached file before creating any missing workspace links.
 
-```sh
-python3 -B projects/plamo-3-translate-0.8b/fixtures/restore_local.py
+```bash
+project=projects/plamo-3-translate-0.8b
+bash "$project/tools/model.sh" restore
 ```
 
-If files are missing, prepare and verify a fresh private staging directory, then
-publish only verified upstream bytes without replacing any cache entry:
+If the cache is missing files, use a private staging directory. Only
+`fetch` uses the network. It uses curl over HTTPS and verifies each download
+against the pinned size and SHA-256 before installing it in staging.
+`publish` checks the whole inventory and copies verified files into the
+cache without replacing existing entries.
 
-```sh
-stage=$(mktemp -d)
-python3 -B projects/plamo-3-translate-0.8b/fixtures/fetch_model.py --directory "$stage"
-python3 -B projects/plamo-3-translate-0.8b/fixtures/publish_sources.py --staging "$stage"
-python3 -B projects/plamo-3-translate-0.8b/fixtures/restore_local.py
-python3 -B projects/plamo-3-translate-0.8b/fixtures/validate_checkpoint.py
+```bash
+project=projects/plamo-3-translate-0.8b
+stage=$(mktemp -d) || exit 1
+printf 'Private staging directory %s\n' "$stage"
+bash "$project/tools/model.sh" fetch "$stage" &&
+  bash "$project/tools/model.sh" publish "$stage" &&
+  bash "$project/tools/model.sh" restore
 ```
+
+Allow about 1.8 GB each for staging and the cache. Reuse the same staging
+directory to retry an interrupted download. Once restore succeeds, the
+staging copy can be discarded. Inspect any reported conflict individually.
+
+After either restore path, [validate the checkpoint with Felis](../projects/plamo-3-translate-0.8b/README.md#validate-the-checkpoint).
 
 The shared root is
 `$HOME/.cache/felis-lang-dev/models/plamo-3-translate-0.8b/<revision>/`.

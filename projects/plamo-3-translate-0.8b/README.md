@@ -10,8 +10,9 @@ the model loaded between requests.
 
 Run the examples from the Felis repository root, where `Cargo.toml` lives.
 Use Linux x86-64, the [repository Rust toolchain](../../rust-toolchain.toml),
-Python 3.11+ for model preparation, and an NVIDIA GPU and driver for inference.
-The executables use the CUDA Driver API. They do not require Python or an ML
+Bash 4+, GNU coreutils, jq and curl for model preparation, and an NVIDIA
+GPU and driver for inference.
+The inference executables use the CUDA Driver API. They do not require Python or an ML
 framework at runtime.
 
 Review the PLaMo Community License Agreement in
@@ -29,17 +30,44 @@ hashes of the [upstream model](https://huggingface.co/pfnet/plamo-3-translate-0.
 The checkpoint alone is about 1.78 GB. Follow the
 [download or offline restore instructions](../../docs/local-model-data.md#plamo-3-translate-08b)
 to populate the project's `.local/` directory. This is the only step that
-needs access to the model host.
+needs access to the model host. The normal preparation and inference steps
+require no Python.
 
-Validate the restored files and compile the vocabulary once. These commands
-use the Python standard library and do not execute downloaded Python code.
-If the vocabulary already exists for this revision, reuse it.
+### Validate the checkpoint
+
+Run the Felis validator on a CPU. It checks the exact byte lengths and
+SHA-256 hashes of the three project contracts and all twelve upstream
+files, including the full weights, tokenizer, settings and licenses.
+The validator streams the weights in 64 KiB chunks. Success is silent.
+A failure exits nonzero and names the affected file.
+
+This check is specific to the pinned revision. Even reformatting a contract
+changes its hash. For a revision update, independently review the tensor
+schema, tokenizer inventory and settings with `tools/validate_checkpoint.py`
+before updating the Felis pins. Normal validation needs no Python or GPU.
 
 ```sh
 project=projects/plamo-3-translate-0.8b
-python3 -B "$project/fixtures/validate_checkpoint.py"
-python3 -B "$project/fixtures/prepare_tokenizer.py" \
-  --output "$project/.local/native-vocab.plt2"
+cargo build --offline --release -p neco-rs
+target/release/neco-rs build "$project/plamo-validate-checkpoint" -o "$project/.local/plamo-validate-checkpoint"
+"$project/.local/plamo-validate-checkpoint" "$project" "$project/.local"
+```
+
+### Compile the vocabulary
+
+With the pinned `tokenizer.jsonl` available locally, this step needs only
+the Felis compiler and a CPU. The Felis tool checks the SHA-256 of both
+the input and the compiled PLT2 bytes before creating the output file.
+Use a new path in a trusted directory. Reuse an existing vocabulary for
+the same revision if its SHA-256 matches
+`859b17a705d7225bdc713052782ebde0d11a3437180f6c018d26cf064bc234af`.
+
+```sh
+project=projects/plamo-3-translate-0.8b
+cargo build --offline --release -p neco-rs
+target/release/neco-rs build "$project/plamo-prepare-tokenizer" -o "$project/.local/plamo-prepare-tokenizer"
+"$project/.local/plamo-prepare-tokenizer" \
+  "$project/.local/tokenizer.jsonl" "$project/.local/native-vocab.plt2"
 ```
 
 For HTTP requests, continue with the [server and Podman guide](OPENAI.md).
@@ -76,7 +104,7 @@ oversized requests. The server has [different limits](OPENAI.md#request-format-a
 Run the contract tests without a model, GPU or network connection.
 
 ```sh
-python3 -B projects/plamo-3-translate-0.8b/fixtures/test_contract.py
+python3 -B projects/plamo-3-translate-0.8b/tests/test_contract.py
 ```
 
 The [weight schema](weight-schema.json) and [tokenizer contract](tokenizer-contract.json)

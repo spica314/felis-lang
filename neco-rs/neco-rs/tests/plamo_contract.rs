@@ -7,7 +7,7 @@ fn plamo_offline_contract_invariants() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let output = Command::new("python3")
         .arg("-B")
-        .arg(root.join("projects/plamo-3-translate-0.8b/fixtures/test_contract.py"))
+        .arg(root.join("projects/plamo-3-translate-0.8b/tests/test_contract.py"))
         .env("HF_HUB_OFFLINE", "1")
         .env("TRANSFORMERS_OFFLINE", "1")
         .output()
@@ -70,7 +70,7 @@ fn plamo_felis_tokenizer_synthetic_and_ownership_both_startups() {
         assert_eq!(neco_rs::run_cli(args()).unwrap(), 0);
         let output = Command::new("python3")
             .arg("-B")
-            .arg(project.join("fixtures/verify_tokenizer.py"))
+            .arg(project.join("tests/verify_tokenizer.py"))
             .arg("--binary")
             .arg(&binary)
             .output()

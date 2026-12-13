@@ -195,6 +195,7 @@ rc-arrays::src/rc-arrays.fe	accept	0
 ref-set-validation::src/constructor-replacement-type-mismatch.fe	reject	error[ETYPE001]: type mismatch: expected LocalOption, got LocalResult\n  --> ref-set-validation/src/constructor-replacement-type-mismatch.fe:13:62 [bytes 265..280]\n    13 | ...LocalOption) -> LocalOption { LocalResult::ok 2i32 }\n       |                                  ^^^^^^^^^^^^^^^ here\n  ::: ref-set-validation/src/constructor-replacement-type-mismatch.fe:13:48 [bytes 251..262]\n    13 | ...n : (option : LocalOption) -> LocalOption { LocalResult::ok 2i32 }\n       |                                  ^^^^^^^^^^^ expected type declared here\n  = expected: LocalOption\n  = actual: LocalResult
 ref-set-validation::src/struct-replacement-type-mismatch.fe	reject	error[ETYPE001]: type mismatch: expected Span, got Point\n  --> ref-set-validation/src/struct-replacement-type-mismatch.fe:13:5 [bytes 185..190]\n    13 |     Point {\n       |     ^^^^^ here\n  ::: ref-set-validation/src/struct-replacement-type-mismatch.fe:12:37 [bytes 174..178]\n    12 | ...place_span : (span : Span) -> Span {\n       |                                  ^^^^ expected type declared here\n  = expected: Span\n  = actual: Point
 reference-builtins::src/reference-builtins.fe	accept	82		
+sha256::src/main.fe	accept	0		
 signed-hex-literals::src/signed-hex-literals.fe	accept	42		
 std-ascii::src/main.fe	accept	42		
 std-f32-le::src/main.fe	accept	42		

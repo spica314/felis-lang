@@ -1,0 +1,169 @@
+#use std_core::io::IO;
+#use std_core::result::Result;
+#use std_core::path::pathbuf_new;
+#use std_core::path::pathbuf_push;
+#use std_core::path::pathbuf_free;
+#use std_core::string::string_from_static;
+#use std_core::string::string_free;
+#use std_core::primitive::static_bytes::StaticBytes;
+#use std_core::primitive::i32::i32;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::bool::bool_not;
+#use std_core::primitive::bool::bool;
+#use std_core::primitive::bool::false;
+#use std_core::sha256::matches_reader;
+
+#fn verify : (arg : i32) -> (name : StaticBytes) -> (size : i32) -> (hash : StaticBytes) -> bool
+    #with IO
+{
+    #let root <- IO::arg arg;
+    #let (path, root) = pathbuf_push (pathbuf_new 256i32) root;
+    string_free root;
+    #let (path, suffix) = pathbuf_push path (string_from_static name);
+    string_free suffix;
+    #let (path, result) <- IO::sys_open path 0i32 0i32;
+    pathbuf_free path;
+    #match result {
+        Result::err _ _ code => false,
+        Result::ok _ _ fd =>
+            {
+                #let (fd, ok) <- matches_reader fd size hash;
+                #let closed <- IO::sys_close fd;
+                #match closed {
+                    Result::ok _ _ unit => ok,
+                    Result::err _ _ code => false,
+                }
+            },
+    }
+}
+
+// Bind the reviewed contracts and all source bytes to the same revision.
+// Check small files first so missing metadata fails before the large scan.
+#entrypoint main;
+#fn main : () #with IO {
+    #let argc <- IO::argc ();
+    #if bool_not (i32_eq argc 3i32) {
+        #let _ <- IO::panic "usage: plamo-validate-checkpoint PROJECT MODEL_DIRECTORY\n";
+    };
+    #let ok <- verify
+        1i32
+        "/model-files.json"
+        3455i32
+        "794d7860f97fd8a2983039155b46fa40769540e76a98ef180e190be9d10519c3";
+    #if bool_not ok {
+        #let _ <- IO::panic "verification failed: model-files.json\n";
+    };
+    #let ok <- verify
+        1i32
+        "/weight-schema.json"
+        32329i32
+        "13bfbf260532d59618ea6f0c9481d9c889615e339bf1ac256cdbf5179e03c5c9";
+    #if bool_not ok {
+        #let _ <- IO::panic "verification failed: weight-schema.json\n";
+    };
+    #let ok <- verify
+        1i32
+        "/tokenizer-contract.json"
+        8397i32
+        "36e294ebecb40465daf9f43d6719ec8b5793f4285ba2727fbadffbb06875c858";
+    #if bool_not ok {
+        #let _ <- IO::panic "verification failed: tokenizer-contract.json\n";
+    };
+    #let ok <- verify
+        2i32
+        "/generation_config.json"
+        120i32
+        "0410d30499cd9db0a83ecbd59a2811b1c4f63f7c9412126a43e8d2b96ec44a85";
+    #if bool_not ok {
+        #let _ <- IO::panic "verification failed: generation_config.json\n";
+    };
+    #let ok <- verify
+        2i32
+        "/special_tokens_map.json"
+        587i32
+        "1004b03ad5c184693765d25d8d682e831727b43b84e321fc9dc14d9ef3d1466a";
+    #if bool_not ok {
+        #let _ <- IO::panic "verification failed: special_tokens_map.json\n";
+    };
+    #let ok <- verify
+        2i32
+        "/config.json"
+        1332i32
+        "b825929ff52a9b94f911df21622cde1a2edf0a71c0710ab06b0dc60c83cacbd0";
+    #if bool_not ok {
+        #let _ <- IO::panic "verification failed: config.json\n";
+    };
+    #let ok <- verify
+        2i32
+        "/tokenizer_config.json"
+        1575i32
+        "5468ed5c68b5cf4cf971bcb34be6bfbfd749fe30cc5bc65ace5835ae3bff65b3";
+    #if bool_not ok {
+        #let _ <- IO::panic "verification failed: tokenizer_config.json\n";
+    };
+    #let ok <- verify
+        2i32
+        "/chat_template.jinja"
+        5406i32
+        "633ae24b5166d2c958d9b0a39523f2cc5bd6832752ec2ab0285793cab6415323";
+    #if bool_not ok {
+        #let _ <- IO::panic "verification failed: chat_template.jinja\n";
+    };
+    #let ok <- verify
+        2i32
+        "/LICENSE/en"
+        9532i32
+        "ca0c5e90f6de6799fc2d2d4f2b2647cc088444c19f286f689e525d4ad28f9ed6";
+    #if bool_not ok {
+        #let _ <- IO::panic "verification failed: LICENSE/en\n";
+    };
+    #let ok <- verify
+        2i32
+        "/LICENSE/ja"
+        10713i32
+        "7dd74339bbf9a39fe33e271a89657aacf06f452b082fcb1273fb792b8d6b7db2";
+    #if bool_not ok {
+        #let _ <- IO::panic "verification failed: LICENSE/ja\n";
+    };
+    #let ok <- verify
+        2i32
+        "/tokenization_plamo.py"
+        22389i32
+        "68b769d516541603857ce9d2813e48193efe41abb64c1091311b973d491724d9";
+    #if bool_not ok {
+        #let _ <- IO::panic "verification failed: tokenization_plamo.py\n";
+    };
+    #let ok <- verify
+        2i32
+        "/README.md"
+        39639i32
+        "fef60a2c7019eb8f17d7aaf728efd96d3fac06f93a1e518896cf3cb277b22a3f";
+    #if bool_not ok {
+        #let _ <- IO::panic "verification failed: README.md\n";
+    };
+    #let ok <- verify
+        2i32
+        "/modeling_plamo.py"
+        45413i32
+        "498ff5f52b565315325ffff29b6c5e628a55156a4df5cd2bacb48a9c8697f32b";
+    #if bool_not ok {
+        #let _ <- IO::panic "verification failed: modeling_plamo.py\n";
+    };
+    #let ok <- verify
+        2i32
+        "/tokenizer.jsonl"
+        3526723i32
+        "bdce9e430e65931b28c56de2054f52b4cf8ed59b322db125e016d724d06dbb0e";
+    #if bool_not ok {
+        #let _ <- IO::panic "verification failed: tokenizer.jsonl\n";
+    };
+    #let ok <- verify
+        2i32
+        "/model.safetensors"
+        1780709128i32
+        "7c9f0066d166c075bdbe83ada3d444e08bd7a6ee3f345f47a1f3c442aa6898c5";
+    #if bool_not ok {
+        #let _ <- IO::panic "verification failed: model.safetensors\n";
+    };
+    ()
+}

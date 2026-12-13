@@ -148,6 +148,7 @@ fn is_owned_standard_module(path: &Path) -> bool {
         || path.ends_with("std_core/src/integer_text.fe")
         || path.ends_with("std_core/src/binary.fe")
         || path.ends_with("std_core/src/base64.fe")
+        || path.ends_with("std_core/src/sha256.fe")
         || path.ends_with("std_core/src/net.fe")
         || path.ends_with("std_core/src/file.fe")
         || path.ends_with("primitive/i32.fe")

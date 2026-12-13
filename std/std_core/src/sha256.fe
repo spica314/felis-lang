@@ -1,0 +1,335 @@
+#use std_core::io::IO;
+#use std_core::io::FileDescriptor;
+#use std_core::primitive::i32::i32_gt;
+#use std_core::primitive::i32::i32;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_sub;
+#use std_core::primitive::i32::i32_mul;
+#use std_core::primitive::i32::i32_div;
+#use std_core::primitive::i32::i32_xor;
+#use std_core::primitive::i32::i32_shl;
+#use std_core::primitive::i32::i32_shr;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_lt;
+#use std_core::primitive::i32::i32_gte;
+#use std_core::primitive::i32::i32_from_u8;
+#use std_core::primitive::i32::i32_from_i64;
+#use std_core::primitive::i64::i64_add;
+#use std_core::primitive::i64::i64_sub;
+#use std_core::primitive::i64::i64_div;
+#use std_core::primitive::i64::i64_from_i32;
+#use std_core::primitive::u8::u8;
+#use std_core::primitive::u8::u8_from_i32;
+#use std_core::primitive::bool::bool;
+#use std_core::primitive::bool::bool_and;
+#use std_core::primitive::array::ArrayVL;
+#use std_core::primitive::array::arrayvl_new;
+#use std_core::primitive::array::array_get;
+#use std_core::primitive::array::array_set;
+#use std_core::primitive::array::array_free;
+#use std_core::primitive::static_bytes::StaticBytes;
+#use std_core::primitive::static_bytes::static_bytes_get;
+#use std_core::primitive::array::array_len;
+#use std_core::primitive::i32::i32_mod;
+#use std_core::primitive::bool::false;
+#use std_core::primitive::static_bytes::static_bytes_len;
+
+// Words use wrapping i32 arithmetic and logical right shifts.
+#fn rotate : (x : i32) -> (k : i32) -> i32 { i32_xor (i32_shr x k) (i32_shl x (i32_sub 32i32 k)) }
+// x + y = (x xor y) + 2 * (x and y). Widen to retain the carry.
+#fn both : (x : i32) -> (y : i32) -> i32 {
+    #let sum = i64_add (i64_from_i32 x) (i64_from_i32 y);
+    i32_from_i64 (i64_div (i64_sub sum (i64_from_i32 (i32_xor x y))) 2i64)
+}
+#fn words : (hex : StaticBytes) -> (n : i32) -> ArrayVL i32 {
+    #loop (out : ArrayVL i32 = arrayvl_new i32 n) (i : i32 = 0i32) {
+        #if i32_eq i n {
+            #break out;
+        };
+        #let x = #loop (v : i32 = 0i32) (j : i32 = 0i32) {
+            #if i32_eq j 8i32 {
+                #break v;
+            };
+            #let b = i32_from_u8 (static_bytes_get hex (i32_add (i32_mul i 8i32) j));
+            #let d = #if i32_lt b 58i32 { i32_sub b 48i32 } #else { i32_sub b 87i32 };
+            #continue (i32_add (i32_mul v 16i32) d) (i32_add j 1i32);
+        };
+        #continue (array_set out i x) (i32_add i 1i32);
+    }
+}
+#fn schedule : (data : ArrayVL u8) ->
+    (base : i32) ->
+    (w : ArrayVL i32) ->
+    (ArrayVL u8, ArrayVL i32) {
+    #loop (data : ArrayVL u8 = data) (w : ArrayVL i32 = w) (i : i32 = 0i32) {
+        #if i32_eq i 64i32 {
+            #break (data, w);
+        };
+        #if i32_lt i 16i32 {
+            #let p = i32_add base (i32_mul i 4i32);
+            #let (data, a) = array_get data p;
+            #let (data, b) = array_get data (i32_add p 1i32);
+            #let (data, c) = array_get data (i32_add p 2i32);
+            #let (data, d) = array_get data (i32_add p 3i32);
+            #let hi = i32_add (i32_shl (i32_from_u8 a) 24i32) (i32_shl (i32_from_u8 b) 16i32);
+            #let lo = i32_add (i32_shl (i32_from_u8 c) 8i32) (i32_from_u8 d);
+            #continue data (array_set w i (i32_add hi lo)) (i32_add i 1i32);
+        };
+        #let (w, x) = array_get w (i32_sub i 15i32);
+        #let (w, y) = array_get w (i32_sub i 2i32);
+        #let (w, a) = array_get w (i32_sub i 16i32);
+        #let (w, b) = array_get w (i32_sub i 7i32);
+        #let s = i32_xor (i32_xor (rotate x 7i32) (rotate x 18i32)) (i32_shr x 3i32);
+        #let t = i32_xor (i32_xor (rotate y 17i32) (rotate y 19i32)) (i32_shr y 10i32);
+        #continue data (array_set w i (i32_add (i32_add a b) (i32_add s t))) (i32_add i 1i32);
+    }
+}
+#fn compress : (state : ArrayVL i32) ->
+    (k : ArrayVL i32) ->
+    (w : ArrayVL i32) ->
+    (ArrayVL i32, ArrayVL i32, ArrayVL i32) {
+    #let (state, a) = array_get state 0i32;
+    #let (state, b) = array_get state 1i32;
+    #let (state, c) = array_get state 2i32;
+    #let (state, d) = array_get state 3i32;
+    #let (state, e) = array_get state 4i32;
+    #let (state, f) = array_get state 5i32;
+    #let (state, g) = array_get state 6i32;
+    #let (state, h) = array_get state 7i32;
+    #let (k, w, aa, bb, cc, dd, ee, ff, gg, hh) = #loop
+        (k : ArrayVL i32 = k)
+        (w : ArrayVL i32 = w)
+        (i : i32 = 0i32)
+        (a : i32 = a)
+        (b : i32 = b)
+        (c : i32 = c)
+        (d : i32 = d)
+        (e : i32 = e)
+        (f : i32 = f)
+        (g : i32 = g)
+        (h : i32 = h)
+    {
+        #if i32_eq i 64i32 {
+            #break (k, w, a, b, c, d, e, f, g, h);
+        };
+        #let (k, ki) = array_get k i;
+        #let (w, wi) = array_get w i;
+        #let ch = i32_xor g (both e (i32_xor f g));
+        #let maj = i32_xor (both a b) (both c (i32_xor a b));
+        #let s1 = i32_xor (i32_xor (rotate e 6i32) (rotate e 11i32)) (rotate e 25i32);
+        #let s0 = i32_xor (i32_xor (rotate a 2i32) (rotate a 13i32)) (rotate a 22i32);
+        #let t1 = i32_add (i32_add h s1) (i32_add ch (i32_add ki wi));
+        #let t2 = i32_add s0 maj;
+        #continue k w (i32_add i 1i32) (i32_add t1 t2) a b c (i32_add d t1) e f g;
+    };
+    #let state = array_set state 0i32 (i32_add a aa);
+    #let state = array_set state 1i32 (i32_add b bb);
+    #let state = array_set state 2i32 (i32_add c cc);
+    #let state = array_set state 3i32 (i32_add d dd);
+    #let state = array_set state 4i32 (i32_add e ee);
+    #let state = array_set state 5i32 (i32_add f ff);
+    #let state = array_set state 6i32 (i32_add g gg);
+    #let state = array_set state 7i32 (i32_add h hh);
+    (state, k, w)
+}
+#fn initial : (unit : ()) -> (ArrayVL i32, ArrayVL i32, ArrayVL i32) {
+    #let state = words "6a09e667bb67ae853c6ef372a54ff53a510e527f9b05688c1f83d9ab5be0cd19" 8i32;
+    #let k = words
+        "428a2f9871374491b5c0fbcfe9b5dba53956c25b59f111f1923f82a4ab1c5ed5d807aa9812835b01243185be550c7dc372be5d7480deb1fe9bdc06a7c19bf174e49b69c1efbe47860fc19dc6240ca1cc2de92c6f4a7484aa5cb0a9dc76f988da983e5152a831c66db00327c8bf597fc7c6e00bf3d5a7914706ca63511429296727b70a852e1b21384d2c6dfc53380d13650a7354766a0abb81c2c92e92722c85a2bfe8a1a81a664bc24b8b70c76c51a3d192e819d6990624f40e3585106aa07019a4c1161e376c082748774c34b0bcb5391c0cb34ed8aa4a5b9cca4f682e6ff3748f82ee78a5636f84c878148cc7020890befffaa4506cebbef9a3f7c67178f2"
+        64i32;
+    (state, k, arrayvl_new i32 64i32)
+}
+#fn blocks : (data : ArrayVL u8) ->
+    (end : i32) ->
+    (state : ArrayVL i32) ->
+    (k : ArrayVL i32) ->
+    (w : ArrayVL i32) ->
+    (ArrayVL u8, ArrayVL i32, ArrayVL i32, ArrayVL i32) {
+    #let (data, state, k, w) = #loop
+        (data : ArrayVL u8 = data)
+        (state : ArrayVL i32 = state)
+        (k : ArrayVL i32 = k)
+        (w : ArrayVL i32 = w)
+        (p : i32 = 0i32)
+    {
+        #if i32_eq p end {
+            #break (data, state, k, w);
+        };
+        #let (data, w) = schedule data p w;
+        #let (state, k, w) = compress state k w;
+        #continue data state k w (i32_add p 64i32);
+    };
+    (data, state, k, w)
+}
+#fn finalize : (data : ArrayVL u8) ->
+    (start : i32) ->
+    (n : i32) ->
+    (state : ArrayVL i32) ->
+    (k : ArrayVL i32) ->
+    (w : ArrayVL i32) ->
+    (ArrayVL u8, ArrayVL u8) {
+    #let rest = i32_mod n 64i32;
+    #let size = #if i32_lt rest 56i32 { 64i32 } #else { 128i32 };
+    // Only the final one or two blocks need a scratch buffer.
+    #let (data, tail) = #loop
+        (data : ArrayVL u8 = data)
+        (tail : ArrayVL u8 = arrayvl_new u8 size)
+        (i : i32 = 0i32)
+    {
+        #if i32_eq i rest {
+            #break (data, tail);
+        };
+        #let (data, b) = array_get data (i32_add start i);
+        #continue data (array_set tail i b) (i32_add i 1i32);
+    };
+    #let tail = array_set tail rest (u8_from_i32 128i32);
+    // Encode n * 8 as a 64-bit length, including the carry above bit 31.
+    #let tail = #loop (tail : ArrayVL u8 = tail) (p : i32 = i32_add rest 1i32) {
+        #if i32_eq p size {
+            #break tail;
+        };
+        #let shift = i32_mul 8i32 (i32_sub (i32_sub size p) 1i32);
+        #let byte = #if i32_eq shift 32i32 { i32_shr n 29i32 } #else #if i32_gte shift 32i32 {
+            0i32
+        } #else { i32_shr (i32_mul n 8i32) shift };
+        #continue (array_set tail p (u8_from_i32 byte)) (i32_add p 1i32);
+    };
+    #let (tail, w) = schedule tail 0i32 w;
+    #let (state, k, w) = compress state k w;
+    #let (tail, state, k, w) = #if i32_eq size 128i32 {
+        #let (tail, w) = schedule tail 64i32 w;
+        #let (state, k, w) = compress state k w;
+        (tail, state, k, w)
+    } #else { (tail, state, k, w) };
+    array_free tail;
+    array_free k;
+    array_free w;
+    #let bytes = #loop
+        (state : ArrayVL i32 = state)
+        (bytes : ArrayVL u8 = arrayvl_new u8 32i32)
+        (i : i32 = 0i32)
+    {
+        #if i32_eq i 32i32 {
+            array_free state;
+            #break bytes;
+        };
+        #let (state, x) = array_get state (i32_div i 4i32);
+        #let shift = i32_mul 8i32 (i32_sub 3i32 (i32_mod i 4i32));
+        #continue state (array_set bytes i (u8_from_i32 (i32_shr x shift))) (i32_add i 1i32);
+    };
+    (data, bytes)
+}
+
+// Hash the first n bytes. Return the unchanged input and 32 big-endian
+// digest bytes, or an empty digest for a negative or out-of-bounds length.
+#pub #fn digest : (data : ArrayVL u8) -> (n : i32) -> (ArrayVL u8, ArrayVL u8) {
+    #let (data, capacity) = array_len data;
+    #if i32_lt n 0i32 { (data, arrayvl_new u8 0i32) } #else #if i32_lt capacity n {
+        (data, arrayvl_new u8 0i32)
+    } #else {
+        #let rest = i32_mod n 64i32;
+        #let end = i32_sub n rest;
+
+        #let (state, k, w) = initial ();
+        #let (data, state, k, w) = blocks data end state k w;
+        finalize data end n state k w
+    }
+}
+// Compare against exactly 64 lowercase hexadecimal characters.
+#pub #fn matches : (data : ArrayVL u8) ->
+    (n : i32) ->
+    (expected : StaticBytes) ->
+    (ArrayVL u8, bool) {
+    #let (data, bytes) = digest data n;
+    (data, matches_hex bytes expected)
+}
+#fn matches_hex : (bytes : ArrayVL u8) -> (expected : StaticBytes) -> bool {
+    #let (bytes, len) = array_len bytes;
+    #let valid = bool_and (i32_eq len 32i32) (i32_eq (static_bytes_len expected) 64i32);
+    #let ok = #loop (bytes : ArrayVL u8 = bytes) (i : i32 = 0i32) (ok : bool = valid) {
+        #if i32_eq i 64i32 {
+            array_free bytes;
+            #break ok;
+        };
+        #if ok {
+            #let (bytes, b) = array_get bytes (i32_div i 2i32);
+            #let shift = #if i32_eq (i32_mod i 2i32) 0i32 { 4i32 } #else { 0i32 };
+            #let digit = i32_mod (i32_shr (i32_from_u8 b) shift) 16i32;
+            #let actual = static_bytes_get "0123456789abcdef" digit;
+            #continue
+                bytes
+                (i32_add i 1i32)
+                (i32_eq (i32_from_u8 actual) (i32_from_u8 (static_bytes_get expected i)));
+        } #else {
+            array_free bytes;
+            #break false;
+        };
+    };
+    ok
+}
+
+// Read through EOF from the current position. Reject read errors, a length
+// other than n or an incorrect checksum. Return the descriptor to the caller.
+#pub #fn matches_reader : (fd : FileDescriptor) ->
+    (n : i32) ->
+    (expected : StaticBytes) ->
+    (FileDescriptor, bool)
+    #with IO
+{
+    #let (state, k, w) = initial ();
+    #let (fd, buf, partial, state, k, w, valid) <- #loop
+        (fd : FileDescriptor = fd)
+        (buf : ArrayVL u8 = arrayvl_new u8 65536i32)
+        (partial : ArrayVL u8 = arrayvl_new u8 64i32)
+        (state : ArrayVL i32 = state)
+        (k : ArrayVL i32 = k)
+        (w : ArrayVL i32 = w)
+        (total : i32 = 0i32)
+    {
+        #let used = i32_mod total 64i32;
+        // After a short read, request only the bytes needed to finish that block.
+        #let request = #if i32_eq used 0i32 { 65536i32 } #else { i32_sub 64i32 used };
+        #let (fd, buf, count) <- IO::sys_read fd buf request;
+        #if i32_eq count 0i32 {
+            #break (fd, buf, partial, state, k, w, i32_eq total n);
+        };
+        #if i32_lt count 0i32 {
+            #break (fd, buf, partial, state, k, w, false);
+        };
+        #if i32_gt count (i32_sub n total) {
+            #break (fd, buf, partial, state, k, w, false);
+        };
+        #let end = i32_sub count (i32_mod count 64i32);
+        #let (buf, state, k, w) = blocks buf end state k w;
+        #let (buf, partial) = #loop
+            (buf : ArrayVL u8 = buf)
+            (partial : ArrayVL u8 = partial)
+            (i : i32 = end)
+        {
+            #if i32_eq i count {
+                #break (buf, partial);
+            };
+            #let (buf, b) = array_get buf i;
+            #continue buf (array_set partial (i32_add used (i32_sub i end)) b) (i32_add i 1i32);
+        };
+        #if i32_eq (i32_add used count) 64i32 {
+            #if i32_gt used 0i32 {
+                #let (partial, state, k, w) = blocks partial 64i32 state k w;
+                #continue fd buf partial state k w (i32_add total count);
+            };
+        };
+        #continue fd buf partial state k w (i32_add total count);
+    };
+    array_free buf;
+    #if valid {
+        #let (partial, bytes) = finalize partial 0i32 n state k w;
+        array_free partial;
+        (fd, matches_hex bytes expected)
+    } #else {
+        array_free partial;
+        array_free state;
+        array_free k;
+        array_free w;
+        (fd, false)
+    }
+}

@@ -2113,7 +2113,7 @@ closed descriptors and the normal retained small JSON histogram.
 Safetensors and model loader tracers also report `peak_bytes`, the peak sum of
 live generated-program mmap request sizes, together with read byte/count evidence.
 This excludes compiler/driver memory, page rounding and stack; it is not RSS.
-The [PLaMo checkpoint validator](../projects/plamo-3-translate-0.8b/fixtures/validate_checkpoint.py) checks the model-specific weight schema.
+The [PLaMo checkpoint validator](../projects/plamo-3-translate-0.8b/tools/validate_checkpoint.py) checks the model-specific weight schema.
 
 ## Shared byte-level BPE
 
@@ -2451,21 +2451,10 @@ network or GPU:
 
 ```sh
 cargo test -p neco-rs --test plamo_contract
-python3 -B projects/plamo-3-translate-0.8b/fixtures/test_contract.py
+python3 -B projects/plamo-3-translate-0.8b/tests/test_contract.py
 ```
 
 For real model files, follow the [PLaMo setup guide](../projects/plamo-3-translate-0.8b/README.md#prepare-the-model).
-The optional [CPU reference checks](../projects/plamo-3-translate-0.8b/fixtures/verify_reference.py)
-execute verified upstream code in the [pinned environment](../projects/plamo-3-translate-0.8b/reference-environment.json).
-
-The explicit [session verifier](../projects/plamo-3-translate-0.8b/fixtures/verify_session.py)
-additionally supports `--layers` for every post-block residual and
-`--checkpoint --prefix-length 32` for deterministic longer-prefix A/B/A.
-These are manually selected project verification paths, not stock runtime
-fixtures or ordinary `plamo_contract` selections. CPU preparation and CUDA
-execution are separate; the latter requires an allocated GPU and permission.
-All-layer snapshots retain the existing synthetic/checkpoint tolerances.
-
 
 ## Static shared memory and block barriers
 

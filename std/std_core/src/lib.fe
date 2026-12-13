@@ -10,6 +10,7 @@
 #pub #mod binary;
 #pub #mod random;
 #pub #mod base64;
+#pub #mod sha256;
 #pub #mod clone;
 #pub #use std_core::clone::Clone;
 #pub #use std_core::clone::Copy;
