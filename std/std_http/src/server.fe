@@ -1,3 +1,5 @@
+#use std_core::primitive::static_bytes::static_bytes_get;
+#use std_core::primitive::static_bytes::static_bytes_len;
 #use std_core::io::IO;
 #use std_core::io::FileDescriptor;
 #use std_core::result::Result;
@@ -5,11 +7,6 @@
 #use std_core::net::connect_ipv4;
 #use std_core::net::send_all;
 #use std_core::net::close;
-#use std_core::string::String;
-#use std_core::string::string_len;
-#use std_core::string::string_get_u8;
-#use std_core::string::string_free;
-#use std_core::string::string_from_static;
 #use std_core::primitive::array::ArrayVL;
 #use std_core::primitive::array::arrayvl_new;
 #use std_core::primitive::array::array_get;
@@ -90,21 +87,21 @@
 #fn same : (a : ArrayVL u8) ->
     (start : i32) ->
     (end : i32) ->
-    (text : String) ->
+    (text : StaticBytes) ->
     (ArrayVL u8, bool) {
-    #let (text, n) = string_len text;
-    #let (a, text, ok) = #if i32_eq n (i32_sub end start) {
-        #loop (a : ArrayVL u8 = a) (text : String = text) (i : i32 = 0i32) (ok : bool = true) {
+    #let n = static_bytes_len text;
+    #if i32_eq n (i32_sub end start) {
+        #loop (a : ArrayVL u8 = a) (i : i32 = 0i32) {
             #if i32_eq i n {
-                #break (a, text, ok);
+                #break (a, true);
             };
             #let (a, b) = byte a (i32_add start i);
-            #let (text, c) = string_get_u8 text i;
-            #continue a text (i32_add i 1i32) (bool_and ok (i32_eq (lower b) (i32_from_u8 c)));
+            #if bool_not (i32_eq (lower b) (i32_from_u8 (static_bytes_get text i))) {
+                #break (a, false);
+            };
+            #continue a (i32_add i 1i32);
         }
-    } #else { (a, text, false) };
-    string_free text;
-    (a, ok)
+    } #else { (a, false) }
 }
 #fn token : (b : i32) -> bool {
     bool_or
@@ -256,21 +253,19 @@
                             )
                     );
             };
-            #let expected = string_from_static " HTTP/1.1";
-            #let (a, expected, valid) = #loop
+            #let expected = " HTTP/1.1";
+            #let (a, valid) = #loop
                 (a : ArrayVL u8 = a)
-                (expected : String = expected)
                 (i : i32 = 0i32)
                 (valid : bool = valid)
             {
                 #if i32_eq i 9i32 {
-                    #break (a, expected, valid);
+                    #break (a, valid);
                 };
-                #let (expected, b) = string_get_u8 expected i;
+                #let b = static_bytes_get expected i;
                 #let (a, c) = byte a (i32_add te i);
-                #continue a expected (i32_add i 1i32) (bool_and valid (i32_eq c (i32_from_u8 b)));
+                #continue a (i32_add i 1i32) (bool_and valid (i32_eq c (i32_from_u8 b)));
             };
-            string_free expected;
             (a, me, ts, te, valid)
         } #else { (a, me, ts, te, false) }
     } #else { (a, 0i32, 0i32, 0i32, false) };
@@ -319,10 +314,10 @@
                 #break (a, length, host, transfer, expect, 400i32);
             };
             #let (a, begin, stop) = trim a (i32_add colon 1i32) end;
-            #let (a, cl) = same a start colon (string_from_static "content-length");
-            #let (a, h) = same a start colon (string_from_static "host");
-            #let (a, t) = same a start colon (string_from_static "transfer-encoding");
-            #let (a, e) = same a start colon (string_from_static "expect");
+            #let (a, cl) = same a start colon "content-length";
+            #let (a, h) = same a start colon "host";
+            #let (a, t) = same a start colon "transfer-encoding";
+            #let (a, e) = same a start colon "expect";
             #if bool_and h (bool_or host (i32_eq begin stop)) {
                 #break (a, length, host, transfer, expect, 400i32);
             };
@@ -358,7 +353,7 @@
                 (bool_or transfer t)
                 (bool_or expect e);
         };
-        #let (a, get) = #if bodyless_get { same a 0i32 me (string_from_static "get") } #else {
+        #let (a, get) = #if bodyless_get { same a 0i32 me "get" } #else {
             (a, false)
         };
         #let error = #if i32_gt error 0i32 { error } #else {
@@ -545,14 +540,13 @@
         }
     }
 }
-#fn append : (a : ArrayVL u8) -> (at : i32) -> (s : String) -> (ArrayVL u8, String, i32) {
-    #let (s, n) = string_len s;
-    #loop (a : ArrayVL u8 = a) (s : String = s) (i : i32 = 0i32) {
+#fn append : (a : ArrayVL u8) -> (at : i32) -> (s : StaticBytes) -> (ArrayVL u8, i32) {
+    #let n = static_bytes_len s;
+    #loop (a : ArrayVL u8 = a) (i : i32 = 0i32) {
         #if i32_eq i n {
-            #break (a, s, i32_add at n);
+            #break (a, i32_add at n);
         };
-        #let (s, b) = string_get_u8 s i;
-        #continue (array_set a (i32_add at i) b) s (i32_add i 1i32);
+        #continue (array_set a (i32_add at i) (static_bytes_get s i)) (i32_add i 1i32);
     }
 }
 
@@ -601,8 +595,7 @@
             }
         }
     };
-    #let reason = string_from_static reason;
-    #let (reason, rn) = string_len reason;
+    #let rn = static_bytes_len reason;
     #let (body, capacity) = array_len body;
     #if bool_or
         (i32_eq rn 0i32)
@@ -611,26 +604,21 @@
                 (i32_lt length 0i32)
                 (bool_or (i32_gt length capacity) (i32_gt length 2147483519i32))
         ) {
-        string_free reason;
         (fd, body, Result::err i32 TcpError TcpError::invalid_argument)
     } #else {
         #let wire = arrayvl_new u8 (i32_add length 128i32);
-        #let (wire, text, at) = append wire 0i32 (string_from_static "HTTP/1.1 ");
-        string_free text;
-        #let (wire, reason, at) = append wire at reason;
-        string_free reason;
-        #let (wire, text, at) = append
+        #let (wire, at) = append wire 0i32 "HTTP/1.1 ";
+        #let (wire, at) = append wire at reason;
+        #let (wire, at) = append
             wire
             at
-            (string_from_static "\r\nContent-Type: application/json\r\nContent-Length: ");
-        string_free text;
+            "\r\nContent-Type: application/json\r\nContent-Length: ";
         #let (wire, formatted) = write_i32_decimal_into wire at length;
         #let at = #match formatted {
             Result::ok _ _ n => i32_add at n,
             Result::err _ _ e => at,
         };
-        #let (wire, text, at) = append wire at (string_from_static "\r\nConnection: close\r\n\r\n");
-        string_free text;
+        #let (wire, at) = append wire at "\r\nConnection: close\r\n\r\n";
         #let (wire, body) = #loop
             (wire : ArrayVL u8 = wire)
             (body : ArrayVL u8 = body)

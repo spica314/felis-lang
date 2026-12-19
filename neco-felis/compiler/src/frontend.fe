@@ -1,179 +1,52 @@
-#use std_core::integer_text::parse_i32_decimal;
+// Check the entry point and declarations, then compile each function body.
+#use neco-felis-compiler::state::Scalar;
+#use neco-felis-compiler::builtins::import_kind;
+#use neco-felis-compiler::ast::unwrapped;
+#pub #use neco-felis-compiler::state::ErrorKind;
+#pub #use neco-felis-compiler::state::Diagnostic;
+#use neco-felis-compiler::state::outside;
+#use neco-felis-compiler::state::Frame;
+#use neco-felis-compiler::state::Code;
+#use neco-felis-compiler::state::bad;
+#use neco-felis-compiler::state::typed;
+#use neco-felis-compiler::state::expect_type;
+#use neco-felis-compiler::state::push;
+#use neco-felis-compiler::state::bind;
+#use neco-felis-compiler::state::lookup;
+#use neco-felis-compiler::state::iteration;
+#use neco-felis-compiler::functions::parameter;
+#use neco-felis-compiler::functions::Function;
+#use neco-felis-compiler::functions::find;
+#use neco-felis-compiler::functions::inspect;
+#use neco-felis-compiler::functions::first_link;
+#use neco-felis-compiler::ast::child;
+#use neco-felis-compiler::ast::children;
+#use neco-felis-compiler::ast::is_name;
+#use neco-felis-compiler::ast::names_equal;
+#use std_core::primitive::i32::i32_mul;
+#use neco-felis-compiler::ir::Instruction;
+#use neco-felis-compiler::ir::append;
+#use std_core::primitive::vec::vec_free;
+#use std_core::primitive::vec::vec_new;
+#use neco-felis-compiler::ir::Program;
 #use std_core::option::Option;
 #use std_core::primitive::bool::bool_not;
 #use std_core::primitive::bool::bool_or;
 #use std_core::primitive::i32::i32_add;
 #use std_core::primitive::i32::i32_eq;
-#use std_core::primitive::i32::i32_lt;
 #use std_core::primitive::i32::i32_sub;
-#use std_core::primitive::u8::u8_eq;
 #use std_core::result::Result;
 #use std_core::string::String;
-#use std_core::string::string_eq;
-#use std_core::string::string_free;
-#use std_core::string::string_get_u8;
-#use std_core::string::string_len;
-#use std_felis_parser::Declaration;
-#use std_felis_parser::FunctionDeclaration;
-#use std_felis_parser::Lexed;
-#use std_felis_parser::LexError;
-#use std_felis_parser::ParsedDeclaration;
+#use std_felis_parser::ParsedTerm;
 #use std_felis_parser::Span;
+#use std_felis_parser::TermErrorKind;
 #use std_felis_parser::TermKind;
-#use std_felis_parser::Token;
-#use std_felis_parser::TokenKind;
-#use std_felis_parser::declaration_error;
-#use std_felis_parser::declaration_free;
-#use std_felis_parser::declaration_root;
-#use std_felis_parser::declaration_term_node;
-#use std_felis_parser::lex;
-#use std_felis_parser::lexed_error;
-#use std_felis_parser::lexed_free;
-#use std_felis_parser::lexed_text;
-#use std_felis_parser::next_token;
-#use std_felis_parser::parse_declaration;
-
-// The checked program has one action: exit with this signed 32-bit status.
-#pub #struct Program : Type[0] {
-    #pub exit_status : i32,
-}
-
-#pub #type ErrorKind : Type[0] {
-    #pub lexical : ErrorKind,
-    #pub syntax : ErrorKind,
-    #pub entrypoint_name : ErrorKind,
-    #pub exit_literal : ErrorKind,
-}
-#pub #struct Diagnostic : Type[0] {
-    #pub kind : ErrorKind,
-    #pub byte_offset : i32,
-}
-
-#struct Cursor : Type[0] {
-    tokens : Lexed,
-    next : i32,
-    failure : Option i32,
-}
-
-#fn text_equals : (source : Lexed) -> (span : Span) -> (expected : StaticBytes) -> (Lexed, bool) {
-    #let Span {
-        source_id = _,
-        start = start,
-        end = end
-    }
-    = span;
-    #let length = static_bytes_len expected;
-    #if bool_not (i32_eq length (i32_sub end start)) { (source, false) } #else {
-        #let (source, text) = lexed_text source span;
-        #match text {
-            Option::none _ => (source, false),
-            Option::some _ text =>
-                {
-                    #let (text, equal) = #loop (text : String = text) (index : i32 = 0i32) {
-                        #if i32_eq index length {
-                            #break (text, true);
-                        };
-                        #let (text, byte) = string_get_u8 text index;
-                        #if bool_not (u8_eq byte (static_bytes_get expected index)) {
-                            #break (text, false);
-                        };
-                        #continue text (i32_add index 1i32);
-                    };
-                    string_free text;
-                    (source, equal)
-                },
-        }
-    }
-}
-
-// Records the first mismatch. With a required start, intervening trivia is rejected.
-#fn expect_at : (cursor : Cursor) -> (expected : StaticBytes) -> (required_start : i32) -> Cursor {
-    #let Cursor {
-        tokens = tokens,
-        next = next,
-        failure = failure
-    }
-    = cursor;
-    #let (tokens, next, failure) = #match failure {
-        Option::some _ _ => (tokens, next, failure),
-        Option::none _ =>
-            {
-                #let (tokens, next, token) = next_token tokens next;
-                #match token {
-                    Option::none _ => (tokens, next, Option::some i32 0i32),
-                    Option::some _ token =>
-                        {
-                            #let Token {
-                                kind = _,
-                                span = span
-                            }
-                            = token;
-                            #let Span {
-                                source_id = _,
-                                start = start,
-                                end = _
-                            }
-                            = span;
-                            #let (tokens, equal) = text_equals tokens span expected;
-                            #let failure = #if bool_or
-                                (i32_lt required_start 0i32)
-                                (i32_eq required_start start) {
-                                #if equal { Option::none i32 } #else { Option::some i32 start }
-                            } #else { Option::some i32 required_start };
-                            (tokens, next, failure)
-                        },
-                }
-            },
-    };
-    Cursor {
-        tokens = tokens,
-        next = next,
-        failure = failure
-    }
-}
-
-#fn expect : (cursor : Cursor) -> (expected : StaticBytes) -> Cursor {
-    expect_at cursor expected -1i32
-}
-
-// The explicit exit form uses the token cursor for use and let syntax.
-#fn parse_io_import : (cursor : Cursor) -> Cursor {
-    #let cursor = expect cursor "std_core";
-    #let cursor = expect cursor "::";
-    #let cursor = expect cursor "io";
-    #let cursor = expect cursor "::";
-    #let cursor = expect cursor "IO";
-    expect cursor ";"
-}
-
-#fn parse_exit_prefix : (cursor : Cursor) -> Cursor {
-    #let cursor = expect cursor ":";
-    #let cursor = expect cursor "(";
-    #let cursor = expect cursor ")";
-    #let cursor = expect cursor "#with";
-    #let cursor = expect cursor "IO";
-    #let cursor = expect cursor "{";
-    #let cursor = expect cursor "#let";
-    #let cursor = expect cursor "_";
-    #let cursor = expect cursor "<-";
-    #let cursor = expect cursor "IO";
-    #let cursor = expect cursor "::";
-    expect cursor "sys_exit"
-}
-
-#fn parse_unit_tail : (cursor : Cursor) -> Cursor {
-    #let cursor = expect cursor "(";
-    #let cursor = expect cursor ")";
-    #let cursor = expect cursor "}";
-    // EOF is the only empty token.
-    expect cursor ""
-}
-
-#fn parse_exit_tail : (cursor : Cursor) -> (number_end : i32) -> Cursor {
-    #let cursor = expect_at cursor "i32" number_end;
-    #let cursor = expect cursor ";";
-    parse_unit_tail cursor
-}
+#use std_felis_parser::TermNode;
+#use std_felis_parser::term_node;
+#use neco-felis-compiler::expressions::branch_value;
+#use neco-felis-compiler::expressions::compile_statements;
+#use neco-felis-compiler::expressions::BodyMode;
+#use neco-felis-compiler::expressions::output_body;
 
 #fn diagnostic : (kind : ErrorKind) -> (at : i32) -> Result Program Diagnostic {
     Result::err
@@ -188,60 +61,16 @@
 }
 
 #fn checked_exit : (status : i32) -> Result Program Diagnostic {
-    Result::ok
-        Program
-        Diagnostic
-        (
-            Program {
-                exit_status = status
-            }
-        )
+    Result::ok Program Diagnostic (neco-felis-compiler::ir::immediate status)
 }
 
-// The entrypoint directive ends at the first semicolon after the optional import.
-// Lexed token boundaries keep semicolons in comments/literals out of the split.
-#fn entrypoint_end : (tokens : Lexed) -> (index : i32) -> (end : i32) -> (Lexed, i32, i32) {
-    #loop (tokens : Lexed = tokens) (index : i32 = index) {
-        #let (tokens, next, token) = next_token tokens index;
-        #match token {
-            Option::none _ =>
-                {
-                    #break (tokens, index, end);
-                },
-            Option::some _ token =>
-                #match token.kind {
-                    TokenKind::semicolon =>
-                        {
-                            #break (tokens, next, token.span.end);
-                        },
-                    TokenKind::eof =>
-                        {
-                            #break (tokens, index, end);
-                        },
-                    _ =>
-                        {
-                            #continue tokens next;
-                        },
-                },
-        };
-    }
-}
-
-#fn source_span : (fragment : Span) -> (base : i32) -> Span {
-    Span {
-        source_id = 0i32,
-        start = i32_add base fragment.start,
-        end = i32_add base fragment.end
-    }
-}
-
-#fn unit_error : (owner : ParsedDeclaration) ->
+#fn unit_error : (owner : ParsedTerm) ->
     (index : i32) ->
     (allow_groups : bool) ->
     (fallback : i32) ->
-    (ParsedDeclaration, Option i32) {
-    #loop (owner : ParsedDeclaration = owner) (index : i32 = index) {
-        #let (owner, node) = declaration_term_node owner index;
+    (ParsedTerm, Option i32) {
+    #loop (owner : ParsedTerm = owner) (index : i32 = index) {
+        #let (owner, node) = term_node owner index;
         #match node {
             Option::none _ =>
                 {
@@ -274,385 +103,404 @@
     }
 }
 
-#fn pure_function_name : (owner : ParsedDeclaration) ->
-    (function : FunctionDeclaration) ->
-    (ParsedDeclaration, Result Span i32) {
-    #let (owner, error) = unit_error owner function.ty false function.body.start;
+#fn syntax : (at : i32) -> Result Program Diagnostic { diagnostic ErrorKind::syntax at }
+
+#fn check_exit : (tree : ParsedTerm) ->
+    (statements : TermNode) ->
+    (ParsedTerm, Result Program Diagnostic) {
+    #let initial = Code {
+        frame =
+            Frame {
+                iteration = outside (),
+                arity = 0i32,
+                output = Scalar::signed
+            },
+        kind = Scalar::signed,
+        names = vec_new i32 0i32,
+        program = neco-felis-compiler::ir::empty ()
+    };
+    #let (tree, code, error) = compile_statements tree initial statements BodyMode::entry;
+    #let Code {
+        frame = frame,
+        kind = kind,
+        names = names,
+        program = program
+    }
+    = code;
+    vec_free i32 names;
+    #match error {
+        Option::some _ error =>
+            {
+                neco-felis-compiler::ir::free program;
+                (tree, Result::err Program Diagnostic error)
+            },
+        _ => (tree, Result::ok Program Diagnostic program),
+    }
+}
+
+#fn check_function : (tree : ParsedTerm) ->
+    (entry : TermNode) ->
+    (item : TermNode) ->
+    (explicit : bool) ->
+    (ParsedTerm, Result Program Diagnostic) {
+    #let (tree, signature, body) = children tree item;
+    #let (signature, body) = #match (item.kind, signature, body) {
+        (TermKind::function_item, Option::some _ signature, Option::some _ body) =>
+            (signature, body),
+        _ =>
+            {
+                #return (tree, syntax item.span.start);
+            },
+    };
+    #let (tree, binder, effect) = children tree signature;
+    #let binder = #match binder {
+        Option::some _ binder => binder,
+        _ =>
+            {
+                #return (tree, syntax signature.span.start);
+            },
+    };
+    #let (tree, name, ty) = children tree binder;
+    #let (name, ty) = #match (name, ty) {
+        (Option::some _ name, Option::some _ ty) => (name, ty),
+        _ =>
+            {
+                #return (tree, syntax binder.span.start);
+            },
+    };
+    #let (tree, equal) = names_equal tree entry.span name.span;
+    #if bool_not equal {
+        #return (tree, diagnostic ErrorKind::entrypoint_name name.span.start);
+    };
+    #match ty.kind {
+        TermKind::unit => (),
+        _ =>
+            {
+                #return (tree, syntax ty.span.start);
+            },
+    };
+    #let (tree, explicit) = #match effect {
+        Option::some _ effect =>
+            {
+                #let (tree, io) = is_name tree effect "IO";
+                #if bool_or (bool_not explicit) (bool_not io) {
+                    #return (tree, syntax effect.span.start);
+                };
+                (tree, true)
+            },
+        Option::none _ => (tree, false),
+    };
+    #let (tree, statements) = child tree body.left;
+    #match statements {
+        Option::some _ list =>
+            {
+                #if bool_not explicit {
+                    #return (tree, syntax list.span.start);
+                };
+            },
+        _ => (),
+    };
+    #let close = i32_sub body.span.end 1i32;
+    #let tail = #match body.right {
+        Option::some _ tail => tail,
+        _ =>
+            {
+                #return (tree, syntax close);
+            },
+    };
+    #let (tree, error) = unit_error tree tail (bool_not explicit) close;
     #match error {
         Option::some _ at =>
             {
-                #return (owner, Result::err Span i32 at);
+                #return (tree, syntax at);
             },
-        Option::none _ => (),
+        _ => (),
     };
-    #match function.effect {
-        Option::some _ effect =>
-            {
-                #return (owner, Result::err Span i32 effect.start);
-            },
-        Option::none _ => (),
-    };
-    #let (owner, error) = #match function.tail {
-        Option::some _ index => unit_error owner index true function.body.start,
-        Option::none _ => (owner, Option::some i32 (i32_sub function.body.end 1i32)),
-    };
-    #let result = #match error {
-        Option::some _ at => Result::err Span i32 at,
-        Option::none _ => Result::ok Span i32 function.name,
-    };
-    (owner, result)
-}
-
-#fn declaration_name : (owner : ParsedDeclaration) ->
-    (entrypoint : bool) ->
-    (ParsedDeclaration, Result Span i32) {
-    #let (owner, root) = declaration_root owner;
-    #match root {
-        Option::none _ =>
-            {
-                #let (owner, error) = declaration_error owner;
-                #let at = #match error {
-                    Option::some _ error => error.span.start,
-                    Option::none _ => 0i32,
-                };
-                (owner, Result::err Span i32 at)
-            },
-        Option::some _ root =>
-            #match root {
-                Declaration::entrypoint entry =>
-                    {
-                        #let result = #if entrypoint { Result::ok Span i32 entry.name } #else {
-                            Result::err Span i32 entry.span.start
-                        };
-                        (owner, result)
-                    },
-                Declaration::function function =>
-                    {
-                        #if entrypoint { (owner, Result::err Span i32 function.span.start) } #else {
-                            pure_function_name owner function
-                        }
-                    },
-            },
+    #match statements {
+        Option::some _ list => check_exit tree list,
+        Option::none _ => #if explicit { (tree, syntax close) } #else { (tree, checked_exit 0i32) },
     }
 }
 
-#fn parse_fragment_name : (tokens : Lexed) ->
-    (start : i32) ->
-    (end : i32) ->
-    (entrypoint : bool) ->
-    (Lexed, Result Span i32) {
-    #let (tokens, text) = lexed_text
-        tokens
-        (
-            Span {
-                source_id = 0i32,
-                start = start,
-                end = end
-            }
-        );
-    #match text {
-        Option::none _ => (tokens, Result::err Span i32 start),
-        Option::some _ text =>
-            {
-                #let (owner, result) = declaration_name (parse_declaration 1i32 text) entrypoint;
-                declaration_free owner;
-                #let result = #match result {
-                    Result::err _ _ at => Result::err Span i32 (i32_add start at),
-                    Result::ok _ _ span => Result::ok Span i32 (source_span span start),
-                };
-                (tokens, result)
+#fn compile_helper : (tree : ParsedTerm) ->
+    (program : Program) ->
+    (f : Function) ->
+    (ParsedTerm, Program, Option Diagnostic) {
+    #let initial = Code {
+        frame =
+            Frame {
+                iteration = outside (),
+                arity = f.arity,
+                output = f.output
             },
-    }
-}
-
-#fn names_equal : (tokens : Lexed) -> (entry : Span) -> (function : Span) -> (Lexed, bool) {
-    #let (tokens, entry) = lexed_text tokens entry;
-    #match entry {
-        Option::none _ => (tokens, false),
-        Option::some _ entry =>
+        kind = Scalar::signed,
+        names = vec_new i32 0i32,
+        program = append program (Instruction::label (i32_mul f.id 2i32))
+    };
+    #let (tree, code, error) = #loop
+        (tree : ParsedTerm = tree)
+        (code : Code = initial)
+        (ty : TermNode = f.signature)
+        (i : i32 = 0i32)
+    {
+        #if i32_eq i f.arity {
+            #break (tree, code, Option::none Diagnostic);
+        };
+        #let (tree, param) = parameter tree ty;
+        #let param = #match param {
+            Option::some _ param => param,
+            _ =>
+                {
+                    #break (tree, code, bad ty.span.start);
+                },
+        };
+        #let (tree, code, existing) = lookup tree code param.span;
+        #if bool_not (i32_eq existing -1i32) {
+            #break (tree, code, bad param.span.start);
+        };
+        #let code = bind (typed code param.kind) param.index;
+        #continue tree code param.next (i32_add i 1i32);
+    };
+    #match error {
+        Option::some _ _ =>
             {
-                #let (tokens, function) = lexed_text tokens function;
-                #match function {
-                    Option::none _ =>
-                        {
-                            string_free entry;
-                            (tokens, false)
-                        },
-                    Option::some _ function =>
-                        {
-                            #let (entry, function, equal) = string_eq entry function;
-                            string_free entry;
-                            string_free function;
-                            (tokens, equal)
-                        },
+                #let Code {
+                    frame = frame,
+                    kind = ty,
+                    names = names,
+                    program = program
                 }
+                = code;
+                vec_free i32 names;
+                #return (tree, program, error);
             },
+        _ => (),
+    };
+    // CALL pushes a return address above the arguments.
+    #let code = push (bind code -1i32) (Instruction::frame f.arity);
+    #let (tree, code, error) = #if f.io { output_body tree code f.body } #else {
+        branch_value tree code f.body
+    };
+    #let (code, error) = expect_type code error f.output f.body.span.start;
+    #let Code {
+        frame = frame,
+        kind = ty,
+        names = names,
+        program = program
     }
+    = code;
+    vec_free i32 names;
+    (tree, append program (Instruction::ret f.arity), error)
 }
 
-#fn name_mismatch : (name : Span) -> Result Program Diagnostic {
-    diagnostic ErrorKind::entrypoint_name name.start
-}
-
-#fn check_pure_entrypoint : (tokens : Lexed) ->
+#fn helpers : (tree : ParsedTerm) ->
+    (program : Program) ->
+    (io_import : bool) ->
     (entry : Span) ->
-    (start : i32) ->
-    (end : i32) ->
-    Result Program Diagnostic {
-    #let (tokens, function) = parse_fragment_name tokens start end false;
-    #match function {
-        Result::err _ _ at =>
-            {
-                lexed_free tokens;
-                diagnostic ErrorKind::syntax at
-            },
-        Result::ok _ _ name =>
-            {
-                #let (tokens, equal) = names_equal tokens entry name;
-                lexed_free tokens;
-                #if equal { checked_exit 0i32 } #else { name_mismatch name }
-            },
+    (ParsedTerm, Result Program Diagnostic) {
+    #let (tree, link) = first_link tree;
+    #loop
+        (tree : ParsedTerm = tree)
+        (program : Program = program)
+        (link : Option i32 = link)
+        (id : i32 = 0i32)
+    {
+        #let (tree, node) = child tree link;
+        #let node = #match node {
+            Option::some _ node => node,
+            _ =>
+                {
+                    #break (tree, Result::ok Program Diagnostic program);
+                },
+        };
+        #let (tree, item) = child tree node.right;
+        #let item = #match item {
+            Option::some _ item => item,
+            _ =>
+                {
+                    #break (tree, Result::ok Program Diagnostic program);
+                },
+        };
+        #let (tree, info) = inspect tree item id;
+        #let f = #match info {
+            Option::some _ f => f,
+            _ =>
+                {
+                    #continue tree program node.left id;
+                },
+        };
+        #if f.io {
+            #if bool_not io_import {
+                neco-felis-compiler::ir::free program;
+                #break (tree, syntax f.identifier.span.start);
+            };
+        };
+        #let (tree, conflict) = names_equal tree entry f.identifier.span;
+        #let (tree, found) = find tree f.identifier.span;
+        #let unique = #match found {
+            Option::some _ other => i32_eq other.id id,
+            _ => false,
+        };
+        #let (tree, reserved) = neco-felis-compiler::builtins::reserved tree f.identifier;
+        #if bool_or reserved (bool_or conflict (bool_not unique)) {
+            neco-felis-compiler::ir::free program;
+            #break (tree, syntax f.identifier.span.start);
+        };
+        #let (tree, program, error) = compile_helper tree program f;
+        #match error {
+            Option::some _ error =>
+                {
+                    neco-felis-compiler::ir::free program;
+                    #break (tree, Result::err Program Diagnostic error);
+                },
+            _ => (),
+        };
+        #continue tree program node.left (i32_add id 1i32);
     }
 }
 
-#fn check_exit_literal : (tokens : Lexed) -> (span : Span) -> Result Program Diagnostic {
-    #let Span {
-        source_id = _,
-        start = start,
-        end = end
-    }
-    = span;
-    #let (tokens, text) = lexed_text tokens span;
-    lexed_free tokens;
-    #match text {
-        Option::none _ => diagnostic ErrorKind::exit_literal start,
-        Option::some _ text =>
-            {
-                #let (text, checked) = parse_i32_decimal text 0i32 (i32_sub end start);
-                string_free text;
-                #match checked {
-                    Result::err _ _ _ => diagnostic ErrorKind::exit_literal start,
-                    Result::ok _ _ status => checked_exit status,
-                }
-            },
-    }
-}
-
-#fn finish_exit : (cursor : Cursor) -> Result Program Diagnostic {
-    #let Cursor {
-        tokens = tokens,
-        next = next,
-        failure = failure
-    }
-    = cursor;
-    #match failure {
-        Option::some _ at =>
-            {
-                lexed_free tokens;
-                diagnostic ErrorKind::syntax at
-            },
-        Option::none _ =>
-            {
-                #let (tokens, next, token) = next_token tokens next;
-                #match token {
-                    Option::none _ =>
-                        {
-                            lexed_free tokens;
-                            diagnostic ErrorKind::syntax 0i32
-                        },
-                    Option::some _ token =>
-                        {
-                            #let Token {
-                                kind = kind,
-                                span = span
-                            }
-                            = token;
-                            #let Span {
-                                source_id = _,
-                                start = start,
-                                end = end
-                            }
-                            = span;
-                            #match kind {
-                                TokenKind::number_literal =>
-                                    {
-                                        #let tail = parse_exit_tail
-                                            (
-                                                Cursor {
-                                                    tokens = tokens,
-                                                    next = next,
-                                                    failure = Option::none i32
-                                                }
-                                            )
-                                            end;
-                                        #let Cursor {
-                                            tokens = tokens,
-                                            next = _,
-                                            failure = failure
-                                        }
-                                        = tail;
-                                        #match failure {
-                                            Option::some _ at =>
-                                                {
-                                                    lexed_free tokens;
-                                                    diagnostic ErrorKind::syntax at
-                                                },
-                                            Option::none _ => check_exit_literal tokens span,
-                                        }
-                                    },
-                                _ =>
-                                    {
-                                        lexed_free tokens;
-                                        diagnostic ErrorKind::exit_literal start
-                                    },
-                            }
-                        },
-                }
-            },
-    }
-}
-
-#fn check_explicit_entrypoint : (tokens : Lexed) ->
-    (index : i32) ->
-    (entry : Span) ->
-    Result Program Diagnostic {
-    #let Cursor {
-        tokens = tokens,
-        next = next,
-        failure = failure
-    }
-    = expect
-        (
-            Cursor {
-                tokens = tokens,
-                next = index,
-                failure = Option::none i32
-            }
-        )
-        "#fn";
-    #match failure {
-        Option::some _ at =>
-            {
-                lexed_free tokens;
-                #return (diagnostic ErrorKind::syntax at);
-            },
-        Option::none _ => (),
-    };
-    #let (tokens, next, token) = next_token tokens next;
-    #let token = #match token {
-        Option::none _ =>
-            {
-                lexed_free tokens;
-                #return (diagnostic ErrorKind::syntax 0i32);
-            },
-        Option::some _ token => token,
-    };
-    #match token.kind {
-        TokenKind::identifier => (),
-        _ =>
-            {
-                lexed_free tokens;
-                #return (diagnostic ErrorKind::syntax token.span.start);
-            },
-    };
-    #let name = token.span;
-    #let (tokens, equal) = names_equal tokens entry name;
-    #if bool_not equal {
-        lexed_free tokens;
-        #return (name_mismatch name);
-    };
-    #let cursor = Cursor {
-        tokens = tokens,
-        next = next,
-        failure = Option::none i32
-    };
-    finish_exit (parse_exit_prefix cursor)
-}
-
-#fn parse_entrypoint : (tokens : Lexed) -> (end : i32) -> Result Program Diagnostic {
-    #let (tokens, next, token) = next_token tokens 0i32;
-    #let (tokens, has_import) = #match token {
-        Option::none _ => (tokens, false),
-        Option::some _ token =>
-            {
-                #let Token {
-                    kind = _,
-                    span = span
-                }
-                = token;
-                text_equals tokens span "#use"
-            },
-    };
-    #let Cursor {
-        tokens = tokens,
-        next = index,
-        failure = failure
-    }
-    = #if has_import {
-        parse_io_import
-            (
-                Cursor {
-                    tokens = tokens,
-                    next = next,
-                    failure = Option::none i32
-                }
-            )
-    } #else {
-        Cursor {
-            tokens = tokens,
-            next = 0i32,
-            failure = Option::none i32
+// Scan the complete file before lowering. Only scalar functions receive
+// helper ids, including unit-returning IO helpers. The remaining function
+// must match the directive.
+#fn check_file : (tree : ParsedTerm) ->
+    (file : TermNode) ->
+    (ParsedTerm, Result Program Diagnostic) {
+    #let (tree, entry, main, explicit, error) = #loop
+        (tree : ParsedTerm = tree)
+        (link : Option i32 = file.left)
+        (entry : Option TermNode = Option::none TermNode)
+        (main : Option TermNode = Option::none TermNode)
+        (explicit : bool = false)
+        (error : Option i32 = Option::none i32)
+    {
+        #let (tree, node) = child tree link;
+        #let node = #match node {
+            Option::some _ node => node,
+            _ =>
+                {
+                    #break (tree, entry, main, explicit, error);
+                },
+        };
+        #let (tree, item) = child tree node.right;
+        #let item = #match item {
+            Option::some _ item => item,
+            _ =>
+                {
+                    #break (tree, entry, main, explicit, Option::some i32 node.span.start);
+                },
+        };
+        #let (tree, inner) = unwrapped tree item;
+        #match inner.kind {
+            TermKind::use_item =>
+                {
+                    #let (tree, kind) = import_kind tree inner;
+                    #match kind {
+                        Option::some _ io =>
+                            {
+                                #continue tree node.left entry main (bool_or explicit io) error;
+                            },
+                        _ =>
+                            {
+                                #continue
+                                    tree
+                                    node.left
+                                    entry
+                                    main
+                                    explicit
+                                    (Option::some i32 item.span.start);
+                            },
+                    }
+                },
+            TermKind::entrypoint_item =>
+                {
+                    #let error = #match entry {
+                        Option::some _ duplicate => Option::some i32 duplicate.span.start,
+                        _ => error,
+                    };
+                    #continue tree node.left (Option::some TermNode inner) main explicit error;
+                },
+            TermKind::function_item =>
+                {
+                    #let (tree, info) = inspect tree inner 0i32;
+                    #match info {
+                        Option::some _ _ =>
+                            {
+                                #continue tree node.left entry main explicit error;
+                            },
+                        _ => (),
+                    };
+                    #let error = #match main {
+                        Option::some _ extra => Option::some i32 extra.span.start,
+                        _ => error,
+                    };
+                    #continue tree node.left entry (Option::some TermNode inner) explicit error;
+                },
+            _ =>
+                {
+                    #continue tree node.left entry main explicit (Option::some i32 item.span.start);
+                },
         }
     };
-    #match failure {
+    #match error {
         Option::some _ at =>
             {
-                lexed_free tokens;
-                #return (diagnostic ErrorKind::syntax at);
+                #return (tree, syntax at);
             },
-        Option::none _ => (),
+        _ => (),
     };
-    #let (tokens, _, first) = next_token tokens index;
-    #let start = #match first {
-        Option::none _ => end,
-        Option::some _ token => token.span.start,
-    };
-    #let (tokens, next, split) = entrypoint_end tokens index end;
-    #let (tokens, entry) = parse_fragment_name tokens start split true;
-    #let entry = #match entry {
-        Result::err _ _ at =>
+    #let (directive, item) = #match (entry, main) {
+        (Option::some _ directive, Option::some _ item) => (directive, item),
+        _ =>
             {
-                lexed_free tokens;
-                #return (diagnostic ErrorKind::syntax at);
+                #return (tree, syntax file.span.end);
             },
-        Result::ok _ _ name => name,
     };
-    #if has_import { check_explicit_entrypoint tokens next entry } #else {
-        check_pure_entrypoint tokens entry split end
+    #let (tree, entry) = child tree directive.left;
+    #let entry = #match entry {
+        Option::some _ entry => entry,
+        _ =>
+            {
+                #return (tree, syntax directive.span.start);
+            },
+    };
+    #let (tree, result) = check_function tree entry item explicit;
+    #match result {
+        Result::err _ _ error => (tree, Result::err Program Diagnostic error),
+        Result::ok _ _ program =>
+            helpers tree (append program Instruction::exit) explicit entry.span,
     }
 }
 
 #pub #fn parse_and_check : (source : String) -> Result Program Diagnostic {
-    #let (source, end) = string_len source;
-    #let tokens = lex 0i32 source;
-    #let (tokens, error) = lexed_error tokens;
+    #let tree = std_felis_parser::parse_file 0i32 source;
+    #let (tree, error) = std_felis_parser::term_error tree;
     #match error {
         Option::some _ error =>
             {
-                #let LexError {
-                    kind = _,
-                    span = span
-                }
-                = error;
-                #let Span {
-                    source_id = _,
-                    start = start,
-                    end = _
-                }
-                = span;
-                lexed_free tokens;
-                diagnostic ErrorKind::lexical start
+                std_felis_parser::term_free tree;
+                #let kind = #match error.kind {
+                    TermErrorKind::lexical_error => ErrorKind::lexical,
+                    _ => ErrorKind::syntax,
+                };
+                #return (diagnostic kind error.span.start);
             },
-        Option::none _ => parse_entrypoint tokens end,
-    }
+        _ => (),
+    };
+    #let (tree, excessive) = neco-felis-compiler::limits::excessive_depth tree;
+    #match excessive {
+        Option::some _ at =>
+            {
+                std_felis_parser::term_free tree;
+                #return (diagnostic ErrorKind::lowering_limit at);
+            },
+        _ => (),
+    };
+    #let (tree, root) = std_felis_parser::term_root tree;
+    #let (tree, file) = child tree root;
+    #let (tree, result) = #match file {
+        Option::some _ file => check_file tree file,
+        _ => (tree, syntax 0i32),
+    };
+    std_felis_parser::term_free tree;
+    result
 }

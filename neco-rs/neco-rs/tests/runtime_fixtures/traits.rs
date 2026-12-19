@@ -9,25 +9,23 @@ fn trait_contracts_have_no_runtime_artifacts_in_both_startups() {
         symlink(repo_root().join("std"), temp.join("std")).unwrap();
         let package = temp.join("package");
         fs::create_dir_all(package.join("src")).unwrap();
-        let fixture = repo_root().join("tests/testcases/trait-declarations");
-        let manifest = fs::read_to_string(fixture.join("neco-package.json")).unwrap();
         fs::write(
             package.join("neco-package.json"),
-            manifest.replacen(
-                "{",
-                &format!("{{\n    \"native-link-mode\": \"{mode}\","),
-                1,
-            ),
-        )
-        .unwrap();
-        for source in ["main.fe", "contracts.fe", "facade.fe", "foreign.fe"] {
-            fs::copy(
-                fixture.join("src").join(source),
-                package.join("src").join(source),
-            )
-            .unwrap();
-        }
+            format!(r#"{{"name":"trait-declarations","native-link-mode":"{mode}","felis-bin-entrypoints":["src/main.fe"]}}"#),
+        ).unwrap();
+        // Keep the package identity and module paths identical for both builds.
+        let install = |name: &str| {
+            let src = repo_root().join("tests/testcases").join(name).join("src");
+            for file in ["main.fe", "contracts.fe", "facade.fe", "foreign.fe"] {
+                fs::copy(src.join(file), package.join("src").join(file)).unwrap();
+            }
+        };
+        install("trait-declarations");
         let api = compile_fixture(&package, "main");
+        let kernel = package.join(".neco/kernel.ptx");
+        let ptx = fs::read(&kernel).unwrap();
+        assert!(!ptx.is_empty());
+        fs::remove_file(&kernel).unwrap();
         let cli = temp.join("cli/trait-declarations");
         assert_eq!(
             neco_rs::run_cli(vec![
@@ -41,48 +39,23 @@ fn trait_contracts_have_no_runtime_artifacts_in_both_startups() {
             0
         );
         let bytes = fs::read(&api).unwrap();
-        let ptx = fs::read(package.join(".neco/kernel.ptx")).unwrap();
-        assert!(!ptx.is_empty());
         assert_eq!(bytes, fs::read(&cli).unwrap());
-        assert_eq!(ptx, fs::read(package.join(".neco/kernel.ptx")).unwrap());
+        assert_eq!(ptx, fs::read(&kernel).unwrap());
         for binary in [&api, &cli] {
             let output = Command::new(binary).output().unwrap();
             assert_eq!(output.status.code(), Some(37));
             assert!(output.stdout.is_empty() && output.stderr.is_empty());
         }
         cleanup_fixture_binary(&api);
-        // Remove only compile-time contracts and imports. Ordinary function,
-        // local shadowing, nominal type and module declarations stay the same.
-        for source in ["main.fe", "contracts.fe", "facade.fe", "foreign.fe"] {
-            let path = package.join("src").join(source);
-            let text = fs::read_to_string(&path).unwrap();
-            fs::write(
-                path,
-                text.lines()
-                    .filter(|line| {
-                        !line.contains("#trait ")
-                            && !line.contains("::Duplicate;")
-                            && !line.contains("::Inspect;")
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n")
-                    + "\n",
-            )
-            .unwrap();
-        }
-        // Keep the otherwise empty facade a syntactically valid source file.
-        fs::write(
-            package.join("src/facade.fe"),
-            "#use std_core::primitive::i32::i32;\n",
-        )
-        .unwrap();
+        fs::remove_file(&kernel).unwrap();
+        install("trait-declarations-plain");
         let plain = compile_fixture(&package, "main");
         assert_eq!(
             bytes,
             fs::read(&plain).unwrap(),
             "contracts changed runtime ELF in {mode}"
         );
-        assert_eq!(ptx, fs::read(package.join(".neco/kernel.ptx")).unwrap());
+        assert_eq!(ptx, fs::read(&kernel).unwrap());
         cleanup_fixture_binary(&plain);
         fs::remove_dir_all(temp).unwrap();
     }

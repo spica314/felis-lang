@@ -11,8 +11,6 @@
 #use std_core::primitive::i32::i32_from_u8;
 #use std_core::primitive::u8::u8;
 #use std_core::primitive::u8::u8_from_i32;
-#use std_core::primitive::bool::true;
-#use std_core::primitive::bool::false;
 #use std_core::primitive::bool::bool_and;
 #use std_core::primitive::bool::bool_not;
 #use std_core::primitive::array::ArrayVL;
@@ -21,12 +19,7 @@
 #use std_core::primitive::array::array_set;
 #use std_core::primitive::array::array_free;
 #use std_core::io::IO;
-#use std_core::result::Result;
 #use std_core::string::String;
-#use std_core::string::string_free;
-#use std_core::path::pathbuf_new;
-#use std_core::path::pathbuf_push;
-#use std_core::path::pathbuf_free;
 #use std_core::utf8::utf8_next;
 #use std_json::json_cursor_bytes;
 #use plamo-tokenizer::io::read_bytes;
@@ -274,39 +267,7 @@
     }
 }
 
-#fn save : (path : String) -> (out : ArrayVL u8) -> (n : i32) -> () #with IO {
-    #let (p, path) = pathbuf_push (pathbuf_new 4096i32) path;
-    string_free path;
-    // Linux O_WRONLY | O_CREAT | O_EXCL, mode 0600.
-    #let (p, opened) <- IO::sys_open p 193i32 384i32;
-    pathbuf_free p;
-    #let fd <- #match opened {
-        Result::ok _ _ fd => fd,
-        Result::err _ _ code =>
-            {
-                #let _ <- IO::panic "cannot create PLT2 output (requires a new path)\n";
-            },
-    };
-    #let (fd, out, written) <- IO::sys_write fd out n;
-    array_free out;
-    #let closed <- IO::sys_close fd;
-    #let ok = #match closed {
-        Result::ok _ _ unit => true,
-        Result::err _ _ code => false,
-    };
-    #if bool_not (bool_and ok (i32_eq n written)) {
-        #let _ <- IO::panic "incomplete PLT2 output\n";
-    };
-    ()
-}
-
-#entrypoint main;
-#fn main : () #with IO {
-    #let argc <- IO::argc ();
-    #if bool_not (i32_eq argc 3i32) {
-        #let _ <- IO::panic "usage: plamo-prepare-tokenizer TOKENIZER.jsonl NEW.plt2\n";
-    };
-    #let path <- IO::arg 1i32;
+#pub #fn compile_jsonl : (path : String) -> (ArrayVL u8, i32) #with IO {
     #let size = 3526723i32;
     #let (data, n) <- read_bytes path size;
     #if bool_not (i32_eq n size) {
@@ -341,7 +302,5 @@
     #if bool_not ok {
         #let _ <- IO::panic "unexpected PLT2 SHA-256\n";
     };
-    #let output <- IO::arg 2i32;
-    #let _ <- save output out length;
-    ()
+    (out, length)
 }

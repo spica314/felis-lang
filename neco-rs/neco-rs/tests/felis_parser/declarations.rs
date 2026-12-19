@@ -1,5 +1,7 @@
 use super::{Temp, compile_path_to_elf, fs, literal, root, term_oracle};
-use neco_rs_parser::{Item, Span, lossless::LosslessSource};
+use neco_rs_parser::{
+    BindingPattern, Item, LetOperator, Span, Statement, lossless::LosslessSource,
+};
 use std::{fmt::Write, process::Command};
 
 const PROBE: &str = r#"
@@ -50,17 +52,18 @@ const PROBE: &str = r#"
  };
  owner
 }
-#fn check_function : (owner : ParsedDeclaration) -> (decl_span : (i32, i32)) -> (name_span : (i32, i32)) -> (pub_span : (i32, i32)) -> (effect_span : (i32, i32)) -> (body_span : (i32, i32)) -> (roots : (i32, i32)) -> ParsedDeclaration #with IO {
+#fn check_function : (owner : ParsedDeclaration) -> (decl_span : (i32, i32)) -> (name_span : (i32, i32)) -> (pub_span : (i32, i32)) -> (effect_span : (i32, i32)) -> (body_span : (i32, i32)) -> (roots : (i32, i32, i32)) -> ParsedDeclaration #with IO {
  #let (owner, root) = std_felis_parser::declaration_root owner;
  #match root {
   Option::some _ (Declaration::function value) => {
-   #let FunctionDeclaration { span = span, visibility = visibility, name = name, ty = ty, effect = effect, body = body, tail = tail } = value;
+   #let FunctionDeclaration { span = span, visibility = visibility, name = name, ty = ty, effect = effect, body = body, statements = statements, tail = tail } = value;
    check_span span decl_span;
    check_span name name_span;
    check_optional_span visibility pub_span;
    check_optional_span effect effect_span;
    check_span body body_span;
-   #let (ty_root, tail_root) = roots;
+   #let (ty_root, statements_root, tail_root) = roots;
+   require (i32_eq (index_value statements) statements_root);
    require (bool_and (i32_eq ty ty_root) (i32_eq (index_value tail) tail_root));
   },
   _ => { require false; },
@@ -73,6 +76,61 @@ const PROBE: &str = r#"
  TermKind::arrow => 7i32, TermKind::binder => 8i32, TermKind::tuple => 9i32,
  TermKind::string_literal => 10i32, TermKind::char_literal => 11i32, TermKind::package_root => 12i32,
  TermKind::field_access => 13i32, TermKind::method_call => 14i32, TermKind::forall => 15i32,
+ TermKind::wildcard => 16i32,
+ TermKind::let_binding => 17i32,
+ TermKind::effect_binding => 18i32,
+ TermKind::expression_statement => 19i32,
+ TermKind::statements => 20i32,
+ TermKind::block => 21i32,
+ TermKind::branches => 22i32,
+ TermKind::conditional => 23i32,
+ TermKind::return_statement => 24i32,
+ TermKind::break_statement => 25i32,
+ TermKind::continue_statement => 26i32,
+ TermKind::arguments => 27i32,
+ TermKind::loop_parameter => 28i32,
+ TermKind::parameters => 29i32,
+ TermKind::loop_expression => 30i32,
+ TermKind::constructor_pattern => 31i32,
+ TermKind::field => 32i32,
+ TermKind::fields => 33i32,
+ TermKind::struct_pattern => 34i32,
+ TermKind::struct_literal => 35i32,
+ TermKind::guarded_pattern => 36i32,
+ TermKind::match_arm => 37i32,
+ TermKind::arms => 38i32,
+ TermKind::match_expression => 39i32,
+ TermKind::source_file => 40i32,
+ TermKind::items => 41i32,
+ TermKind::public_item => 42i32,
+ TermKind::use_item => 43i32,
+ TermKind::module_item => 44i32,
+ TermKind::entrypoint_item => 45i32,
+ TermKind::function_item => 46i32,
+ TermKind::signature => 47i32,
+ TermKind::struct_item => 48i32,
+ TermKind::type_item => 49i32,
+ TermKind::members => 50i32,
+ TermKind::builtin_item => 51i32,
+ TermKind::alias_item => 52i32,
+ TermKind::trait_item => 53i32,
+ TermKind::impl_item => 54i32,
+ TermKind::trait_target => 55i32,
+ TermKind::constrained => 56i32,
+ TermKind::impl_parameters => 57i32,
+ TermKind::parameterized => 58i32,
+ TermKind::ptx_item => 59i32,
+ TermKind::ptx_names => 60i32,
+ TermKind::ptx_options => 61i32,
+ TermKind::prop_item => 62i32,
+ TermKind::theorem_item => 63i32,
+ TermKind::model_item => 64i32,
+ TermKind::model_init => 65i32,
+ TermKind::model_action => 66i32,
+ TermKind::model_invariant => 67i32,
+ TermKind::model_terminal => 68i32,
+ TermKind::guarded_action => 69i32,
+ TermKind::partial_arrow => 70i32,
 } }
 #fn check_node : (owner : ParsedDeclaration) -> (index : i32) -> (shape : (i32, i32, i32)) -> (spelling : StaticBytes) -> ParsedDeclaration #with IO {
  #let (owner, node) = std_felis_parser::declaration_term_node owner index;
@@ -151,13 +209,48 @@ fn compare_item(probe: &mut String, case: usize, text: &str) {
         Item::Function(function) => {
             assert!(function.name.suffixes.is_empty());
             assert!(function.requirements.is_empty());
-            assert!(function.body.statements.is_empty());
+
             let body = function.body.span.unwrap();
             let whole = Span {
                 start: first,
                 end: body.end,
             };
             let ty = term_oracle(&function.ty, &mut nodes);
+            let mut statements = -1;
+            for (statement, span) in function
+                .body
+                .statements
+                .iter()
+                .zip(&function.body.statement_spans)
+            {
+                let (tag, left, right) = match statement {
+                    Statement::Let(binding) => {
+                        assert!(binding.inferred);
+                        let pattern = nodes.len() as i32;
+                        nodes.push(match &binding.binder {
+                            BindingPattern::Name(name) => (1, -1, -1, name.clone()),
+                            BindingPattern::Wildcard => (16, -1, -1, "_".into()),
+                            _ => panic!(),
+                        });
+                        let value = term_oracle(&binding.value, &mut nodes);
+                        let tag = match binding.operator {
+                            LetOperator::Equals => 17,
+                            LetOperator::LeftArrow => 18,
+                        };
+                        (tag, pattern, value)
+                    }
+                    Statement::Expression(value) => (19, term_oracle(value, &mut nodes), -1),
+                    _ => panic!(),
+                };
+                let index = nodes.len() as i32;
+                let span = span.unwrap();
+                let spelling = text[parsed.source().byte_offset(span.start).unwrap()
+                    ..parsed.source().byte_offset(span.end).unwrap()]
+                    .to_owned();
+                nodes.push((tag, left, right, spelling));
+                nodes.push((20, statements, index, String::new()));
+                statements = index + 1;
+            }
             let tail = function
                 .body
                 .tail
@@ -165,7 +258,7 @@ fn compare_item(probe: &mut String, case: usize, text: &str) {
                 .map_or(-1, |term| term_oracle(term, &mut nodes));
             writeln!(
                 probe,
-                "#let owner <- check_function owner {} {} {} {} {} ({ty}i32, {tail}i32);",
+                "#let owner <- check_function owner {} {} {} {} {} ({ty}i32, {statements}i32, {tail}i32);",
                 span_literal(&parsed, Some(whole)),
                 span_literal(&parsed, function.name.span),
                 span_literal(&parsed, function.token_keyword_pub.as_ref().map(|t| t.span)),
@@ -213,7 +306,11 @@ fn felis_declaration_fragments_match_rust_ast() {
     let stage_one = root().join("neco-felis/tests/fixtures");
     let unit = fs::read_to_string(stage_one.join("unit.fe")).unwrap();
     let (entry, function) = unit.split_at(unit.find(';').unwrap() + 1);
+    let exit = fs::read_to_string(stage_one.join("exit-37.fe")).unwrap();
     let accepted = [
+        &exit[exit.find("#fn").unwrap()..],
+        "#fn f : () { a; }",
+        "#fn f : () { #let x = 10i32; #let y = 32i32; #let z = i32_add x y; #let _ <- IO::sys_exit z; () }",
         " \t#entrypoint /*猫*/ main ; // trailing\r\n",
         "#fn empty : () { /* empty */ }",
         entry,
@@ -246,23 +343,25 @@ fn felis_declaration_fragments_match_rust_ast() {
         "#fn f : () ;",
         "#fn f : () { f",
         "#fn f : () { a, }",
+        "#fn f : () { #let x = 1 }",
+        "#fn f : () { #let x y; }",
+        "#fn f : () { #let _ <- ; }",
+        "#fn f : () { #if ok { x } }",
+        "#fn f : () { #return; }",
+        "#fn f : () { #loop (i : A) {} }",
         "#fn f : () { \"bad\\q\" }",
     ] {
         assert!(neco_rs_parser::parse_source(text).is_err(), "{text:?}");
         writeln!(probe, "reject {};", literal(text)).unwrap();
     }
-    let exit = fs::read_to_string(stage_one.join("exit-37.fe")).unwrap();
     for text in [
         "",
         unit.as_str(),
         exit.as_str(),
-        &exit[exit.find("#fn").unwrap()..],
         "#fn f : () {} #fn g : () {}",
         "#use a;",
         "#fn f[T] : () {}",
         "#fn f : () #requires Trait T {}",
-        "#fn f : () { a; }",
-        "#fn f : () { A { x = a } }",
     ] {
         let parsed = neco_rs_parser::parse_source(text);
         assert!(parsed.is_ok(), "{text:?}: {parsed:?}");

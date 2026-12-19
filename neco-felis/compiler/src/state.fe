@@ -1,0 +1,400 @@
+#use neco-felis-compiler::ast::names_equal;
+#use std_core::primitive::i32::i32_mul;
+#use std_core::primitive::i32::i32_div;
+#use std_core::primitive::i32::i32_mod;
+#use std_core::primitive::vec::vec_arrayvl;
+#use std_core::primitive::vec::vec_from_arrayvl;
+#use neco-felis-compiler::ir::Instruction;
+#use neco-felis-compiler::ir::append;
+#use std_core::primitive::vec::Vec;
+#use std_core::primitive::vec::vec_push;
+#use std_core::primitive::vec::vec_get;
+#use std_core::primitive::vec::vec_len;
+#use neco-felis-compiler::ir::Program;
+#use std_core::option::Option;
+#use std_core::primitive::bool::bool_not;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_sub;
+#use std_felis_parser::ParsedTerm;
+#use std_felis_parser::Span;
+#use std_felis_parser::term_node;
+#pub #type Scalar : Type[0] {
+    #pub signed : Scalar,
+    #pub truth : Scalar,
+    #pub byte : Scalar,
+    #pub optional_signed : Scalar,
+    #pub optional_truth : Scalar,
+    #pub optional_byte : Scalar,
+    #pub bytes : Scalar,
+    #pub optional_bytes : Scalar,
+    #pub descriptor : Scalar,
+    #pub unit : Scalar,
+}
+
+#pub #fn scalar_id : (kind : Scalar) -> i32 {
+    #match kind {
+        Scalar::signed => 0i32,
+        Scalar::truth => 1i32,
+        Scalar::byte => 2i32,
+        Scalar::optional_signed => 3i32,
+        Scalar::optional_truth => 4i32,
+        Scalar::optional_byte => 5i32,
+        Scalar::bytes => 6i32,
+        Scalar::optional_bytes => 7i32,
+        Scalar::descriptor => 8i32,
+        Scalar::unit => 9i32,
+    }
+}
+
+#pub #fn scalar_at : (tag : i32) -> Scalar {
+    #if i32_eq tag 0i32 {
+        #return Scalar::signed;
+    };
+    #if i32_eq tag 1i32 {
+        #return Scalar::truth;
+    };
+    #if i32_eq tag 2i32 {
+        #return Scalar::byte;
+    };
+    #if i32_eq tag 3i32 {
+        #return Scalar::optional_signed;
+    };
+    #if i32_eq tag 4i32 {
+        #return Scalar::optional_truth;
+    };
+    #if i32_eq tag 5i32 {
+        #return Scalar::optional_byte;
+    };
+    #if i32_eq tag 6i32 {
+        #return Scalar::bytes;
+    };
+    #if i32_eq tag 8i32 {
+        #return Scalar::descriptor;
+    };
+    #if i32_eq tag 9i32 {
+        #return Scalar::unit;
+    };
+    Scalar::optional_bytes
+}
+
+#pub #fn optional : (ty : Scalar) -> Scalar {
+    #match ty {
+        Scalar::signed => Scalar::optional_signed,
+        Scalar::truth => Scalar::optional_truth,
+        Scalar::bytes => Scalar::optional_bytes,
+        _ => Scalar::optional_byte,
+    }
+}
+
+#pub #fn payload : (ty : Scalar) -> Option Scalar {
+    #match ty {
+        Scalar::optional_signed => Option::some Scalar Scalar::signed,
+        Scalar::optional_truth => Option::some Scalar Scalar::truth,
+        Scalar::optional_bytes => Option::some Scalar Scalar::bytes,
+        Scalar::optional_byte => Option::some Scalar Scalar::byte,
+        _ => Option::none Scalar,
+    }
+}
+
+#pub #type ErrorKind : Type[0] {
+    #pub lexical : ErrorKind,
+    #pub syntax : ErrorKind,
+    #pub lowering_limit : ErrorKind,
+    #pub entrypoint_name : ErrorKind,
+    #pub byte_literal : ErrorKind,
+    #pub exit_literal : ErrorKind,
+    #pub unknown_local : ErrorKind,
+    #pub type_mismatch : ErrorKind,
+}
+#pub #struct Diagnostic : Type[0] {
+    #pub kind : ErrorKind,
+    #pub byte_offset : i32,
+}
+
+// Every completed binding corresponds to exactly one stack slot. Keep
+// declaration node indices so names can be compared against the same source.
+#pub #struct LoopInfo : Type[0] {
+    #pub label : i32,
+    #pub base : i32,
+    #pub count : i32,
+    #pub result : Option Scalar,
+}
+#pub #fn outside : (unit : ()) -> LoopInfo {
+    LoopInfo {
+        label = -1i32,
+        base = 0i32,
+        count = 0i32,
+        result = Option::none Scalar
+    }
+}
+#pub #struct Frame : Type[0] {
+    #pub iteration : LoopInfo,
+    #pub arity : i32,
+    #pub output : Scalar,
+}
+#pub #struct Code : Type[0] {
+    #pub frame : Frame,
+    #pub kind : Scalar,
+    #pub names : Vec i32,
+    #pub program : Program,
+}
+
+#pub #fn error_at : (kind : ErrorKind) -> (at : i32) -> Diagnostic {
+    Diagnostic {
+        kind = kind,
+        byte_offset = at
+    }
+}
+#pub #fn bad : (at : i32) -> Option Diagnostic {
+    Option::some Diagnostic (error_at ErrorKind::syntax at)
+}
+#pub #fn typed : (code : Code) -> (ty : Scalar) -> Code {
+    #let Code {
+        frame = frame,
+        kind = previous,
+        names = names,
+        program = program
+    }
+    = code;
+    Code {
+        frame = frame,
+        kind = ty,
+        names = names,
+        program = program
+    }
+}
+
+#pub #fn result_type : (code : Code) -> (Code, Scalar) {
+    #let Code {
+        frame = frame,
+        kind = ty,
+        names = names,
+        program = program
+    }
+    = code;
+    (
+        Code {
+            frame = frame,
+            kind = ty,
+            names = names,
+            program = program
+        },
+        ty
+    )
+}
+
+#pub #fn expect_type : (code : Code) ->
+    (error : Option Diagnostic) ->
+    (expected : Scalar) ->
+    (at : i32) ->
+    (Code, Option Diagnostic) {
+    #match error {
+        Option::some _ _ => (code, error),
+        _ =>
+            {
+                #let (code, actual) = result_type code;
+                #let same = i32_eq (scalar_id expected) (scalar_id actual);
+                #if same { (code, error) } #else {
+                    (code, Option::some Diagnostic (error_at ErrorKind::type_mismatch at))
+                }
+            },
+    }
+}
+
+#pub #fn push : (code : Code) -> (op : Instruction) -> Code {
+    #let Code {
+        frame = frame,
+        kind = kind,
+        names = names,
+        program = program
+    }
+    = code;
+    Code {
+        frame = frame,
+        kind = kind,
+        names = names,
+        program = append program op
+    }
+}
+#pub #fn bind : (code : Code) -> (index : i32) -> Code {
+    #let Code {
+        frame = frame,
+        kind = kind,
+        names = names,
+        program = program
+    }
+    = code;
+    // The low four bits of each nonnegative entry store the scalar type.
+    // -1 denotes an anonymous temporary.
+    #let entry = #if i32_eq index -1i32 { index } #else {
+        i32_add (i32_mul index 16i32) (scalar_id kind)
+    };
+    Code {
+        frame = frame,
+        kind = kind,
+        names = vec_push i32 names entry,
+        program = program
+    }
+}
+#pub #fn mark : (code : Code) -> (Code, i32) {
+    #let Code {
+        frame = frame,
+        kind = kind,
+        names = names,
+        program = program
+    }
+    = code;
+    #let (names, slots) = vec_len i32 names;
+    (
+        Code {
+            frame = frame,
+            kind = kind,
+            names = names,
+            program = program
+        },
+        slots
+    )
+}
+
+#pub #fn restore : (code : Code) -> (slots : i32) -> Code {
+    #let Code {
+        frame = frame,
+        kind = kind,
+        names = names,
+        program = program
+    }
+    = code;
+    Code {
+        frame = frame,
+        kind = kind,
+        names = vec_from_arrayvl i32 (vec_arrayvl i32 names) slots,
+        program = program
+    }
+}
+
+#pub #fn lookup : (tree : ParsedTerm) -> (code : Code) -> (name : Span) -> (ParsedTerm, Code, i32) {
+    #let Code {
+        frame = frame,
+        kind = kind,
+        names = names,
+        program = program
+    }
+    = code;
+    #let (names, count) = vec_len i32 names;
+    #let (tree, names, slot, kind) = #loop
+        (tree : ParsedTerm = tree)
+        (names : Vec i32 = names)
+        (i : i32 = count)
+    {
+        #if i32_eq i 0i32 {
+            #break (tree, names, -1i32, Scalar::signed);
+        };
+        #let slot = i32_sub i 1i32;
+        #let (names, index) = vec_get i32 names slot;
+        #if i32_eq index -1i32 {
+            #continue tree names slot;
+        };
+        #let (tree, node) = term_node tree (i32_div index 16i32);
+        #let span = #match node {
+            Option::some _ node => node.span,
+            _ =>
+                {
+                    #break (tree, names, -1i32, Scalar::signed);
+                },
+        };
+        #let (tree, equal) = names_equal tree span name;
+        #if equal {
+            #break (tree, names, slot, scalar_at (i32_mod index 16i32));
+        };
+        #continue tree names slot;
+    };
+    (
+        tree,
+        Code {
+            frame = frame,
+            kind = kind,
+            names = names,
+            program = program
+        },
+        slot
+    )
+}
+
+#pub #fn iteration : (code : Code) -> (Code, LoopInfo) {
+    #let Code {
+        frame = frame,
+        kind = ty,
+        names = names,
+        program = program
+    }
+    = code;
+    (
+        Code {
+            frame = frame,
+            kind = ty,
+            names = names,
+            program = program
+        },
+        frame.iteration
+    )
+}
+#pub #fn set_iteration : (code : Code) -> (info : LoopInfo) -> Code {
+    #let Code {
+        frame = frame,
+        kind = ty,
+        names = names,
+        program = program
+    }
+    = code;
+    #let next = Frame {
+        arity = frame.arity,
+        output = frame.output,
+        iteration = info
+    };
+    Code {
+        frame = next,
+        kind = ty,
+        names = names,
+        program = program
+    }
+}
+#pub #fn loop_label : (code : Code) -> (Code, i32) {
+    #let Code {
+        frame = frame,
+        kind = ty,
+        names = names,
+        program = program
+    }
+    = code;
+    #let (program, count) = neco-felis-compiler::ir::count program;
+    // Odd labels identify loop boundaries. Functions use even labels.
+    (
+        Code {
+            frame = frame,
+            kind = ty,
+            names = names,
+            program = program
+        },
+        i32_add (i32_mul count 2i32) 1i32
+    )
+}
+#pub #fn slot_type : (code : Code) -> (index : i32) -> (Code, Scalar) {
+    #let Code {
+        frame = frame,
+        kind = ty,
+        names = names,
+        program = program
+    }
+    = code;
+    #let (names, entry) = vec_get i32 names index;
+    (
+        Code {
+            frame = frame,
+            kind = ty,
+            names = names,
+            program = program
+        },
+        scalar_at (i32_mod entry 16i32)
+    )
+}

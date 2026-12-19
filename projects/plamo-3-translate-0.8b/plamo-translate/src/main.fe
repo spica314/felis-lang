@@ -1,5 +1,5 @@
 // Experimental single-request native Felis/CUDA translation, no framework call.
-// Arguments: PLT2 CHECKPOINT TARGET SOURCE_LANG_OR_DASH MAX_NEW INPUT_FILE [--diagnostics] [--prefill-output-residual] [--cpu-weights|--tensor-core|--tensor-core-down]
+// Arguments: TOKENIZER.jsonl CHECKPOINT TARGET SOURCE_LANG_OR_DASH MAX_NEW INPUT_FILE [--diagnostics] [--prefill-output-residual] [--cpu-weights|--tensor-core|--tensor-core-down]
 #use std_core::io::IO;
 #use std_core::result::Result;
 #use std_core::primitive::array::ArrayVL;
@@ -279,7 +279,7 @@
     array_free from;
     #let _ <- require (bool_not (i32_lt pn 0i32));
     #let tokenizer <- IO::arg 1i32;
-    #let tokenizer <- plamo-tokenizer::tokenizer_load tokenizer;
+    #let tokenizer <- plamo-tokenizer::tokenizer_load_jsonl tokenizer;
     #let (tokenizer, prompt, ids, n) = plamo-tokenizer::encode_checked
         tokenizer
         prompt

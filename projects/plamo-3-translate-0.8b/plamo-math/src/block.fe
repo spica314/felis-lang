@@ -61,7 +61,8 @@
         Cache,
 }
 // capacity, window, full, layer tag, absolute next position, retained rows,
-// unrotated K,V and immutable owned RoPE table. Local coordinates remain crop-relative.
+// Unrotated K,V and a RoPE table covering absolute prefill positions.
+// Local decode re-rotates the retained keys relative to the cropped window.
 #pub #fn cache_new : (capacity : i32) -> (window : i32) -> (layer : i32) -> Result Cache ()
     #with IO
 {
@@ -81,7 +82,7 @@
         // Generate every reachable row once on the GPU using the fixed F32 equation.
         // Full attention retains up to capacity; local attention retains window rows.
         #let rows = #if full { capacity } #else { window };
-        #let table <- require (plamo-math::ops::rope_table_checked rows full);
+        #let table <- require (plamo-math::ops::rope_table_checked capacity full);
         Result::ok
             Cache
             ()
@@ -507,7 +508,7 @@
 // The GPU checkpoint path stores attention projection matrices as lossless BF16 pairs.
 #type ProjectionWeight : Type[0] {
     expanded : Buffer -> ProjectionWeight,
-    paired : ArrayVLPTX u32 -> ProjectionWeight,
+    paired : ArrayVLPTX u32 -> Option (ArrayVLPTX f32) -> ProjectionWeight,
 }
 #type BlockWeights : Type[0] {
     weights : Buffer ->
@@ -943,8 +944,12 @@
 #fn free_projection : (w : ProjectionWeight) -> () #with IO {
     #match w {
         ProjectionWeight::expanded w => free w,
-        ProjectionWeight::paired w =>
+        ProjectionWeight::paired w cached =>
             {
+                #let _ <- #match cached {
+                    Option::none _ => (),
+                    Option::some _ data => IO::device_free data,
+                };
                 #let _ <- IO::device_free w;
                 ()
             },
@@ -964,11 +969,11 @@
                                             #if i32_eq heads 16i32 {
                                                 #let packed <-
                                                     plamo-math::packed::pack_expanded_qkv_pairs w;
-                                                ProjectionWeight::paired packed
+                                                ProjectionWeight::paired packed (Option::none (ArrayVLPTX f32))
                                             } #else { ProjectionWeight::expanded w }
                                         } #else { ProjectionWeight::expanded w }
                                     },
-                                ProjectionWeight::paired packed => ProjectionWeight::paired packed,
+                                paired => paired,
                             };
                             Block::block
                                 hidden
@@ -996,10 +1001,10 @@
                                         #if bool_and (i32_eq hidden 1536i32) (i32_eq heads 16i32) {
                                             #let packed <-
                                                 plamo-math::packed::pack_expanded_output_pairs w;
-                                            ProjectionWeight::paired packed
+                                            ProjectionWeight::paired packed (Option::none (ArrayVLPTX f32))
                                         } #else { ProjectionWeight::expanded w }
                                     },
-                                ProjectionWeight::paired packed => ProjectionWeight::paired packed,
+                                paired => paired,
                             };
                             Block::block
                                 hidden
@@ -1417,8 +1422,8 @@
                                 };
                                 #match (qkv, op, gate, tensor_down, batch) {
                                     (
-                                        ProjectionWeight::paired w,
-                                        ProjectionWeight::paired op,
+                                        ProjectionWeight::paired w qkv_cache,
+                                        ProjectionWeight::paired op op_cache,
                                         GateProjection::paired g cached,
                                         TensorDown::paired d down_cache,
                                         LayerAttention::sequence _ _ _ _ _ _ _ _ _ _ _ _
@@ -1476,10 +1481,10 @@
                                                     (
                                                         BlockWeights::weights
                                                             pre
-                                                            (ProjectionWeight::paired w)
+                                                            (ProjectionWeight::paired w qkv_cache)
                                                             qw
                                                             kw
-                                                            (ProjectionWeight::paired op)
+                                                            (ProjectionWeight::paired op op_cache)
                                                             post
                                                             prem
                                                             postm
@@ -1525,7 +1530,7 @@
                                                                         result
                                                                     )
                                                                 },
-                                                            ProjectionWeight::paired w =>
+                                                            ProjectionWeight::paired w qkv_cache =>
                                                                 {
                                                                     #let _ <- IO::panic
                                                                         "packed QKV requires session attention entries";
@@ -1739,7 +1744,7 @@
                                                 scratch
                                             )
                                         },
-                                    (qkv, ProjectionWeight::paired op, gate, tensor_down, batch) =>
+                                    (qkv, ProjectionWeight::paired op op_cache, gate, tensor_down, batch) =>
                                         {
                                             #let _ <- IO::panic
                                                 "packed attention output requires the packed layer";
@@ -2767,7 +2772,7 @@
                                                             },
                                                     }
                                                 },
-                                            ProjectionWeight::paired weight =>
+                                            ProjectionWeight::paired weight qkv_cache =>
                                                 {
                                                     #match pairs {
                                                         QkvPairEntries::entries pre_norm qkv split
@@ -2937,7 +2942,7 @@
                                                                 };
                                                                 (
                                                                     input,
-                                                                    ProjectionWeight::paired weight,
+                                                                    ProjectionWeight::paired weight qkv_cache,
                                                                     projection,
                                                                     q,
                                                                     k,
@@ -3296,7 +3301,7 @@
                                 Block::block hidden heads inner layer
                                     (
                                         BlockWeights::weights pre qkv qw kw
-                                            (ProjectionWeight::paired op) post prem postm
+                                            (ProjectionWeight::paired op op_cache) post prem postm
                                     ) g d =>
                                     {
                                         #let (chunk, op, post, prem) <-
@@ -3318,7 +3323,7 @@
                                                         qkv
                                                         qw
                                                         kw
-                                                        (ProjectionWeight::paired op)
+                                                        (ProjectionWeight::paired op op_cache)
                                                         post
                                                         prem
                                                         postm
@@ -3377,16 +3382,45 @@
     }
 }
 
+// The paired owners have fixed model geometry. Keep the original BF16 data
+// for decode and reuse the same FP16 packer as gate/up and down.
+#fn prepack_projection : (w : ProjectionWeight) ->
+    (entry : i64) ->
+    (qkv : bool) ->
+    ProjectionWeight
+    #with IO
+{
+    #match w {
+        ProjectionWeight::paired data (Option::none _) =>
+            {
+                #let (data, cached) <- plamo-math::packed::prepack_projection data entry qkv;
+                ProjectionWeight::paired data cached
+            },
+        w => w,
+    }
+}
+
 #pub #fn prepack_prefill_weights : (block : Block) ->
     (entry : i64) ->
     (cache_gate : bool) ->
     (cache_down : bool) ->
+    (attention : bool) ->
     Block
     #with IO
 {
     #match block {
         Block::block hidden heads inner layer ws gate down =>
             {
+                #let ws <- #if attention {
+                    #match ws {
+                        BlockWeights::weights pre qkv qw kw op post prem postm =>
+                            {
+                                #let qkv <- prepack_projection qkv entry true;
+                                #let op <- prepack_projection op entry false;
+                                BlockWeights::weights pre qkv qw kw op post prem postm
+                            },
+                    }
+                } #else { ws };
                 #let gate <- #if cache_gate {
                     #match gate {
                         GateProjection::paired w (Option::none _) =>
@@ -3432,19 +3466,23 @@
         (
             Block::block hidden heads inner layer
                 (
-                    BlockWeights::weights pre (ProjectionWeight::paired qkv) qw kw
-                        (ProjectionWeight::paired op) post prem postm
+                    BlockWeights::weights pre (ProjectionWeight::paired qkv qkv_cache) qw kw
+                        (ProjectionWeight::paired op op_cache) post prem postm
                 ) (GateProjection::paired g cached) (TensorDown::paired d down_cache),
             Cache::cache cap window full ci _ _ k v table (CacheReserve::pair other_k other_v kr)
         ) =>
             {
-                #let (chunk, pre, qkv) <- plamo-math::prefix::project_qkv
+                #let (chunk, pre, qkv, qkv_cache) <- plamo-math::prefix::project_qkv
                     chunk
                     pre
                     qkv
+                    qkv_cache
                     count
                     layer
                     gpu;
+                #let retained = #if full { count } #else #if i32_lt window count {
+                    window
+                } #else { count };
                 #let (chunk, qw, kw, k, v, table, kr) <- plamo-math::prefix::attend_prefix
                     chunk
                     qw
@@ -3454,10 +3492,12 @@
                     table
                     kr
                     count
+                    retained
                     gpu;
-                #let (chunk, op, post, prem) <- plamo-math::prefix::project_attention
+                #let (chunk, op, op_cache, post, prem) <- plamo-math::prefix::project_attention
                     chunk
                     op
+                    op_cache
                     post
                     prem
                     count
@@ -3481,10 +3521,10 @@
                         (
                             BlockWeights::weights
                                 pre
-                                (ProjectionWeight::paired qkv)
+                                (ProjectionWeight::paired qkv qkv_cache)
                                 qw
                                 kw
-                                (ProjectionWeight::paired op)
+                                (ProjectionWeight::paired op op_cache)
                                 post
                                 prem
                                 postm
@@ -3497,7 +3537,7 @@
                         full
                         ci
                         count
-                        count
+                        retained
                         k
                         v
                         table

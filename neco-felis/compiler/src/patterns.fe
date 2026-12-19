@@ -1,0 +1,176 @@
+#use neco-felis-compiler::ast::children;
+#use neco-felis-compiler::ast::child;
+#use neco-felis-compiler::builtins::path_error;
+#use std_felis_parser::TermNode;
+#use std_felis_parser::TermKind;
+#use std_felis_parser::ParsedTerm;
+#use std_core::option::Option;
+#use std_core::primitive::bool::bool_not;
+
+#pub #struct Arm : Type[0] {
+    #pub present : bool,
+    #pub binding : Option i32,
+    #pub body : TermNode,
+}
+
+#fn wildcard : (node : TermNode) -> bool {
+    #match node.kind {
+        TermKind::wildcard => true,
+        _ => false,
+    }
+}
+
+// Constructor patterns carry an erased type argument. Only the payload
+// of Some introduces a local. A final wildcard covers the remaining case.
+#fn arm : (tree : ParsedTerm) ->
+    (node : TermNode) ->
+    (fallback : Option bool) ->
+    (ParsedTerm, Option Arm) {
+    #let invalid = Option::none Arm;
+    #let (tree, pattern, body) = children tree node;
+    #let (pattern, body) = #match (pattern, body) {
+        (Option::some _ pattern, Option::some _ body) => (pattern, body),
+        _ =>
+            {
+                #return (tree, invalid);
+            },
+    };
+    #match pattern.kind {
+        TermKind::wildcard =>
+            {
+                #match fallback {
+                    Option::some _ tag =>
+                        {
+                            #return (
+                                tree,
+                                Option::some
+                                    Arm
+                                    (
+                                        Arm {
+                                            present = tag,
+                                            binding = Option::none i32,
+                                            body = body
+                                        }
+                                    )
+                            );
+                        },
+                    _ =>
+                        {
+                            #return (tree, invalid);
+                        },
+                }
+            },
+        TermKind::constructor_pattern => (),
+        _ =>
+            {
+                #return (tree, invalid);
+            },
+    };
+    #let (tree, path, args) = children tree pattern;
+    #let (path, args) = #match (path, args) {
+        (Option::some _ path, Option::some _ args) => (path, args),
+        _ =>
+            {
+                #return (tree, invalid);
+            },
+    };
+    #let (tree, prefix, arg) = children tree args;
+    #let arg = #match arg {
+        Option::some _ arg => arg,
+        _ =>
+            {
+                #return (tree, invalid);
+            },
+    };
+    #let (tree, present, binding) = #match prefix {
+        Option::none _ =>
+            {
+                #let (tree, error) = path_error tree path "Option" "none";
+                #match (error, arg.kind) {
+                    (Option::none _, TermKind::wildcard) => (tree, false, Option::none i32),
+                    _ =>
+                        {
+                            #return (tree, invalid);
+                        },
+                }
+            },
+        Option::some _ prefix =>
+            {
+                #let (tree, error) = path_error tree path "Option" "some";
+                #let (tree, erased) = child tree prefix.right;
+                #match (error, prefix.left, erased) {
+                    (Option::none _, Option::none _, Option::some _ erased) =>
+                        {
+                            #if bool_not (wildcard erased) {
+                                #return (tree, invalid);
+                            };
+                        },
+                    _ =>
+                        {
+                            #return (tree, invalid);
+                        },
+                };
+                #match arg.kind {
+                    TermKind::name => (tree, true, args.right),
+                    TermKind::wildcard => (tree, true, Option::none i32),
+                    _ =>
+                        {
+                            #return (tree, invalid);
+                        },
+                }
+            },
+    };
+    (
+        tree,
+        Option::some
+            Arm
+            (
+                Arm {
+                    present = present,
+                    binding = binding,
+                    body = body
+                }
+            )
+    )
+}
+
+#pub #fn option_arms : (tree : ParsedTerm) -> (list : TermNode) -> (ParsedTerm, Option (Arm, Arm)) {
+    #let invalid = Option::none (Arm, Arm);
+    #let (tree, prefix, last) = children tree list;
+    #let (prefix, last) = #match (prefix, last) {
+        (Option::some _ prefix, Option::some _ last) => (prefix, last),
+        _ =>
+            {
+                #return (tree, invalid);
+            },
+    };
+    #let (tree, first) = child tree prefix.right;
+    #let first = #match (prefix.left, first) {
+        (Option::none _, Option::some _ first) => first,
+        _ =>
+            {
+                #return (tree, invalid);
+            },
+    };
+    #let (tree, first) = arm tree first (Option::none bool);
+    #let first = #match first {
+        Option::some _ first => first,
+        _ =>
+            {
+                #return (tree, invalid);
+            },
+    };
+    #let (tree, last) = arm tree last (Option::some bool (bool_not first.present));
+    #let last = #match last {
+        Option::some _ last => last,
+        _ =>
+            {
+                #return (tree, invalid);
+            },
+    };
+    #if first.present {
+        #if last.present { (tree, invalid) } #else { (tree, Option::some (Arm, Arm) (first, last)) }
+    } #else #if last.present { (tree, Option::some (Arm, Arm) (last, first)) } #else {
+        (tree, invalid)
+    }
+}

@@ -169,6 +169,7 @@
                     ty = ty,
                     effect = effect,
                     body = body,
+                    statements = statements,
                     tail = tail
                 }
                 = function;

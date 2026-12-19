@@ -1,0 +1,68 @@
+// The parser iterates over flat chains. Stage 1 still recursively lowers
+// operands, branches and arguments. Use postorder indices to bound that
+// work before entering the recursive checker, without walking the tree
+// recursively or charging for the length of a list of peer statements.
+#use std_core::option::Option;
+#use std_core::primitive::vec::Vec;
+#use std_core::primitive::vec::vec_new;
+#use std_core::primitive::vec::vec_free;
+#use std_core::primitive::vec::vec_push;
+#use std_core::primitive::vec::vec_get;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_gt;
+#use std_core::primitive::i32::i32_eq;
+#use std_felis_parser::ParsedTerm;
+#use std_felis_parser::TermKind;
+
+#fn height : (heights : Vec i32) -> (child : Option i32) -> (Vec i32, i32) {
+    #match child {
+        Option::some _ i => vec_get i32 heights i,
+        Option::none _ => (heights, 0i32),
+    }
+}
+
+#fn cost : (kind : TermKind) -> i32 {
+    #match kind {
+        TermKind::application => 1i32,
+        TermKind::arrow => 1i32,
+        TermKind::group => 1i32,
+        TermKind::conditional => 1i32,
+        TermKind::match_expression => 1i32,
+        TermKind::loop_expression => 1i32,
+        TermKind::block => 1i32,
+        _ => 0i32,
+    }
+}
+
+#pub #fn excessive_depth : (tree : ParsedTerm) -> (ParsedTerm, Option i32) {
+    #let (tree, count) = std_felis_parser::term_len tree;
+    #let (tree, heights, error) = #loop
+        (tree : ParsedTerm = tree)
+        (heights : Vec i32 = vec_new i32 count)
+        (i : i32 = 0i32)
+    {
+        #if i32_eq i count {
+            #break (tree, heights, Option::none i32);
+        };
+        #let (tree, value) = std_felis_parser::term_node tree i;
+        #let node = #match value {
+            Option::some _ node => node,
+            _ =>
+                {
+                    #break (tree, heights, Option::some i32 0i32);
+                },
+        };
+        #let (heights, left) = height heights node.left;
+        #let (heights, right) = height heights node.right;
+        #let deeper = #if i32_gt left right { left } #else { right };
+        #let depth = i32_add deeper (cost node.kind);
+        // Every formal parameter contributes an arrow. At eight bytes
+        // per argument this also keeps both ret imm16 encodings in range.
+        #if i32_gt depth 128i32 {
+            #break (tree, heights, Option::some i32 node.span.start);
+        };
+        #continue tree (vec_push i32 heights depth) (i32_add i 1i32);
+    };
+    vec_free i32 heights;
+    (tree, error)
+}

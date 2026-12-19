@@ -1,0 +1,110 @@
+#use std_core::io::IO;
+#use std_core::path::pathbuf_new;
+#use std_core::path::pathbuf_push;
+#use std_core::string::string_from_static;
+#use std_core::string::string_free;
+#use std_core::primitive::array::ArrayVL;
+#use std_core::primitive::array::array_get;
+#use std_core::primitive::array::array_len;
+#use std_core::primitive::array::array_free;
+#use std_core::primitive::f32::f32;
+#use std_core::primitive::i32::i32;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_gte;
+#use std_core::primitive::i32::i32_shl;
+#use std_core::primitive::i32::i32_bits_from_f32;
+#use std_core::primitive::bool::bool_and;
+#use std_core::result::Result;
+#use std_safetensors::SafetensorsF32Tensor;
+#use std_safetensors::SafetensorsValuePolicy;
+
+// Positive and negative zero, subnormal bounds, normal bounds, then 1 + 2^-23.
+#fn expected_f32 : (i : i32) -> i32 {
+    #if i32_eq i 10i32 { 0x3f800001i32 } #else {
+        #let sign = #if i32_eq (std_core::primitive::i32::i32_mod i 2i32) 0i32 { 0i32 } #else {
+            -0x80000000i32
+        };
+        #let magnitude = #if i32_gte i 8i32 { 0x7f7fffffi32 } #else {
+            #if i32_gte i 6i32 { 0x00800000i32 } #else {
+                #if i32_gte i 4i32 { 0x007fffffi32 } #else {
+                    #if i32_gte i 2i32 { 1i32 } #else { 0i32 }
+                }
+            }
+        };
+        i32_add sign magnitude
+    }
+}
+
+#fn expected_bf16 : (i : i32) -> i32 {
+    // Skip the positive infinity and NaN encodings before negative zero.
+    #let bits = #if i32_gte i 32640i32 { i32_add i 128i32 } #else { i };
+    i32_shl bits 16i32
+}
+
+#fn check_values : (values : ArrayVL f32) -> (bf16 : bool) -> bool {
+    #let (values, n) = array_len values;
+    #let count = #if bf16 { 65280i32 } #else { 11i32 };
+    #let (values, ok) = #loop
+        (values : ArrayVL f32 = values)
+        (i : i32 = 0i32)
+        (ok : bool = i32_eq n count)
+    {
+        #if i32_gte i n {
+            #break (values, ok);
+        };
+        #let (values, value) = array_get values i;
+        #let expected = #if bf16 { expected_bf16 i } #else { expected_f32 i };
+        #continue values (i32_add i 1i32) (bool_and ok (i32_eq (i32_bits_from_f32 value) expected));
+    };
+    array_free values;
+    ok
+}
+
+#fn check_tensor : (tensor : SafetensorsF32Tensor) -> (bf16 : bool) -> bool {
+    #match tensor {
+        SafetensorsF32Tensor::tensor name shape values =>
+            {
+                array_free name;
+                array_free shape;
+                check_values values bf16
+            },
+    }
+}
+
+#entrypoint main;
+#fn main : () #with IO {
+    #let (path, filename) = pathbuf_push
+        (pathbuf_new 32i32)
+        (string_from_static "fixture.safetensors");
+    string_free filename;
+    #let names = std_safetensors::safetensors_selection_new ();
+    #let names = std_safetensors::safetensors_selection_push names "f32";
+    #let names = std_safetensors::safetensors_selection_push names "bits";
+    #let result <- std_safetensors::safetensors_read_bf16_f32_batch_checked
+        path
+        names
+        65291i32
+        32768i32
+        SafetensorsValuePolicy::finite_only;
+    #let ok = #match result {
+        Result::err _ _ _ => false,
+        Result::ok _ _ batch =>
+            {
+                #let (batch, floats) = std_safetensors::safetensors_f32_batch_get batch 0i32;
+                #let (batch, bits) = std_safetensors::safetensors_f32_batch_get batch 1i32;
+                std_safetensors::safetensors_f32_batch_free batch;
+                #let f32_ok = #match floats {
+                    Result::err _ _ _ => false,
+                    Result::ok _ _ tensor => check_tensor tensor false,
+                };
+                #let bf16_ok = #match bits {
+                    Result::err _ _ _ => false,
+                    Result::ok _ _ tensor => check_tensor tensor true,
+                };
+                bool_and f32_ok bf16_ok
+            },
+    };
+    #let _ <- IO::sys_exit (#if ok { 42i32 } #else { 1i32 });
+    ()
+}

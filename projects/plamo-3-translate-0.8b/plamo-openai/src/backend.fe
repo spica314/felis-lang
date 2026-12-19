@@ -32,7 +32,7 @@
 }
 
 #pub #fn prepare : (vocab : String) -> (checkpoint : String) -> State #with IO {
-    #let tokenizer <- plamo-tokenizer::tokenizer_load vocab;
+    #let tokenizer <- plamo-tokenizer::tokenizer_load_jsonl vocab;
     #let (path, checkpoint) = std_core::path::pathbuf_push
         (std_core::path::pathbuf_new 4096i32)
         checkpoint;
@@ -53,7 +53,7 @@
             },
         Result::ok _ _ session =>
             {
-                #let session <- plamo-math::session::prepack_prefill_weights session true true;
+                #let session <- plamo-math::session::prepack_server_weights session;
                 #let session = plamo-math::session::cache_prefill_modules session;
                 State::state tokenizer (plamo-math::session::cache_prefill_scratch session) context
             },

@@ -3872,6 +3872,22 @@
     IO::cu_module_load_data joined_scalar_ptx
 }
 
+#use std_core::ptx::warp_shuffle_xor_f32;
+#fn tile_max : (a : f32) -> (b : f32) -> f32 #with PTX { #if f32_gt b a { b } #else { a } }
+
+#pub #fn warp_max : (value : f32) -> f32 #with PTX {
+    #let other <- warp_shuffle_xor_f32 value 16i32;
+    #let value = tile_max value other;
+    #let other <- warp_shuffle_xor_f32 value 8i32;
+    #let value = tile_max value other;
+    #let other <- warp_shuffle_xor_f32 value 4i32;
+    #let value = tile_max value other;
+    #let other <- warp_shuffle_xor_f32 value 2i32;
+    #let value = tile_max value other;
+    #let other <- warp_shuffle_xor_f32 value 1i32;
+    tile_max value other
+}
+
 #fn context_tile_weighted : (v : DeviceView f32) ->
     (partial : DeviceView f32) ->
     (offset : i32) ->
@@ -3887,6 +3903,19 @@
     #let (scratch, mass) <- reduce_softmax scratch weight false;
     #let scratch <- shared_set scratch tid_x weight;
     #let _ <- block_barrier ();
+    context_tile_sum v partial offset tile_width maximum mass scratch
+}
+
+#fn context_tile_sum : (v : DeviceView f32) ->
+    (partial : DeviceView f32) ->
+    (offset : i32) ->
+    (tile_width : i32) ->
+    (maximum : f32) ->
+    (mass : f32) ->
+    (scratch : SharedView f32) ->
+    (DeviceView f32, DeviceView f32, SharedView f32)
+    #with PTX
+{
     #let (v, scratch, sum) <- #loop
         (v : DeviceView f32 = v)
         (scratch : SharedView f32 = scratch)
@@ -3934,19 +3963,54 @@
     #let (v, partial, scratch) <- context_tile_weighted v partial offset 128i32 valid score scratch;
     (scores, v, partial, scratch)
 }
-// Each warp computes four adjacent f32 coordinates per lane and writes one score per step.
+// Four warps share a tile. Each lane reads four key coordinates.
+#fn context_key_score : (k : DeviceView f32) ->
+    (scores : SharedView f32) ->
+    (q0 : f32) ->
+    (q1 : f32) ->
+    (q2 : f32) ->
+    (q3 : f32) ->
+    (lane : i32) ->
+    (offset : i32) ->
+    (at : i32) ->
+    (first : i32) ->
+    (used : i32) ->
+    (DeviceView f32, SharedView f32)
+    #with PTX
+{
+    #let index = i32_add offset at;
+    #let valid = #if i32_lt index first { false } #else { i32_lt index used };
+    #let (k, sum) <- #if valid {
+        #let kbase = i32_add (i32_mul index 128i32) lane;
+        #let (k, k0) <- device_get k kbase;
+        #let (k, k1) <- device_get k (i32_add kbase 32i32);
+        #let (k, k2) <- device_get k (i32_add kbase 64i32);
+        #let (k, k3) <- device_get k (i32_add kbase 96i32);
+        #let sum = f32_add (f32_mul q0 k0) (f32_mul q1 k1);
+        #let sum = f32_add sum (f32_mul q2 k2);
+        (k, f32_add sum (f32_mul q3 k3))
+    } #else { (k, 0.0f32) };
+    #let sum <- plamo-math::ptx::warp_total sum;
+    #let scores <- #if i32_eq lane 0i32 {
+        #let score = #if valid { f32_div sum 11.313708498984761f32 } #else {
+            -340282346638528859811704183484516925440.0f32
+        };
+        shared_set scores at score
+    } #else { scores };
+    (k, scores)
+}
 #fn context_tile_from_qk : (q : DeviceView f32) ->
     (k : DeviceView f32) ->
     (v : DeviceView f32) ->
     (partial : DeviceView f32) ->
     (used : i32) ->
     (window : i32) ->
-    (tile_width : i32) ->
     (scores : SharedView f32) ->
     (scratch : SharedView f32) ->
     (DeviceView f32, DeviceView f32, DeviceView f32, DeviceView f32, SharedView f32, SharedView f32)
     #with PTX
 {
+    #let tile_width = 64i32;
     #let tiles = i32_div (i32_add used (i32_sub tile_width 1i32)) tile_width;
     #let head = i32_div ctaid_x tiles;
     #let tile = i32_sub ctaid_x (i32_mul head tiles);
@@ -3965,27 +4029,17 @@
         (j : i32 = 0i32)
     {
         #if i32_lt j tile_width {
+            // The 64-key tile is evenly split between four warps.
             #let at = i32_add group j;
-            #let index = i32_add offset at;
-            #let valid = #if i32_lt index first { false } #else { i32_lt index used };
-            #let (k, sum) <- #if valid {
-                #let kbase = i32_add (i32_mul index 128i32) lane;
-                #let (k, k0) <- device_get k kbase;
-                #let (k, k1) <- device_get k (i32_add kbase 32i32);
-                #let (k, k2) <- device_get k (i32_add kbase 64i32);
-                #let (k, k3) <- device_get k (i32_add kbase 96i32);
-                #let sum = f32_add (f32_mul q0 k0) (f32_mul q1 k1);
-                #let sum = f32_add sum (f32_mul q2 k2);
-                (k, f32_add sum (f32_mul q3 k3))
-            } #else { (k, 0.0f32) };
-            #let sum <- plamo-math::ptx::warp_total sum;
-            #let scores <- #if i32_eq lane 0i32 {
-                #let score = #if valid { f32_div sum 11.313708498984761f32 } #else {
-                    -340282346638528859811704183484516925440.0f32
-                };
-                shared_set scores at score
-            } #else { scores };
-            #continue k scores (i32_add j 4i32);
+            #let (k, scores) <- context_key_score k scores q0 q1 q2 q3 lane offset
+                (i32_add at 0i32) first used;
+            #let (k, scores) <- context_key_score k scores q0 q1 q2 q3 lane offset
+                (i32_add at 4i32) first used;
+            #let (k, scores) <- context_key_score k scores q0 q1 q2 q3 lane offset
+                (i32_add at 8i32) first used;
+            #let (k, scores) <- context_key_score k scores q0 q1 q2 q3 lane offset
+                (i32_add at 12i32) first used;
+            #continue k scores (i32_add j 16i32);
         } #else {
             #break (k, scores);
         };
@@ -3995,17 +4049,18 @@
     #let valid = #if i32_lt tid_x tile_width {
         #if i32_lt index first { false } #else { i32_lt index used }
     } #else { false };
-    #let (scores, score) <- #if valid { shared_get scores tid_x } #else {
-        (scores, -340282346638528859811704183484516925440.0f32)
-    };
-    #let (v, partial, scratch) <- context_tile_weighted
-        v
-        partial
-        offset
-        tile_width
-        valid
-        score
-        scratch;
+    // Each warp reduces the same 64 scores in the original binary tree order.
+    #let (scores, lo) <- shared_get scores lane;
+    #let (scores, hi) <- shared_get scores (i32_add lane 32i32);
+    #let maximum <- warp_max (tile_max lo hi);
+    #let score = #if i32_lt tid_x 32i32 { lo } #else { hi };
+    #let weight <- #if valid { softmax_exp (f32_sub score maximum) } #else { 0.0f32 };
+    #let scratch <- shared_set scratch tid_x weight;
+    #let _ <- block_barrier ();
+    #let (scratch, a) <- shared_get scratch lane;
+    #let (scratch, b) <- shared_get scratch (i32_add lane 32i32);
+    #let mass <- plamo-math::ptx::warp_total (f32_add a b);
+    #let (v, partial, scratch) <- context_tile_sum v partial offset tile_width maximum mass scratch;
     (q, k, v, partial, scores, scratch)
 }
 // Merge tile-local softmax statistics without writing the full probability matrix.
@@ -4052,18 +4107,37 @@
     (DeviceView f32, DeviceView f32, SharedView f32)
     #with PTX
 {
-    #let (partial, seed) <- device_get partial base;
-    #let (partial, maximum) <- #loop
-        (partial : DeviceView f32 = partial)
-        (j : i32 = 1i32)
-        (maximum : f32 = seed)
-    {
-        #if i32_lt j tiles {
-            #let (partial, m) <- device_get partial (i32_add base (i32_mul j 130i32));
-            #continue partial (i32_add j 1i32) (#if f32_gt m maximum { m } #else { maximum });
-        } #else {
-            #break (partial, maximum);
+    #let (partial, maximum) <- #if i32_lt tiles 4i32 {
+        // Up to three tiles, direct loads cost less than a warp reduction.
+        #let (partial, first) <- device_get partial base;
+        #let (partial, top) <- #if i32_lt 1i32 tiles {
+            #let (partial, second) <- device_get partial (i32_add base 130i32);
+            (partial, tile_max first second)
+        } #else { (partial, first) };
+        #if i32_lt 2i32 tiles {
+            #let (partial, third) <- device_get partial (i32_add base 260i32);
+            (partial, tile_max top third)
+        } #else { (partial, top) }
+    } #else {
+        // Each warp reads one maximum per lane and per group of 32 tiles.
+        #let (partial, local) <- #loop
+            (partial : DeviceView f32 = partial)
+            (j : i32 = 0i32)
+            (maximum : f32 = -340282346638528859811704183484516925440.0f32)
+        {
+            #if i32_lt j tiles {
+                #let index = i32_add j (i32_mod tid_x 32i32);
+                #let (partial, maximum) <- #if i32_lt index tiles {
+                    #let (partial, m) <- device_get partial (i32_add base (i32_mul index 130i32));
+                    (partial, tile_max maximum m)
+                } #else { (partial, maximum) };
+                #continue partial (i32_add j 32i32) maximum;
+            } #else {
+                #break (partial, maximum);
+            };
         };
+        #let maximum <- warp_max local;
+        (partial, maximum)
     };
     // Long full-attention rows can contain up to 512 tiles. Every warp
     // follows the same outer loop and writes a disjoint group of tile scales.
@@ -4642,7 +4716,6 @@
         prob
         (i32_add keep 1i32)
         window
-        64i32
         scores
         scratch;
     #let _ <- shared_end scores;
@@ -4814,7 +4887,7 @@
         layer_out
     )
 }
-#compile_ptx joined_softmax_context_merge #to joined_softmax_context_merge_ptx;
+#compile_ptx joined_softmax_context_merge #to joined_softmax_context_merge_ptx #with sm_52 #block_x 128;
 #pub #fn load_joined_softmax_context_merge : (unit : ()) -> (i32, i64) #with IO {
     IO::cu_module_load_data joined_softmax_context_merge_ptx
 }

@@ -1,0 +1,10 @@
+#use std_core::io::IO;
+#use std_core::primitive::static_bytes::static_bytes_len;
+
+#entrypoint main;
+#fn main : () #with IO {
+    #let message = "Hello, Felis!\n";
+    #let out <- IO::stdout;
+    #let _ <- IO::sys_write out message (static_bytes_len message);
+    ()
+}

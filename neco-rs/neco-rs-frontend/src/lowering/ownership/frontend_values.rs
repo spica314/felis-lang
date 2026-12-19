@@ -284,7 +284,7 @@ impl Checker<'_> {
             ..Values::default()
         };
         let value = loop {
-            evaluation.changed = false;
+            evaluation.begin_pass();
             let value = self.frontend_call(name, &[], &scope, &mut evaluation);
             if !evaluation.changed {
                 break value;
@@ -298,7 +298,7 @@ impl Checker<'_> {
         let values = Values::from_bindings(env);
         let mut evaluation = Evaluation::default();
         loop {
-            evaluation.changed = false;
+            evaluation.begin_pass();
             let value = self.frontend_term(term, &values, &mut evaluation);
             if !evaluation.changed {
                 return value;
@@ -636,7 +636,10 @@ impl Checker<'_> {
         let Some(id) = active.intern(name, values, captures, arguments) else {
             return FrontendValue::Unknown;
         };
-        if active.nodes[id].running {
+        // Interning has already checked recursive growth, arguments and captures.
+        // Shared subcalls in a recursive parser can occur on many paths. Solve
+        // each equation once per pass and revisit it after any result widens.
+        if active.nodes[id].running || active.nodes[id].evaluated {
             return active.nodes[id].result.clone();
         }
         active.nodes[id].running = true;
@@ -653,6 +656,7 @@ impl Checker<'_> {
             .map(|ty| self.constrain_frontend(value, &ty, &mut HashSet::new()))
             .unwrap_or_default();
         active.nodes[id].running = false;
+        active.nodes[id].evaluated = true;
         assert_eq!(active.stack.pop(), Some(id));
         let next = active.nodes[id].result.widen(&value);
         if next != active.nodes[id].result {

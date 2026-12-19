@@ -1,0 +1,6 @@
+#use std_core::primitive::i32::i32;
+#use std_core::primitive::rc::Rc;
+#use std_core::primitive::array::Array;
+#pub #struct Box : (t : Type[0]) -> Type[0] {
+    value : t,
+}

@@ -37,7 +37,7 @@ impl Emitter<'_> {
             return self.force(*value).map(Some);
         }
         if let Some(key) = self.prepared.calls.get(&id)
-            && self.prepared_functions[key].frontend_only
+            && self.prepared_functions[key].policy.frontend_only
         {
             if let Some(key) = self.prepared.calls.get(&id)
                 && self.prepared_functions[key].signature.result == Some(ConcreteType::Never)
@@ -128,8 +128,11 @@ impl Emitter<'_> {
                 } else if matches!(&call, ResolvedCall::Builtin(name) if matches!(name.as_str(), "rc_new" | "rc_read" | "rc_read_shared" | "rc_share" | "rc_release"))
                     || matches!(call, ResolvedCall::Function(_))
                     && self.prepared.calls.get(&id).is_some_and(|key| {
-                        self.prepared_functions[key].metadata_result_parameters.is_some()
-                            || self.prepared_functions[key].metadata_result_shape.is_some()
+                        self.prepared_functions[key]
+                            .result_evidence
+                            .parameters
+                            .is_some()
+                            || self.prepared_functions[key].result_evidence.shape.is_some()
                     })
                 {
                     value

@@ -171,6 +171,45 @@
             },
     }
 }
+// The packed session holds all three rows until the following head launch
+// has completed. The default stream orders this norm after the last block.
+#pub #fn queue_head_norm : (x : Buffer) ->
+    (w : Buffer) ->
+    (out : Buffer) ->
+    (kernel : NormKernel) ->
+    (Buffer, Buffer, Buffer)
+    #with IO
+{
+    #let entry <- #match kernel {
+        NormKernel::resident entry => entry,
+        NormKernel::per_call => { #let _ <- IO::panic "resident head norm required"; },
+    };
+    #match (x, w, out) {
+        (Buffer::buffer n x, Buffer::buffer wn w, Buffer::buffer size out) =>
+            {
+                #if bool_not (norm_valid 1i32 n n wn) {
+                    #let _ <- IO::panic "head norm width";
+                };
+                #if bool_not (i32_eq size n) {
+                    #let _ <- IO::panic "head norm output";
+                };
+                #let eps = i32_bits_from_f32 0.000001f32;
+                #let offset = i32_bits_from_f32 1.0f32;
+                #let ((x, w, out, _, _, _, _), status) <- IO::cu_launch_loaded_sequence1_wait
+                    plamo_kernel_norm
+                    entry
+                    (x, w, out, eps, offset, 1i32, n)
+                    1i32
+                    128i32
+                    1i32
+                    1i32
+                    false;
+                #let _ <- check status;
+                (Buffer::buffer n x, Buffer::buffer wn w, Buffer::buffer size out)
+            },
+    }
+}
+
 #pub #fn swiglu_checked : (x : Buffer) ->
     (rows : i32) ->
     (inner : i32) ->

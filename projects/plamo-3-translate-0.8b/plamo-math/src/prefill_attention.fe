@@ -84,19 +84,6 @@
 }
 #fn prefix_max : (a : f32) -> (b : f32) -> f32 #with PTX { #if f32_gt b a { b } #else { a } }
 
-#fn prefix_warp_max : (value : f32) -> f32 #with PTX {
-    #let other <- warp_shuffle_xor_f32 value 16i32;
-    #let value = prefix_max value other;
-    #let other <- warp_shuffle_xor_f32 value 8i32;
-    #let value = prefix_max value other;
-    #let other <- warp_shuffle_xor_f32 value 4i32;
-    #let value = prefix_max value other;
-    #let other <- warp_shuffle_xor_f32 value 2i32;
-    #let value = prefix_max value other;
-    #let other <- warp_shuffle_xor_f32 value 1i32;
-    prefix_max value other
-}
-
 // The input is score minus the local maximum. Reduce to |r| <= ln(2)/2
 // and evaluate exp(r) before applying the exact power-of-two scale.
 #fn prefix_exp : (x : f32) -> f32 #with PTX {
@@ -170,7 +157,7 @@
     #let masked = -340282346638528859811704183484516925440.0f32;
     #let (scores, a) <- #if valid_lo { shared_get scores lo } #else { (scores, masked) };
     #let (scores, b) <- #if valid_hi { shared_get scores hi } #else { (scores, masked) };
-    #let maximum <- prefix_warp_max (prefix_max a b);
+    #let maximum <- plamo-math::inference_ptx::warp_max (prefix_max a b);
     #let wa <- #if valid_lo { prefix_exp (f32_sub a maximum) } #else { 0.0f32 };
     #let wb <- #if valid_hi { prefix_exp (f32_sub b maximum) } #else { 0.0f32 };
     #let mass <- plamo-math::ptx::warp_total (f32_add wa wb);
@@ -209,7 +196,7 @@
     #let at3 = i32_add base key3;
     #let valid3 = i32_lt (i32_add offset key3) limit;
     #let (scores, x3) <- #if valid3 { shared_get scores at3 } #else { (scores, masked) };
-    #let maximum <- prefix_warp_max (prefix_max (prefix_max x0 x1) (prefix_max x2 x3));
+    #let maximum <- plamo-math::inference_ptx::warp_max (prefix_max (prefix_max x0 x1) (prefix_max x2 x3));
     #let w0 <- #if valid0 { prefix_exp_fast (f32_sub x0 maximum) } #else { 0.0f32 };
     #let w1 <- #if valid1 { prefix_exp_fast (f32_sub x1 maximum) } #else { 0.0f32 };
     #let w2 <- #if valid2 { prefix_exp_fast (f32_sub x2 maximum) } #else { 0.0f32 };
@@ -433,7 +420,7 @@
     #let _ <- shared_end scratch;
     (partial, out)
 }
-#compile_ptx prefill_merge #to prefill_merge_ptx;
+#compile_ptx prefill_merge #to prefill_merge_ptx #with sm_52 #block_x 128;
 #pub #fn load_merge : (unit : ()) -> (i32, i64) #with IO {
     IO::cu_module_load_data prefill_merge_ptx
 }
@@ -1295,17 +1282,30 @@
     (q, (a, b, c, d))
 }
 
-#fn warp_attn_mask : (v : WarpAcc) -> (key : i32) -> (top : i32) -> (bottom : i32) -> WarpAcc
+#fn warp_attn_score : (score : f32) -> (key : i32) -> (query : i32) -> (window : i32) -> f32
+    #with PTX
+{
+    #let neg = -340282346638528859811704183484516925440.0f32;
+    #if i32_lt query key { neg } #else #if i32_lt (i32_sub query key) window {
+        f32_mul score 0.08838834764831845f32
+    } #else { neg }
+}
+
+#fn warp_attn_mask : (v : WarpAcc) ->
+    (key : i32) ->
+    (top : i32) ->
+    (bottom : i32) ->
+    (window : i32) ->
+    WarpAcc
     #with PTX
 {
     #let (a, b, c, d) = v;
-    #let neg = -340282346638528859811704183484516925440.0f32;
     #let next = i32_add key 1i32;
     (
-        #if i32_lt top key { neg } #else { f32_mul a 0.08838834764831845f32 },
-        #if i32_lt top next { neg } #else { f32_mul b 0.08838834764831845f32 },
-        #if i32_lt bottom key { neg } #else { f32_mul c 0.08838834764831845f32 },
-        #if i32_lt bottom next { neg } #else { f32_mul d 0.08838834764831845f32 }
+        warp_attn_score a key top window,
+        warp_attn_score b next top window,
+        warp_attn_score c key bottom window,
+        warp_attn_score d next bottom window
     )
 }
 
@@ -1464,6 +1464,7 @@
     (k : DeviceView f32) ->
     (out : DeviceView f32) ->
     (count : i32) ->
+    (window : i32) ->
     (DeviceView f32, DeviceView f32, DeviceView f32)
     #with PTX
 {
@@ -1488,6 +1489,10 @@
         #let bottom = tensor_bound row1 (i32_sub count 1i32);
         #let q0 = i32_add (i32_mul top 1024i32) (i32_mul head 64i32);
         #let q1 = i32_add (i32_mul bottom 1024i32) (i32_mul head 64i32);
+        // Skip entire invisible 64-key tiles. Mask the leading partial tile per query.
+        #let first = #if i32_lt start window { 0i32 } #else {
+            i32_mul (i32_shr (i32_sub start window) 6i32) 64i32
+        };
         #let upper = tensor_bound (i32_add start 16i32) count;
         #let last = i32_sub count 1i32;
         #let last_even = i32_mul (i32_shr last 1i32) 2i32;
@@ -1497,7 +1502,7 @@
             (q : DeviceView f32 = q)
             (k : DeviceView f32 = k)
             (shared : SharedView f32 = shared)
-            (offset : i32 = 0i32)
+            (offset : i32 = first)
             (top_max : f32 = lower)
             (bottom_max : f32 = lower)
             (m0 : f32 = 0.0f32)
@@ -1580,21 +1585,21 @@
                     #let mask_at = i32_add offset (i32_mul t 2i32);
                     #let tile0 = lower;
                     #let tile1 = lower;
-                    #let s0 = warp_attn_mask s0 (i32_add mask_at 0i32) top bottom;
+                    #let s0 = warp_attn_mask s0 (i32_add mask_at 0i32) top bottom window;
                     #let (tile0, tile1) = warp_attn_max_local s0 tile0 tile1;
-                    #let s1 = warp_attn_mask s1 (i32_add mask_at 8i32) top bottom;
+                    #let s1 = warp_attn_mask s1 (i32_add mask_at 8i32) top bottom window;
                     #let (tile0, tile1) = warp_attn_max_local s1 tile0 tile1;
-                    #let s2 = warp_attn_mask s2 (i32_add mask_at 16i32) top bottom;
+                    #let s2 = warp_attn_mask s2 (i32_add mask_at 16i32) top bottom window;
                     #let (tile0, tile1) = warp_attn_max_local s2 tile0 tile1;
-                    #let s3 = warp_attn_mask s3 (i32_add mask_at 24i32) top bottom;
+                    #let s3 = warp_attn_mask s3 (i32_add mask_at 24i32) top bottom window;
                     #let (tile0, tile1) = warp_attn_max_local s3 tile0 tile1;
-                    #let s4 = warp_attn_mask s4 (i32_add mask_at 32i32) top bottom;
+                    #let s4 = warp_attn_mask s4 (i32_add mask_at 32i32) top bottom window;
                     #let (tile0, tile1) = warp_attn_max_local s4 tile0 tile1;
-                    #let s5 = warp_attn_mask s5 (i32_add mask_at 40i32) top bottom;
+                    #let s5 = warp_attn_mask s5 (i32_add mask_at 40i32) top bottom window;
                     #let (tile0, tile1) = warp_attn_max_local s5 tile0 tile1;
-                    #let s6 = warp_attn_mask s6 (i32_add mask_at 48i32) top bottom;
+                    #let s6 = warp_attn_mask s6 (i32_add mask_at 48i32) top bottom window;
                     #let (tile0, tile1) = warp_attn_max_local s6 tile0 tile1;
-                    #let s7 = warp_attn_mask s7 (i32_add mask_at 56i32) top bottom;
+                    #let s7 = warp_attn_mask s7 (i32_add mask_at 56i32) top bottom window;
                     #let (tile0, tile1) = warp_attn_max_local s7 tile0 tile1;
                     #let tile0 <- warp_attn_local_max tile0;
                     #let tile1 <- warp_attn_local_max tile1;

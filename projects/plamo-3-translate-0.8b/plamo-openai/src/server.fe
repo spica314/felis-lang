@@ -191,7 +191,7 @@
     #let argc <- IO::argc ();
     #if bool_or (i32_lt argc 5i32) (i32_gt argc 7i32) {
         #let _ <- IO::panic
-            "usage: plamo-openai PLT2 CHECKPOINT TARGET SOURCE_OR_DASH [PORT [MAX_CONNECTIONS]]\n";
+            "usage: plamo-openai TOKENIZER.jsonl CHECKPOINT TARGET SOURCE_OR_DASH [PORT [MAX_CONNECTIONS]]\n";
     };
     #let port <- #if i32_gt argc 5i32 { positive_arg 5i32 } #else { 8080i32 };
     #if i32_gt port 65535i32 {

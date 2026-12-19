@@ -49,6 +49,8 @@ impl ConcreteTypes {
         if let Some(id) = self.types.get(source) {
             return Ok(*id);
         }
+        // Failed nominal expansion may replace an in-progress placeholder in
+        // place, so rollback must restore both the module and the type cache.
         let old_module = self.module.clone();
         let old_types = self.types.clone();
         let result = self.intern_inner(source).and_then(|ty| {

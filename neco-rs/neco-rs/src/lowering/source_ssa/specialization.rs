@@ -27,7 +27,7 @@ impl<'source> ValidatedSource<'source> {
             || p.signature.target != c::Target::Cpu
             || p.signature.io
             || p.signature.result != Some(ConcreteType::Never)
-            || !p.dependent_inputs.is_empty()
+            || !p.policy.dependent_inputs.is_empty()
             || !p.calls.values().any(|key| {
                 key.purpose == p.key.purpose
                     && key.declaration == p.key.declaration
@@ -613,41 +613,49 @@ impl<'source> ValidatedSource<'source> {
                 storage_writers: vec![],
                 capture_shapes: BTreeMap::new(),
                 input_shapes: vec![],
-                dependent_inputs: {
-                    let explicit = declaration
-                        .parameters
-                        .iter()
-                        .filter(|p| {
-                            crate::lowering::source_syntax::is_frontend_type_parameter(&p.ty)
-                        })
-                        .count();
-                    crate::lowering::source_types::dependent_parameters(declaration)
-                        .into_iter()
-                        .enumerate()
-                        .map(|(i, (_, index, fields))| {
-                            let runtime_index = declaration
-                                .parameters
-                                .iter()
-                                .take(index)
-                                .filter(|p| {
-                                    !crate::lowering::source_syntax::is_frontend_type_parameter(
-                                        &p.ty,
-                                    )
-                                })
-                                .count();
-                            DependentInput {
-                                parameter: runtime_index,
-                                fields,
-                                expected: key.arguments[explicit + i].clone(),
-                            }
-                        })
-                        .collect()
+                policy: PreparedPolicy {
+                    dependent_inputs: {
+                        let explicit = declaration
+                            .parameters
+                            .iter()
+                            .filter(|p| {
+                                crate::lowering::source_syntax::is_frontend_type_parameter(&p.ty)
+                            })
+                            .count();
+                        crate::lowering::source_types::dependent_parameters(declaration)
+                            .into_iter()
+                            .enumerate()
+                            .map(|(i, (_, index, fields))| {
+                                let runtime_index = declaration
+                                    .parameters
+                                    .iter()
+                                    .take(index)
+                                    .filter(|p| {
+                                        !crate::lowering::source_syntax::is_frontend_type_parameter(
+                                            &p.ty,
+                                        )
+                                    })
+                                    .count();
+                                DependentInput {
+                                    parameter: runtime_index,
+                                    fields,
+                                    expected: key.arguments[explicit + i].clone(),
+                                }
+                            })
+                            .collect()
+                    },
+                    frontend_only: frontend_only || key.purpose == Purpose::Statement,
+                    runtime_metadata_parameters,
+                    symbolic_never_inputs: false,
+                    strict_result: signature.result.as_ref() == Some(&ConcreteType::Unit)
+                        || declaration.body.tail.as_deref().is_some_and(|t| {
+                            matches!(
+                                crate::lowering::ungroup(t),
+                                Term::If(_) | Term::Loop(_) | Term::Match(_)
+                            )
+                        }),
                 },
-                frontend_only: frontend_only || key.purpose == Purpose::Statement,
-                runtime_metadata_parameters,
-                symbolic_never_inputs: false,
-                metadata_result_parameters: None,
-                metadata_result_shape: None,
+                result_evidence: ResultEvidence::default(),
                 key,
                 signature: signature.clone(),
                 checked,
@@ -663,13 +671,6 @@ impl<'source> ValidatedSource<'source> {
                     .filter(|p| !crate::lowering::source_syntax::is_frontend_type_parameter(&p.ty))
                     .map(|p| p.name.clone())
                     .collect(),
-                strict_result: signature.result.as_ref() == Some(&ConcreteType::Unit)
-                    || declaration.body.tail.as_deref().is_some_and(|t| {
-                        matches!(
-                            crate::lowering::ungroup(t),
-                            Term::If(_) | Term::Loop(_) | Term::Match(_)
-                        )
-                    }),
                 frontend_argument_positions: declaration
                     .parameters
                     .iter()
@@ -725,13 +726,13 @@ impl<'source> ValidatedSource<'source> {
             } else {
                 capture_map[&p.key].clone()
             };
-            p.frontend_only |= p
+            p.policy.frontend_only |= p
                 .captures
                 .iter()
                 .any(|name| metadata_imports.contains_key(name));
             p.captures.retain(|name| import_types.contains_key(name));
             for name in &p.captures {
-                p.frontend_only |= self
+                p.policy.frontend_only |= self
                     .type_declarations()
                     .contains_metadata(&import_types[name])?;
                 let ty = interner.intern(&import_types[name])?;
@@ -760,7 +761,7 @@ impl<'source> ValidatedSource<'source> {
                         || p.key.context.contains_key(name)
                 })
             {
-                p.frontend_only = false;
+                p.policy.frontend_only = false;
             }
         }
         // Finite return provenance is solved before signatures are registered.
@@ -769,7 +770,7 @@ impl<'source> ValidatedSource<'source> {
         phase.finish("ssa-prepare");
         let mut static_results = HashMap::new();
         for p in &prepared {
-            if p.signature.result.is_none() && !p.frontend_only {
+            if p.signature.result.is_none() && !p.policy.frontend_only {
                 static_results.insert(
                     p.key.clone(),
                     self.resolve_metadata_result(&p.key, &mut Default::default())?,
@@ -833,9 +834,9 @@ impl<'source> ValidatedSource<'source> {
                 && !contextual_arguments
                 && type_values_are_reads(&p.checked)
             {
-                p.metadata_result_parameters = Some(origin.clone());
-                p.runtime_metadata_parameters = true;
-                p.frontend_only = false;
+                p.result_evidence.parameters = Some(origin.clone());
+                p.policy.runtime_metadata_parameters = true;
+                p.policy.frontend_only = false;
             }
         }
         for p in &mut prepared {
@@ -877,8 +878,8 @@ impl<'source> ValidatedSource<'source> {
             {
                 // Copy capture fields use their validated contextual evidence;
                 // a scalar result needs no frontend value in its return ABI.
-                p.frontend_only = false;
-                p.runtime_metadata_parameters = true;
+                p.policy.frontend_only = false;
+                p.policy.runtime_metadata_parameters = true;
             }
         }
         let regular_results = regular_returns::solve(
@@ -897,32 +898,32 @@ impl<'source> ValidatedSource<'source> {
                         SourceShape::Array(_, StorageEvidence::Known(_) | StorageEvidence::Empty)
                     ))
             {
-                p.metadata_result_shape = Some(shape.clone());
-                p.runtime_metadata_parameters = true;
-                p.frontend_only = false;
+                p.result_evidence.shape = Some(shape.clone());
+                p.policy.runtime_metadata_parameters = true;
+                p.policy.frontend_only = false;
             }
-            if p.frontend_only
+            if p.policy.frontend_only
                 && capture_map[&p.key].is_empty()
                 && self.supports_symbolic_never_inputs(p, &interner)?
             {
                 // Each erased field is represented by a symbolic projection of
                 // this activation's argument. The recursive edge carries only
                 // the runtime fields; it never assumes a concrete Type value.
-                p.symbolic_never_inputs = true;
-                p.runtime_metadata_parameters = true;
-                p.frontend_only = false;
+                p.policy.symbolic_never_inputs = true;
+                p.policy.runtime_metadata_parameters = true;
+                p.policy.frontend_only = false;
             }
         }
         loop {
             let blocked = prepared
                 .iter()
-                .filter(|p| p.frontend_only)
+                .filter(|p| p.policy.frontend_only)
                 .map(|p| p.key.clone())
                 .collect::<std::collections::HashSet<_>>();
             let mut changed = false;
             for p in &mut prepared {
-                if p.runtime_metadata_parameters
-                    && !p.frontend_only
+                if p.policy.runtime_metadata_parameters
+                    && !p.policy.frontend_only
                     && p.calls.iter().any(|(id, key)| {
                         blocked.contains(key)
                             && !p.checked.nodes()[id.0].path().is_some_and(|path| {
@@ -931,7 +932,7 @@ impl<'source> ValidatedSource<'source> {
                             })
                     })
                 {
-                    p.frontend_only = true;
+                    p.policy.frontend_only = true;
                     changed = true;
                 }
             }
@@ -962,7 +963,7 @@ impl<'source> ValidatedSource<'source> {
             .collect::<BTreeSet<_>>();
         let mut signatures = vec![];
         for p in &prepared {
-            if p.frontend_only {
+            if p.policy.frontend_only {
                 signatures.push(None);
                 continue;
             }
@@ -1097,7 +1098,7 @@ impl<'source> ValidatedSource<'source> {
         }
         let mut metadata_results = HashMap::new();
         for p in &prepared {
-            if p.signature.result.is_none() && !p.frontend_only {
+            if p.signature.result.is_none() && !p.policy.frontend_only {
                 metadata_results.insert(
                     p.key.clone(),
                     self.resolve_metadata_result(&p.key, &mut std::collections::HashSet::new())?,
@@ -1166,7 +1167,7 @@ impl SsaPlan<'_, '_> {
         phase.finish("ssa-module-setup");
         let mut process_functions = ProcessFunctions::default();
         for p in &prepared {
-            if p.frontend_only || p.signature.result.is_none() {
+            if p.policy.frontend_only || p.signature.result.is_none() {
                 continue;
             }
             let id = functions[&p.key];
@@ -1194,7 +1195,7 @@ impl SsaPlan<'_, '_> {
         phase.finish("ssa-owner-equations");
         let mut emission = prepared
             .iter()
-            .filter(|p| !p.frontend_only)
+            .filter(|p| !p.policy.frontend_only)
             .map(|p| (p.key.clone(), functions[&p.key]))
             .collect::<Vec<_>>();
         let mut cursor = 0;
@@ -1261,7 +1262,7 @@ impl SsaPlan<'_, '_> {
                 let capture_runtime_type = emitter.value(value).ty;
                 let contextual =
                     p.key.context.get(name).filter(|_| {
-                        p.signature.result.is_none() || p.metadata_result_shape.is_some()
+                        p.signature.result.is_none() || p.result_evidence.shape.is_some()
                     });
                 if let Some(shape) = p.capture_shapes.get(name) {
                     value = emitter.restore_source_value(value, shape)?;
@@ -1274,8 +1275,8 @@ impl SsaPlan<'_, '_> {
                         None,
                     )?;
                     value = emitter.restore_source_value(value, &shape)?;
-                } else if (p.metadata_result_parameters.is_some()
-                    || p.metadata_result_shape.is_some())
+                } else if (p.result_evidence.parameters.is_some()
+                    || p.result_evidence.shape.is_some())
                     && emitter
                         .declarations
                         .contains_metadata(&import_types[name])?
@@ -1305,10 +1306,11 @@ impl SsaPlan<'_, '_> {
                 let mut value = value;
                 if let Some(shape) = p.input_shapes.get(index).and_then(Option::as_ref) {
                     value = emitter.restore_source_value(value, shape)?;
-                } else if (p.metadata_result_parameters.is_some()
-                    || p.metadata_result_shape.is_some()
-                    || p.symbolic_never_inputs
-                    || p.dependent_inputs
+                } else if (p.result_evidence.parameters.is_some()
+                    || p.result_evidence.shape.is_some()
+                    || p.policy.symbolic_never_inputs
+                    || p.policy
+                        .dependent_inputs
                         .iter()
                         .any(|input| input.parameter == index))
                     && emitter
@@ -1326,7 +1328,7 @@ impl SsaPlan<'_, '_> {
                         emitter.value(value).ty,
                         None,
                     )?;
-                    for input in &p.dependent_inputs {
+                    for input in &p.policy.dependent_inputs {
                         if input.parameter == index {
                             emitter.set_shape_field(
                                 &mut shape,
@@ -1362,7 +1364,7 @@ impl SsaPlan<'_, '_> {
                 }
             }
             if let Some(value) = emitter.node(p.checked.root(), &mut env)? {
-                if let Some(expected @ SourceShape::Array(_, _)) = &p.metadata_result_shape {
+                if let Some(expected @ SourceShape::Array(_, _)) = &p.result_evidence.shape {
                     let actual = emitter.source_shape(value)?;
                     if join_metadata_shapes(&actual, expected).as_ref() != Some(expected) {
                         return Err(error(
@@ -1389,7 +1391,7 @@ impl SsaPlan<'_, '_> {
                 }
                 let value = if let V::Metadata(metadata) = value {
                     if p.signature.result.is_some()
-                        || emitter.metadata[metadata] != metadata_results[&p.key]
+                        || emitter.metadata[metadata.0] != metadata_results[&p.key]
                     {
                         return Err(error("metadata result disagrees with its specialization"));
                     }

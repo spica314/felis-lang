@@ -20,7 +20,7 @@ Review the PLaMo Community License Agreement in
 and [Japanese](https://huggingface.co/pfnet/plamo-3-translate-0.8b/blob/8b4d42855622093e610ba9b90c2d2b59f8d5c15d/LICENSE/ja)
 before using or redistributing model materials. The Felis source licenses do
 not cover the model. The weights and vocabulary are downloaded separately.
-Keep `.local/`, including the derived vocabulary, out of published copies
+Keep `.local/` out of published copies
 and container images.
 
 ## Prepare the model
@@ -53,24 +53,9 @@ target/release/neco-rs build "$project/plamo-validate-checkpoint" -o "$project/.
 "$project/.local/plamo-validate-checkpoint" "$project" "$project/.local"
 ```
 
-### Compile the vocabulary
-
-With the pinned `tokenizer.jsonl` available locally, this step needs only
-the Felis compiler and a CPU. The Felis tool checks the SHA-256 of both
-the input and the compiled PLT2 bytes before creating the output file.
-Use a new path in a trusted directory. Reuse an existing vocabulary for
-the same revision if its SHA-256 matches
-`859b17a705d7225bdc713052782ebde0d11a3437180f6c018d26cf064bc234af`.
-
-```sh
-project=projects/plamo-3-translate-0.8b
-cargo build --offline --release -p neco-rs
-target/release/neco-rs build "$project/plamo-prepare-tokenizer" -o "$project/.local/plamo-prepare-tokenizer"
-"$project/.local/plamo-prepare-tokenizer" \
-  "$project/.local/tokenizer.jsonl" "$project/.local/native-vocab.plt2"
-```
-
-For HTTP requests, continue with the [server and Podman guide](OPENAI.md).
+The [server](OPENAI.md) and command-line translator both read the original
+`tokenizer.jsonl` at startup. They check its size and SHA-256, build the
+vocabulary in memory and verify the resulting digest.
 
 ## Translate a file
 
@@ -84,7 +69,7 @@ target/release/neco-rs build "$project/plamo-translate" -o "$project/.local/plam
 input=$(mktemp "$project/.local/input.XXXXXX") || exit 1
 printf '%s' '猫は窓のそばで眠っています。' > "$input"
 CUDA_VISIBLE_DEVICES=0 "$project/.local/plamo-translate" \
-  "$project/.local/native-vocab.plt2" "$project/.local/model.safetensors" \
+  "$project/.local/tokenizer.jsonl" "$project/.local/model.safetensors" \
   en ja 16 "$input"
 ```
 

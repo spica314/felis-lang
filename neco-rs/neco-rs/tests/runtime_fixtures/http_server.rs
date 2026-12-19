@@ -331,9 +331,8 @@ fn http_server_pure_parser_and_invalid_send_arguments() {
         #let _ <- IO::sys_close fd;
     } #else {
         #let text <- IO::arg 1i32;
-        #let (text, n) = string_len text;
-        #let (a, text, _) = append (arrayvl_new u8 n) 0i32 text;
-        string_free text;
+        #let (text, n) = std_core::string::string_len text;
+        #let a = std_core::string::string_as_arrayvl text;
         #let (a, me, ts, te, length, code) = #if i32_gt argc 2i32 { parse_head_with_limits a n 70000i32 } #else { parse_head a n };
         array_free a;
         #let _ <- IO::sys_exit code;

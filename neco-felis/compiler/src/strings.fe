@@ -1,0 +1,115 @@
+// String literals are UTF-8 byte sequences. Escape decoding preserves
+// embedded NUL bytes, and failure points at the original backslash.
+#use std_core::option::Option;
+#use std_core::primitive::vec::Vec;
+#use std_core::primitive::vec::vec_new;
+#use std_core::primitive::vec::vec_free;
+#use std_core::primitive::vec::vec_push;
+#use std_core::primitive::u8::u8_eq;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_sub;
+#use std_core::string::String;
+#use std_core::string::string_get_u8;
+#use std_core::string::string_free;
+#use std_felis_parser::ParsedTerm;
+#use std_felis_parser::Span;
+#use neco-felis-compiler::state::Code;
+#use neco-felis-compiler::state::Scalar;
+#use neco-felis-compiler::state::Diagnostic;
+#use neco-felis-compiler::state::bad;
+
+#fn escape : (b : u8) -> Option u8 {
+    #if u8_eq b 110u8 {
+        #return (Option::some u8 10u8);
+    };
+    #if u8_eq b 114u8 {
+        #return (Option::some u8 13u8);
+    };
+    #if u8_eq b 116u8 {
+        #return (Option::some u8 9u8);
+    };
+    #if u8_eq b 48u8 {
+        #return (Option::some u8 0u8);
+    };
+    #if u8_eq b 92u8 {
+        #return (Option::some u8 b);
+    };
+    #if u8_eq b 34u8 {
+        #return (Option::some u8 b);
+    };
+    #if u8_eq b 39u8 {
+        #return (Option::some u8 b);
+    };
+    Option::none u8
+}
+
+#pub #fn literal : (tree : ParsedTerm) ->
+    (code : Code) ->
+    (span : Span) ->
+    (ParsedTerm, Code, Option Diagnostic) {
+    #let (tree, text) = std_felis_parser::term_text tree span;
+    #let text = #match text {
+        Option::some _ text => text,
+        Option::none _ =>
+            {
+                #return (tree, code, bad span.start);
+            },
+    };
+    #let end = i32_sub (i32_sub span.end span.start) 1i32;
+    #let (text, data, error) = #loop
+        (text : String = text)
+        (data : Vec u8 = vec_new u8 end)
+        (i : i32 = 1i32)
+    {
+        #if i32_eq i end {
+            #break (text, data, Option::none Diagnostic);
+        };
+        #let (text, b) = string_get_u8 text i;
+        #let next = i32_add i 1i32;
+        #if u8_eq b 92u8 {
+            #if i32_eq next end {
+                #break (text, data, bad (i32_add span.start i));
+            };
+            #let (text, suffix) = string_get_u8 text next;
+            #match escape suffix {
+                Option::some _ byte =>
+                    {
+                        #continue text (vec_push u8 data byte) (i32_add next 1i32);
+                    },
+                _ =>
+                    {
+                        #break (text, data, bad (i32_add span.start i));
+                    },
+            }
+        };
+        #continue text (vec_push u8 data b) next;
+    };
+    string_free text;
+    #match error {
+        Option::some _ _ =>
+            {
+                vec_free u8 data;
+                #return (tree, code, error);
+            },
+        _ => (),
+    };
+    #let Code {
+        frame = frame,
+        kind = old,
+        names = names,
+        program = program
+    }
+    = code;
+    #let program = neco-felis-compiler::ir::literal program data;
+    (
+        tree,
+        Code {
+            frame = frame,
+            kind = Scalar::bytes,
+            names = names,
+            program = program
+        },
+        error
+    )
+}

@@ -1,3 +1,5 @@
+#use std_core::primitive::static_bytes::static_bytes_get;
+#use std_core::primitive::static_bytes::static_bytes_len;
 #use std_inference::control::StopReason;
 #use std_core::primitive::array::ArrayVL;
 #use std_core::primitive::array::arrayvl_new;
@@ -105,6 +107,12 @@
     string_free s;
     (a, ok)
 }
+#fn same_literal : (a : ArrayVL u8) -> (n : i32) -> (s : StaticBytes) -> (ArrayVL u8, bool) {
+    #if i32_eq n (static_bytes_len s) {
+        #let (a, end) = match_literal a 0i32 s;
+        (a, i32_eq end n)
+    } #else { (a, false) }
+}
 // status: 1 field, 0 closing brace, -1 syntax error. Closing brace after
 // a comma is rejected, as are absent commas and non-string decoded keys.
 #fn field : (a : ArrayVL u8) ->
@@ -141,8 +149,8 @@
         (pn : i32 = 0i32)
     {
         #let (a, p, key, kn, status) = field a p first text_limit;
-        #let (key, is_role) = same key kn (string_from_static "role");
-        #let (key, is_content) = same key kn (string_from_static "content");
+        #let (key, is_role) = same_literal key kn "role";
+        #let (key, is_content) = same_literal key kn "content";
         array_free key;
         #if i32_eq status 0i32 {
             #break (a, #if bool_and role content { p } #else { -1i32 }, prompt, pn);
@@ -158,7 +166,7 @@
         };
         #let (a, p, value, vn) = text a p (#if is_role { 4096i32 } #else { text_limit });
         #if is_role {
-            #let (value, ok) = same value vn (string_from_static "user");
+            #let (value, ok) = same_literal value vn "user";
             array_free value;
             #if bool_not ok {
                 #break (a, -1i32, prompt, pn);
@@ -219,12 +227,12 @@
         (streaming : bool = false)
     {
         #let (a, p, key, kn, status) = field a p first text_limit;
-        #let (key, im) = same key kn (string_from_static "model");
-        #let (key, ims) = same key kn (string_from_static "messages");
-        #let (key, ix) = same key kn (string_from_static "max_tokens");
-        #let (key, ix_completion) = same key kn (string_from_static "max_completion_tokens");
+        #let (key, im) = same_literal key kn "model";
+        #let (key, ims) = same_literal key kn "messages";
+        #let (key, ix) = same_literal key kn "max_tokens";
+        #let (key, ix_completion) = same_literal key kn "max_completion_tokens";
         #let ix = bool_or ix (bool_and allow_stream ix_completion);
-        #let (key, ist) = same key kn (string_from_static "stream");
+        #let (key, ist) = same_literal key kn "stream";
         array_free key;
         #if i32_eq status 0i32 {
             #break (a, expected, p, prompt, pn, count, streaming, bool_and model msgs);
@@ -261,9 +269,9 @@
             #continue a p expected false model msgs true stream prompt pn value streaming;
         };
         #let (a, p) = ws a p;
-        #let (a, end) = #if allow_stream { bool_literal a p "true" } #else { (a, -1i32) };
+        #let (a, end) = #if allow_stream { match_literal a p "true" } #else { (a, -1i32) };
         #let wants_stream = bool_not (i32_lt end 0i32);
-        #let (a, p) = #if wants_stream { (a, end) } #else { bool_literal a p "false" };
+        #let (a, p) = #if wants_stream { (a, end) } #else { match_literal a p "false" };
         #continue a p expected false model msgs max true prompt pn count wants_stream;
     };
     #let (a, p) = ws a p;
@@ -521,29 +529,22 @@
     array_free p
 }
 
-#fn bool_literal : (a : ArrayVL u8) -> (p : i32) -> (literal : StaticBytes) -> (ArrayVL u8, i32) {
+#fn match_literal : (a : ArrayVL u8) -> (p : i32) -> (literal : StaticBytes) -> (ArrayVL u8, i32) {
     #let (a, n) = array_len a;
-    #let s = string_from_static literal;
-    #let (s, length) = string_len s;
+    #let length = static_bytes_len literal;
     #if bool_or (i32_lt p 0i32) (i32_lt (i32_sub n p) length) {
-        string_free s;
         (a, -1i32)
     } #else {
-        #let (a, s, ok) = #loop
-            (a : ArrayVL u8 = a)
-            (s : String = s)
-            (j : i32 = 0i32)
-            (ok : bool = true)
-        {
+        #loop (a : ArrayVL u8 = a) (j : i32 = 0i32) {
             #if i32_eq j length {
-                #break (a, s, ok);
+                #break (a, i32_add p length);
             };
             #let (a, b) = array_get a (i32_add p j);
-            #let (s, c) = string_get_u8 s j;
-            #continue a s (i32_add j 1i32) (bool_and ok (u8_eq b c));
-        };
-        string_free s;
-        (a, #if ok { i32_add p length } #else { -1i32 })
+            #if bool_not (u8_eq b (static_bytes_get literal j)) {
+                #break (a, -1i32);
+            };
+            #continue a (i32_add j 1i32);
+        }
     }
 }
 
@@ -557,21 +558,21 @@
 #fn same_header : (a : ArrayVL u8) ->
     (start : i32) ->
     (end : i32) ->
-    (text : String) ->
+    (text : StaticBytes) ->
     (ArrayVL u8, bool) {
-    #let (text, n) = string_len text;
-    #let (a, text, ok) = #if i32_eq n (i32_sub end start) {
-        #loop (a : ArrayVL u8 = a) (text : String = text) (i : i32 = 0i32) (ok : bool = true) {
+    #let n = static_bytes_len text;
+    #if i32_eq n (i32_sub end start) {
+        #loop (a : ArrayVL u8 = a) (i : i32 = 0i32) {
             #if i32_eq i n {
-                #break (a, text, ok);
+                #break (a, true);
             };
             #let (a, b) = byte a (i32_add start i);
-            #let (text, c) = string_get_u8 text i;
-            #continue a text (i32_add i 1i32) (bool_and ok (i32_eq (lower b) (i32_from_u8 c)));
+            #if bool_not (i32_eq (lower b) (i32_from_u8 (static_bytes_get text i))) {
+                #break (a, false);
+            };
+            #continue a (i32_add i 1i32);
         }
-    } #else { (a, text, false) };
-    string_free text;
-    (a, ok)
+    } #else { (a, false) }
 }
 #fn line : (a : ArrayVL u8) -> (start : i32) -> (n : i32) -> (ArrayVL u8, i32, bool) {
     #loop (a : ArrayVL u8 = a) (i : i32 = start) {
@@ -632,13 +633,13 @@
             };
             #continue a (i32_add j 1i32);
         };
-        #let (a, is_ct) = same_header a p colon (string_from_static "content-type");
+        #let (a, is_ct) = same_header a p colon "content-type";
         #if is_ct {
             #if seen {
                 #break (a, false);
             };
             #let (a, start, stop) = trim a (i32_add colon 1i32) end;
-            #let (a, valid) = same_header a start stop (string_from_static "application/json");
+            #let (a, valid) = same_header a start stop "application/json";
             #if bool_not valid {
                 #break (a, false);
             };
@@ -656,8 +657,8 @@
     (headers : ArrayVL u8) ->
     (hn : i32) ->
     (ArrayVL u8, ArrayVL u8, ArrayVL u8, i32) {
-    #let (method, post) = same method mn (string_from_static "POST");
-    #let (target, path) = same target tn (string_from_static "/v1/chat/completions");
+    #let (method, post) = same_literal method mn "POST";
+    #let (target, path) = same_literal target tn "/v1/chat/completions";
     #let (headers, ct) = content_type headers hn;
     (
         method,

@@ -1,4 +1,10 @@
-#use neco-felis-compiler::frontend::Program;
+#use std_core::primitive::array::array_get;
+#use std_core::primitive::array::array_free;
+#use neco-felis-compiler::ir::Program;
+#use neco-felis-compiler::ir::Instruction;
+#use neco-felis-compiler::ir::instruction;
+#use std_core::primitive::i32::i32_mul;
+#use std_core::primitive::i32::i32_sub;
 #use std_core::primitive::array::ArrayVL;
 #use std_core::primitive::array::array_set;
 #use std_core::primitive::array::arrayvl_new;
@@ -20,16 +26,10 @@
     }
 }
 
-#pub #fn emit : (program : Program) -> ArrayVL u8 {
-    #let Program {
-        exit_status = status
-    }
-    = program;
+#fn header : (size : i32) -> (code : i32) -> ArrayVL u8 {
     #let elf_header_size = 64i32;
+    #let stack_header = 120i32;
     #let program_header_size = 56i32;
-    #let stack_header = i32_add elf_header_size program_header_size;
-    #let code = i32_add stack_header program_header_size;
-    #let size = i32_add code 12i32;
     #let base = 4194304u64;
     #let image = arrayvl_new u8 size;
     // ELF64, little endian, version 1. All other identification bytes are zero.
@@ -55,10 +55,342 @@
     #let image = put_le image stack_header 4i32 0x6474e551u64;
     #let image = put_le image (i32_add stack_header 4i32) 4i32 6u64;
 
-    // mov edi, status; mov eax, SYS_exit; syscall.
-    #let image = array_set image code 0xbfu8;
-    #let image = put_le image (i32_add code 1i32) 4i32 (u64_from_i32 status);
-    #let image = array_set image (i32_add code 5i32) 0xb8u8;
-    #let image = put_le image (i32_add code 6i32) 4i32 60u64;
-    put_le image (i32_add code 10i32) 2i32 0x050fu64
+    image
+}
+
+// The right operand is popped into ecx and the left into eax. A 32-bit
+// operation retains the low 32 bits. cdq; idiv ecx uses signed operands.
+#fn binary : (op : Instruction) -> (i32, u64) {
+    #match op {
+        Instruction::xor => (2i32, 0xc831u64),
+        Instruction::shl => (2i32, 0xe0d3u64),
+        Instruction::shr => (2i32, 0xe8d3u64),
+        Instruction::add => (2i32, 0xc801u64),
+        Instruction::sub => (2i32, 0xc829u64),
+        Instruction::mul => (3i32, 0xc1af0fu64),
+        Instruction::div => (3i32, 0xf9f799u64),
+        Instruction::rem => (5i32, 0xd089f9f799u64),
+        _ => (2i32, 0x0b0fu64),
+    }
+}
+
+#fn width : (op : Instruction) -> i32 {
+    #match op {
+        Instruction::constant _ => 5i32,
+        Instruction::load _ => 7i32,
+        Instruction::exit => 8i32,
+        Instruction::narrow => 5i32,
+        Instruction::wrap_some => 9i32,
+        Instruction::present => 6i32,
+        Instruction::unwrap => 4i32,
+        Instruction::address _ => 8i32,
+        Instruction::byte_length => 4i32,
+        Instruction::byte_get => 16i32,
+        Instruction::write => 23i32,
+        Instruction::target _ => 0i32,
+        Instruction::jump _ => 5i32,
+        Instruction::depth _ => 0i32,
+        Instruction::store _ => 7i32,
+        Instruction::discard _ => 7i32,
+        Instruction::label _ => 0i32,
+        Instruction::invoke _ => 5i32,
+        Instruction::frame _ => 0i32,
+        Instruction::result _ => 1i32,
+        Instruction::early _ => 11i32,
+        Instruction::guard_end => 0i32,
+        Instruction::ret _ => 4i32,
+        Instruction::branch => 9i32,
+        Instruction::compare _ => 11i32,
+        Instruction::otherwise => 5i32,
+        Instruction::join => 0i32,
+        Instruction::leave _ => 9i32,
+        _ =>
+            {
+                #let (size, bits) = binary op;
+                i32_add size 3i32
+            },
+    }
+}
+
+#fn emit_step : (image : ArrayVL u8) ->
+    (pos : i32) ->
+    (depth : i32) ->
+    (op : Instruction) ->
+    (ArrayVL u8, i32) {
+    #match op {
+        Instruction::constant value =>
+            {
+                #let image = array_set image pos 0x68u8;
+                (put_le image (i32_add pos 1i32) 4i32 (u64_from_i32 value), i32_add depth 1i32)
+            },
+        Instruction::compare cc =>
+            {
+                // pop rcx; pop rax; cmp eax, ecx; setcc al; movzx eax, al; push rax
+                #let image = put_le image pos 5i32 0x0fc8395859u64;
+                #let image = put_le image (i32_add pos 5i32) 1i32 (u64_from_i32 cc);
+                #let image = put_le image (i32_add pos 6i32) 5i32 0x50c0b60fc0u64;
+                (image, i32_sub depth 1i32)
+            },
+        Instruction::exit => (finish (array_set image pos 0x5fu8) (i32_add pos 1i32), 0i32),
+        Instruction::label _ => (image, 0i32),
+        // Option occupies one stack slot. Bit 32 is the tag. Clear the
+        // upper half first because push imm32 sign-extends negative values.
+        Instruction::wrap_some =>
+            {
+                #let image = put_le image pos 8i32 0x20e8ba0f48c08958u64;
+                (array_set image (i32_add pos 8i32) 0x50u8, depth)
+            },
+        Instruction::present => (put_le image pos 6i32 0x5020e8c14858u64, depth),
+        Instruction::unwrap => (put_le image pos 4i32 0x50c08958u64, depth),
+        // pop rax; movzx eax, al; push rax
+        Instruction::narrow => (put_le image pos 5i32 0x50c0b60f58u64, depth),
+        // pop rax; mov eax, [rax]; push rax
+        Instruction::byte_length => (put_le image pos 4i32 0x50008b58u64, depth),
+        Instruction::byte_get =>
+            {
+                // pop rcx; pop rax; mov ecx, ecx; cmp ecx, [rax]; jb +2
+                #let image = put_le image pos 8i32 0x0272083bc9895859u64;
+                // ud2; movzx eax, byte [rax + rcx + 4]; push rax
+                #let image = put_le image (i32_add pos 8i32) 8i32 0x50040844b60f0b0fu64;
+                (image, i32_sub depth 1i32)
+            },
+        Instruction::write =>
+            {
+                // pop rdx, rsi, rdi. Zero-extend edx and reject counts
+                // above the literal length (including negative signed counts).
+                // cmp edx,[rsi] / jbe +2 / ud2 / add rsi,4
+                #let image = put_le image pos 8i32 0x76163bd2895f5e5au64;
+                #let image = put_le image (i32_add pos 8i32) 7i32 0x04c683480b0f02u64;
+                // mov eax,1 / syscall / push rax
+                #let image = put_le image (i32_add pos 15i32) 8i32 0x50050f00000001b8u64;
+                (image, i32_sub depth 2i32)
+            },
+        Instruction::target _ => (image, depth),
+        Instruction::depth n => (image, n),
+        Instruction::store slot =>
+            {
+                // pop [rsp + disp32] computes its address after incrementing rsp.
+                #let disp = i32_mul 8i32 (i32_sub (i32_sub depth 2i32) slot);
+                #let image = put_le image pos 3i32 0x24848fu64;
+                (put_le image (i32_add pos 3i32) 4i32 (u64_from_i32 disp), i32_sub depth 1i32)
+            },
+        Instruction::discard n =>
+            {
+                #let image = put_le image pos 3i32 0xc48148u64;
+                (
+                    put_le image (i32_add pos 3i32) 4i32 (u64_from_i32 (i32_mul n 8i32)),
+                    i32_sub depth n
+                )
+            },
+        Instruction::frame n => (image, i32_add n 1i32),
+        Instruction::result n => (array_set image pos 0x50u8, i32_add (i32_sub depth n) 1i32),
+        // pop rax; ret imm16. The Stage 1 depth check bounds argument bytes.
+        Instruction::ret n =>
+            {
+                #let image = put_le image pos 2i32 0xc258u64;
+                (put_le image (i32_add pos 2i32) 2i32 (u64_from_i32 (i32_mul n 8i32)), 0i32)
+            },
+        // Return directly through the enclosing function's saved address.
+        // The linear layout still tracks the value for the untaken path.
+        Instruction::early n =>
+            {
+                #let slots = i32_sub (i32_sub depth n) 2i32;
+                #let image = put_le image pos 4i32 0xc4814858u64;
+                #let image = put_le
+                    image
+                    (i32_add pos 4i32)
+                    4i32
+                    (u64_from_i32 (i32_mul slots 8i32));
+                #let image = array_set image (i32_add pos 8i32) 0xc2u8;
+                (put_le image (i32_add pos 9i32) 2i32 (u64_from_i32 (i32_mul n 8i32)), depth)
+            },
+        Instruction::leave count =>
+            {
+                // pop rax; add rsp, count * 8; push rax
+                #let image = put_le image pos 4i32 0xc4814858u64;
+                #let image = put_le
+                    image
+                    (i32_add pos 4i32)
+                    4i32
+                    (u64_from_i32 (i32_mul count 8i32));
+                (array_set image (i32_add pos 8i32) 0x50u8, i32_sub depth count)
+            },
+        Instruction::load slot =>
+            {
+                // push qword [rsp + 8 * (depth - 1 - slot)]
+                #let disp = i32_mul 8i32 (i32_sub (i32_sub depth 1i32) slot);
+                #let image = put_le image pos 3i32 0x24b4ffu64;
+                (put_le image (i32_add pos 3i32) 4i32 (u64_from_i32 disp), i32_add depth 1i32)
+            },
+        _ =>
+            {
+                #let (size, bits) = binary op;
+                #let image = put_le image pos 2i32 0x5859u64;
+                #let start = i32_add pos 2i32;
+                #let image = put_le image start size bits;
+                (array_set image (i32_add start size) 0x50u8, i32_sub depth 1i32)
+            },
+    }
+}
+
+#fn finish : (image : ArrayVL u8) -> (pos : i32) -> ArrayVL u8 {
+    // mov eax, SYS_exit; syscall
+    put_le image pos 7i32 0x050f0000003cb8u64
+}
+
+#pub #fn emit : (program : Program) -> ArrayVL u8 {
+    #let (ops, count) = neco-felis-compiler::ir::count program;
+    #let code = 176i32;
+    // Preserve the original 12-byte exit sequence for an immediate status.
+    #let ops = #if i32_eq count 2i32 {
+        #let (ops, op) = instruction ops 0i32;
+        #match op {
+            Instruction::constant value =>
+                {
+                    neco-felis-compiler::ir::free ops;
+                    #let image = array_set (header (i32_add code 12i32) code) code 0xbfu8;
+                    #let image = put_le image (i32_add code 1i32) 4i32 (u64_from_i32 value);
+                    #return (finish image (i32_add code 5i32));
+                },
+            _ => ops,
+        }
+    } #else { ops };
+    // Even labels identify functions and odd labels identify loop
+    // boundaries. Both indices are bounded by the instruction count.
+    #let (ops, labels, size) = #loop
+        (ops : Program = ops)
+        (labels : ArrayVL i32 = arrayvl_new i32 (i32_mul count 2i32))
+        (i : i32 = 0i32)
+        (size : i32 = code)
+    {
+        #if i32_eq i count {
+            #break (ops, labels, size);
+        };
+        #let (ops, op) = instruction ops i;
+        #let labels = #match op {
+            Instruction::label id => array_set labels id size,
+            Instruction::target id => array_set labels id size,
+            _ => labels,
+        };
+        #continue ops labels (i32_add i 1i32) (i32_add size (width op));
+    };
+    #let (ops, data) = neco-felis-compiler::ir::take_data ops;
+    #let image = with_data data size code;
+    // Each open conditional holds the end of its current rel32 field.
+    #loop
+        (labels : ArrayVL i32 = labels)
+        (patches : ArrayVL i32 = arrayvl_new i32 count)
+        (level : i32 = 0i32)
+        (ops : Program = ops)
+        (i : i32 = 0i32)
+        (image : ArrayVL u8 = image)
+        (pos : i32 = code)
+        (depth : i32 = 0i32)
+    {
+        #if i32_eq i count {
+            neco-felis-compiler::ir::free ops;
+            array_free patches;
+            array_free labels;
+            #break image;
+        };
+        #let (ops, op) = instruction ops i;
+        #let end = i32_add pos (width op);
+        #match op {
+            Instruction::address offset =>
+                {
+                    // lea rax, [rip + disp32]; push rax
+                    #let image = put_le image pos 3i32 0x058d48u64;
+                    #let origin = i32_add pos 7i32;
+                    #let image = patch image origin (i32_add size offset);
+                    #let image = array_set image origin 0x50u8;
+                    #continue
+                        labels
+                        patches
+                        level
+                        ops
+                        (i32_add i 1i32)
+                        image
+                        end
+                        (i32_add depth 1i32);
+                },
+            Instruction::jump id =>
+                {
+                    #let (labels, target) = array_get labels id;
+                    #let image = patch (array_set image pos 0xe9u8) end target;
+                    #continue labels patches level ops (i32_add i 1i32) image end depth;
+                },
+            Instruction::invoke id =>
+                {
+                    #let (labels, target) = array_get labels id;
+                    #let origin = i32_add pos 5i32;
+                    #let image = patch (array_set image pos 0xe8u8) origin target;
+                    #continue labels patches level ops (i32_add i 1i32) image end depth;
+                },
+            _ => (),
+        };
+        #let (image, patches, level, next) = #match op {
+            Instruction::branch =>
+                {
+                    // pop rax; test eax, eax; jz rel32
+                    #let image = put_le image pos 5i32 0x840fc08558u64;
+                    (image, array_set patches level end, i32_add level 1i32, i32_sub depth 1i32)
+                },
+            Instruction::otherwise =>
+                {
+                    #let top = i32_sub level 1i32;
+                    #let (patches, origin) = array_get patches top;
+                    #let image = patch image origin end;
+                    // The false arm starts at the depth before the true result.
+                    (
+                        array_set image pos 0xe9u8,
+                        array_set patches top end,
+                        level,
+                        i32_sub depth 1i32
+                    )
+                },
+            Instruction::guard_end =>
+                {
+                    #let top = i32_sub level 1i32;
+                    #let (patches, origin) = array_get patches top;
+                    (patch image origin end, patches, top, i32_sub depth 1i32)
+                },
+            Instruction::join =>
+                {
+                    #let top = i32_sub level 1i32;
+                    #let (patches, origin) = array_get patches top;
+                    (patch image origin end, patches, top, depth)
+                },
+            _ =>
+                {
+                    #let (image, next) = emit_step image pos depth op;
+                    (image, patches, level, next)
+                },
+        };
+        #continue labels patches level ops (i32_add i 1i32) image end next;
+    }
+}
+
+#fn patch : (image : ArrayVL u8) -> (origin : i32) -> (target : i32) -> ArrayVL u8 {
+    put_le image (i32_sub origin 4i32) 4i32 (u64_from_i32 (i32_sub target origin))
+}
+
+#use std_core::primitive::vec::Vec;
+#use std_core::primitive::vec::vec_get;
+#use std_core::primitive::vec::vec_len;
+#use std_core::primitive::vec::vec_free;
+
+#fn with_data : (data : Vec u8) -> (start : i32) -> (code : i32) -> ArrayVL u8 {
+    #let (data, len) = vec_len u8 data;
+    #loop
+        (i : i32 = 0i32)
+        (data : Vec u8 = data)
+        (image : ArrayVL u8 = header (i32_add start len) code)
+    {
+        #if i32_eq i len {
+            vec_free u8 data;
+            #break image;
+        };
+        #let (data, b) = vec_get u8 data i;
+        #continue (i32_add i 1i32) data (array_set image (i32_add start i) b);
+    }
 }

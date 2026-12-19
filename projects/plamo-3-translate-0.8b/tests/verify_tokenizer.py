@@ -15,7 +15,6 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
 from contract_tools import ROOT, pins, verify_file
-from prepare_tokenizer import compile_rows
 from tokenizer_oracle import TokenizerOracle
 
 
@@ -33,9 +32,36 @@ def synthetic_rows():
     return rows
 
 
+def synthetic_trie():
+    """Exercise the in-memory decoder with the fixed test alphabet only."""
+    rows = synthetic_rows()
+    nodes = [{}]
+    terminals = {}
+    raw = bytearray(range(256))
+    offsets = list(range(257))
+    for token, (piece, score, _) in enumerate(rows[256:], 256):
+        node = 0
+        for char in piece:
+            if char not in nodes[node]:
+                nodes[node][char] = len(nodes)
+                nodes.append({})
+            node = nodes[node][char]
+        terminals[node] = (token, round(score * 10000))
+        raw.extend(piece.encode())
+        offsets.append(len(raw))
+    records, edges = [], []
+    for node, children in enumerate(nodes):
+        records.extend([len(edges) // 2, len(children), *terminals.get(node, (-1, 0))])
+        for char, child in sorted(children.items()):
+            edges.extend([ord(char), child])
+    header = [844385360, 1, len(rows), len(nodes), len(nodes) - 1, len(raw)]
+    return pack(header + records + edges + offsets + list(range(256))) + raw
+
+
 class Checks:
-    def __init__(self, binary, table, directory):
-        self.binary, self.table, self.directory = binary, table, directory
+    def __init__(self, binary, directory, *, source=None, fixture=None):
+        self.binary, self.directory = binary, directory
+        self.source, self.fixture = source, fixture
         self.records = []; self.expected = []
     def add(self, mode, payload, n, limit, expected):
         self.records.append(pack([mode, len(payload), n, limit])+payload)
@@ -46,8 +72,10 @@ class Checks:
         self.add(3 if skip else 2, pack(ids), len(ids), limit, text.encode())
     def run(self):
         path = self.directory/'requests.bin'; path.write_bytes(b''.join(self.records))
-        result = subprocess.run([str(self.binary), 'batch', str(path), str(self.table)],
-                                capture_output=True, timeout=180)
+        args = [self.binary, 'batch', path]
+        if self.source is not None:
+            args.append(self.source)
+        result = subprocess.run(args, input=self.fixture, capture_output=True, timeout=180)
         assert result.returncode == 0 and not result.stderr, (result.returncode, result.stderr[:3000])
         data = result.stdout; p = 0
         for index, (mode, expected) in enumerate(self.expected):
@@ -71,14 +99,13 @@ def verify(binary, real=False, all_pieces=False):
     with tempfile.TemporaryDirectory(prefix='plamo-tokenizer-check-') as tmp:
         directory = Path(tmp); source = directory/'synthetic.jsonl'
         rows = synthetic_rows(); source.write_text('\n'.join(json.dumps(x) for x in rows)+'\n')
-        compiled = compile_rows(rows)
+        compiled = synthetic_trie()
         node_count, = struct.unpack_from('<i', compiled, 12)
         terminal_scores = {struct.unpack_from('<i', compiled, 24+16*i+8)[0]:
                            struct.unpack_from('<i', compiled, 24+16*i+12)[0]
                            for i in range(node_count)}
         assert terminal_scores[264] == 2 and terminal_scores[265] == -2
-        table = directory/'synthetic.plt2'; table.write_bytes(compiled)
-        oracle = TokenizerOracle(source); checks = Checks(binary, table, directory)
+        oracle = TokenizerOracle(source); checks = Checks(binary, directory, fixture=compiled)
         texts = ['', 'a', 'ab', 'aba', 'abab', 'z', 'x', 'xx', '界', 'a界', '\U0010ffff',
                  'a  b', 'baaaab', '\n\n\n\n', 'a\uee00b', '\uee00'*4,
                  'a<|plamo:bos|>b', 'a<|plamo:aaaa|>b', '<|plamo:|>',
@@ -116,20 +143,9 @@ def verify(binary, real=False, all_pieces=False):
         for _ in range(300):
             ids = [rng.randrange(256) for _ in range(rng.randrange(1, 40))]
             checks.decode(ids, oracle.decode(ids))
-        # The compiler must reject malformed model data before writing a table.
-        for wrong in (rows[1:]+[['new', 0, 'NORMAL']], [None]*107521, rows[:-256], rows+[rows[-1]], rows+[['bad', float('nan'), 'NORMAL']],
-                      rows+[['bad', -2001, 'NORMAL']], rows+[['bad', 0, 'OTHER']],
-                      rows+[['', 0, 'NORMAL']], rows+[['\ud800', 0, 'NORMAL']]):
-            try:
-                compile_rows(wrong)
-            except (ValueError, UnicodeError):
-                pass
-            else:
-                raise AssertionError('malformed vocabulary accepted')
         total += checks.run()
         # Structural malformed-data checks execute the actual Felis loader.
-        good = table.read_bytes(); empty = directory/'empty'; empty.write_bytes(b'')
-        bad = directory/'bad.plt2'
+        good = compiled; empty = directory/'empty'; empty.write_bytes(b'')
         mutations = [b'', good[:23], good[:-1], good+b'\x00']
         for offset,value in [(0,0),(4,2),(8,255),(12,1000001),(16,-1),(20,8388609),
                              (24,1),(28,2147483647),(32,len(rows)),(36,20000001)]:
@@ -142,15 +158,20 @@ def verify(binary, real=False, all_pieces=False):
                              (24+16*n+8*e+4*(len(rows)+1),-1)]:
             data=bytearray(good);struct.pack_into('<i',data,offset,value);mutations.append(data)
         for data in mutations:
-            bad.write_bytes(data)
-            result=subprocess.run([str(binary),'batch',str(empty),str(bad)],capture_output=True,timeout=20)
+            result=subprocess.run([binary, 'batch', empty], input=data, capture_output=True, timeout=20)
             assert result.returncode==101 and not result.stdout, (result.returncode,result.stderr)
         print(f'synthetic: {total} records; {len(mutations)} malformed tables rejected',flush=True)
         if real:
             source=ROOT/'.local/tokenizer.jsonl';verify_file(source,pins()['files']['tokenizer.jsonl'])
             rows=[json.loads(x) for x in source.read_text().splitlines()]
-            table=directory/'actual.plt2';table.write_bytes(compile_rows(rows));oracle=TokenizerOracle(source)
-            checks=Checks(binary,table,directory)
+            bad = directory/'invalid.jsonl'
+            data = source.read_bytes()
+            for content, reason in [(data[:-1], b'size'), (b'!' + data[1:], b'SHA-256')]:
+                bad.write_bytes(content)
+                result = subprocess.run([binary, 'batch', empty, bad], capture_output=True, timeout=20)
+                assert result.returncode == 101 and reason in result.stderr, result
+            oracle = TokenizerOracle(source)
+            checks = Checks(binary, directory, source=source)
             golden=json.loads((ROOT/'tests/reference-golden.json').read_text())
             for item in golden['tokenizer']:
                 assert oracle.encode(item['text'])==item['ids']

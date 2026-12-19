@@ -1,0 +1,276 @@
+// Each initializer leaves one scalar on the evaluation stack. A local's
+// index is its zero-based slot from the bottom, independent of temporaries.
+#use std_core::primitive::vec::Vec;
+#use std_core::primitive::vec::vec_new;
+#use std_core::primitive::vec::vec_push;
+
+#pub #type Instruction : Type[0] {
+    #pub constant : i32 -> Instruction,
+    #pub load : i32 -> Instruction,
+    #pub add : Instruction,
+    #pub sub : Instruction,
+    #pub mul : Instruction,
+    #pub div : Instruction,
+    #pub rem : Instruction,
+    #pub xor : Instruction,
+    #pub shl : Instruction,
+    #pub shr : Instruction,
+    #pub compare : i32 -> Instruction,
+    #pub branch : Instruction,
+    #pub otherwise : Instruction,
+    #pub join : Instruction,
+    #pub exit : Instruction,
+    #pub label : i32 -> Instruction,
+    #pub invoke : i32 -> Instruction,
+    #pub early : i32 -> Instruction,
+    #pub guard_end : Instruction,
+    #pub target : i32 -> Instruction,
+    #pub jump : i32 -> Instruction,
+    #pub store : i32 -> Instruction,
+    #pub discard : i32 -> Instruction,
+    #pub narrow : Instruction,
+    #pub address : i32 -> Instruction,
+    #pub byte_length : Instruction,
+    #pub byte_get : Instruction,
+    #pub write : Instruction,
+    #pub wrap_some : Instruction,
+    #pub present : Instruction,
+    #pub unwrap : Instruction,
+    #pub depth : i32 -> Instruction,
+    #pub ret : i32 -> Instruction,
+    #pub frame : i32 -> Instruction,
+    #pub result : i32 -> Instruction,
+    #pub leave : i32 -> Instruction,
+}
+
+// Vec currently supports primitive elements. Keep the two-word encoding
+// private so both the checker and the emitter use typed instructions.
+#use std_core::primitive::vec::vec_get;
+#use std_core::primitive::vec::vec_len;
+#use std_core::primitive::vec::vec_free;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_mul;
+#use std_core::primitive::i32::i32_div;
+#use std_core::primitive::i32::i32_eq;
+
+#pub #type Program : Type[0] {
+    program : Vec i32 -> Vec u8 -> Program,
+}
+
+#pub #fn empty : (unit : ()) -> Program { Program::program (vec_new i32 0i32) (vec_new u8 0i32) }
+
+#pub #fn append : (program : Program) -> (op : Instruction) -> Program {
+    #let (tag, value) = #match op {
+        Instruction::constant n => (0i32, n),
+        Instruction::load slot => (1i32, slot),
+        Instruction::add => (2i32, 0i32),
+        Instruction::sub => (3i32, 0i32),
+        Instruction::mul => (4i32, 0i32),
+        Instruction::div => (5i32, 0i32),
+        Instruction::rem => (6i32, 0i32),
+        Instruction::compare cc => (7i32, cc),
+        Instruction::branch => (11i32, 0i32),
+        Instruction::xor => (12i32, 0i32),
+        Instruction::shl => (13i32, 0i32),
+        Instruction::shr => (14i32, 0i32),
+        Instruction::otherwise => (8i32, 0i32),
+        Instruction::join => (9i32, 0i32),
+        Instruction::exit => (15i32, 0i32),
+        Instruction::label id => (16i32, id),
+        Instruction::invoke id => (17i32, id),
+        Instruction::early n => (21i32, n),
+        Instruction::guard_end => (22i32, 0i32),
+        Instruction::target id => (23i32, id),
+        Instruction::jump id => (24i32, id),
+        Instruction::store slot => (25i32, slot),
+        Instruction::discard count => (26i32, count),
+        Instruction::narrow => (28i32, 0i32),
+        Instruction::address offset => (32i32, offset),
+        Instruction::byte_length => (33i32, 0i32),
+        Instruction::byte_get => (34i32, 0i32),
+        Instruction::write => (35i32, 0i32),
+        Instruction::wrap_some => (29i32, 0i32),
+        Instruction::present => (30i32, 0i32),
+        Instruction::unwrap => (31i32, 0i32),
+        Instruction::depth n => (27i32, n),
+        Instruction::ret n => (18i32, n),
+        Instruction::frame n => (19i32, n),
+        Instruction::result n => (20i32, n),
+        Instruction::leave count => (10i32, count),
+    };
+    #match program {
+        Program::program words data =>
+            Program::program (vec_push i32 (vec_push i32 words tag) value) data,
+    }
+}
+#pub #fn immediate : (value : i32) -> Program { append (empty ()) (Instruction::constant value) }
+#pub #fn count : (program : Program) -> (Program, i32) {
+    #match program {
+        Program::program words data =>
+            {
+                #let (words, len) = vec_len i32 words;
+                (Program::program words data, i32_div len 2i32)
+            },
+    }
+}
+#pub #fn instruction : (program : Program) -> (index : i32) -> (Program, Instruction) {
+    #match program {
+        Program::program words data =>
+            {
+                #let pos = i32_mul index 2i32;
+                #let (words, tag) = vec_get i32 words pos;
+                #let (words, value) = vec_get i32 words (i32_add pos 1i32);
+                #let op = decode tag value;
+                (Program::program words data, op)
+            },
+    }
+}
+#pub #fn free : (program : Program) -> () {
+    #match program {
+        Program::program words data =>
+            {
+                vec_free i32 words;
+                vec_free u8 data
+            },
+    }
+}
+
+#fn decode : (tag : i32) -> (value : i32) -> Instruction {
+    #if i32_eq tag 0i32 {
+        #return (Instruction::constant value);
+    };
+    #if i32_eq tag 1i32 {
+        #return (Instruction::load value);
+    };
+    #if i32_eq tag 2i32 {
+        #return (Instruction::add);
+    };
+    #if i32_eq tag 3i32 {
+        #return (Instruction::sub);
+    };
+    #if i32_eq tag 4i32 {
+        #return (Instruction::mul);
+    };
+    #if i32_eq tag 5i32 {
+        #return (Instruction::div);
+    };
+    #if i32_eq tag 6i32 {
+        #return (Instruction::rem);
+    };
+    #if i32_eq tag 7i32 {
+        #return (Instruction::compare value);
+    };
+    #if i32_eq tag 8i32 {
+        #return (Instruction::otherwise);
+    };
+    #if i32_eq tag 9i32 {
+        #return (Instruction::join);
+    };
+    #if i32_eq tag 10i32 {
+        #return (Instruction::leave value);
+    };
+    #if i32_eq tag 11i32 {
+        #return (Instruction::branch);
+    };
+    #if i32_eq tag 12i32 {
+        #return (Instruction::xor);
+    };
+    #if i32_eq tag 13i32 {
+        #return (Instruction::shl);
+    };
+    #if i32_eq tag 14i32 {
+        #return Instruction::shr;
+    };
+    #if i32_eq tag 15i32 {
+        #return Instruction::exit;
+    };
+    #if i32_eq tag 16i32 {
+        #return (Instruction::label value);
+    };
+    #if i32_eq tag 17i32 {
+        #return (Instruction::invoke value);
+    };
+    #if i32_eq tag 18i32 {
+        #return (Instruction::ret value);
+    };
+    #if i32_eq tag 19i32 {
+        #return (Instruction::frame value);
+    };
+    #if i32_eq tag 20i32 {
+        #return (Instruction::result value);
+    };
+    #if i32_eq tag 21i32 {
+        #return (Instruction::early value);
+    };
+    #if i32_eq tag 22i32 {
+        #return Instruction::guard_end;
+    };
+    #if i32_eq tag 23i32 {
+        #return (Instruction::target value);
+    };
+    #if i32_eq tag 24i32 {
+        #return (Instruction::jump value);
+    };
+    #if i32_eq tag 25i32 {
+        #return (Instruction::store value);
+    };
+    #if i32_eq tag 26i32 {
+        #return (Instruction::discard value);
+    };
+    #if i32_eq tag 27i32 {
+        #return (Instruction::depth value);
+    };
+    #if i32_eq tag 28i32 {
+        #return Instruction::narrow;
+    };
+    #if i32_eq tag 29i32 {
+        #return Instruction::wrap_some;
+    };
+    #if i32_eq tag 30i32 {
+        #return Instruction::present;
+    };
+    #if i32_eq tag 31i32 {
+        #return Instruction::unwrap;
+    };
+    #if i32_eq tag 32i32 {
+        #return (Instruction::address value);
+    };
+    #if i32_eq tag 33i32 {
+        #return Instruction::byte_length;
+    };
+    #if i32_eq tag 35i32 {
+        #return Instruction::write;
+    };
+    Instruction::byte_get
+}
+
+#use std_core::primitive::u8::u8_from_i32;
+#use std_core::primitive::i32::i32_shr;
+
+// Store a little-endian length followed by the exact bytes, including NULs.
+#pub #fn literal : (program : Program) -> (bytes : Vec u8) -> Program {
+    #let (words, data) = #match program {
+        Program::program words data => (words, data),
+    };
+    #let (data, offset) = vec_len u8 data;
+    #let (bytes, len) = vec_len u8 bytes;
+    #let data = vec_push u8 data (u8_from_i32 len);
+    #let data = vec_push u8 data (u8_from_i32 (i32_shr len 8i32));
+    #let data = vec_push u8 data (u8_from_i32 (i32_shr len 16i32));
+    #let data = vec_push u8 data (u8_from_i32 (i32_shr len 24i32));
+    #let data = #loop (i : i32 = 0i32) (bytes : Vec u8 = bytes) (data : Vec u8 = data) {
+        #if i32_eq i len {
+            vec_free u8 bytes;
+            #break data;
+        };
+        #let (bytes, b) = vec_get u8 bytes i;
+        #continue (i32_add i 1i32) bytes (vec_push u8 data b);
+    };
+    append (Program::program words data) (Instruction::address offset)
+}
+
+#pub #fn take_data : (program : Program) -> (Program, Vec u8) {
+    #match program {
+        Program::program words data => (Program::program words (vec_new u8 0i32), data),
+    }
+}

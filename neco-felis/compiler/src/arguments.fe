@@ -1,0 +1,142 @@
+// Decode the application spine and numeric literal suffixes.
+#use neco-felis-compiler::state::Scalar;
+#use neco-felis-compiler::state::ErrorKind;
+#use neco-felis-compiler::state::Diagnostic;
+#use neco-felis-compiler::state::Code;
+#use neco-felis-compiler::state::error_at;
+#use neco-felis-compiler::state::typed;
+#use neco-felis-compiler::state::push;
+#use neco-felis-compiler::ast::children;
+#use neco-felis-compiler::ast::is_name;
+#use neco-felis-compiler::ir::Instruction;
+#use std_core::integer_text::parse_i32_decimal;
+#use std_core::option::Option;
+#use std_core::primitive::bool::bool_not;
+#use std_core::primitive::bool::bool_or;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_sub;
+#use std_core::result::Result;
+#use std_core::string::string_free;
+#use std_felis_parser::ParsedTerm;
+#use std_felis_parser::Span;
+#use std_felis_parser::TermKind;
+#use std_felis_parser::TermNode;
+#use std_felis_parser::term_text;
+
+// Peel one argument off a left-associated application. A numeric suffix
+// shares the application spine: ((f 37) i32) consumes two links. In a
+// standalone literal (37 i32) there is no remaining callee.
+#pub #type Argument : Type[0] {
+    #pub value : Option TermNode -> TermNode -> bool -> Argument,
+    #pub invalid : Diagnostic -> Argument,
+}
+#fn invalid : (at : i32) -> Argument { Argument::invalid (error_at ErrorKind::syntax at) }
+#pub #fn split_argument : (tree : ParsedTerm) -> (call : TermNode) -> (ParsedTerm, Argument) {
+    #let (tree, inner, suffix) = children tree call;
+    #let (inner, suffix) = #match (call.kind, inner, suffix) {
+        (TermKind::application, Option::some _ inner, Option::some _ suffix) => (inner, suffix),
+        _ =>
+            {
+                #return (tree, invalid call.span.start);
+            },
+    };
+    #if bool_not (i32_eq call.span.end suffix.span.end) {
+        #return (tree, invalid inner.span.end);
+    };
+    #match suffix.kind {
+        TermKind::number =>
+            {
+                #return (tree, invalid suffix.span.start);
+            },
+        _ => (),
+    };
+    #let (tree, prefix, last) = children tree inner;
+    #let (callee, number) = #match inner.kind {
+        TermKind::number => (Option::none TermNode, inner),
+        _ =>
+            {
+                #match (inner.kind, last) {
+                    (TermKind::application, Option::some _ last) =>
+                        {
+                            #match last.kind {
+                                TermKind::number => (prefix, last),
+                                _ =>
+                                    {
+                                        #return
+                                            (
+                                                tree,
+                                                Argument::value
+                                                    (Option::some TermNode inner)
+                                                    suffix
+                                                    false
+                                            );
+                                    },
+                            }
+                        },
+                    _ =>
+                        {
+                            #return
+                                (tree, Argument::value (Option::some TermNode inner) suffix false);
+                        },
+                }
+            },
+    };
+    #if bool_not (i32_eq inner.span.end number.span.end) {
+        #return (tree, invalid number.span.start);
+    };
+    #if bool_not (i32_eq number.span.end suffix.span.start) {
+        #return (tree, invalid number.span.end);
+    };
+    #let (tree, ok) = is_name tree suffix "i32";
+    #let (tree, byte) = is_name tree suffix "u8";
+    #if bool_not (bool_or ok byte) {
+        #return (tree, invalid suffix.span.start);
+    };
+    (tree, Argument::value callee number byte)
+}
+
+#pub #fn literal : (tree : ParsedTerm) ->
+    (code : Code) ->
+    (span : Span) ->
+    (byte : bool) ->
+    (ParsedTerm, Code, Option Diagnostic) {
+    #let failure = Option::some Diagnostic (error_at ErrorKind::exit_literal span.start);
+    #let (tree, text) = term_text tree span;
+    #match text {
+        Option::none _ => (tree, code, failure),
+        Option::some _ text =>
+            {
+                #let length = i32_sub span.end span.start;
+                #let (text, value) = #if byte {
+                    neco-felis-compiler::builtins::byte_literal text length
+                } #else {
+                    #let (text, checked) = parse_i32_decimal text 0i32 length;
+                    #match checked {
+                        Result::err _ _ _ => (text, Option::none i32),
+                        Result::ok _ _ n => (text, Option::some i32 n),
+                    }
+                };
+                string_free text;
+                #match value {
+                    Option::none _ =>
+                        {
+                            #let error = #if byte {
+                                Option::some
+                                    Diagnostic
+                                    (error_at ErrorKind::byte_literal span.start)
+                            } #else { failure };
+                            (tree, code, error)
+                        },
+                    Option::some _ n =>
+                        {
+                            #let ty = #if byte { Scalar::byte } #else { Scalar::signed };
+                            (
+                                tree,
+                                typed (push code (Instruction::constant n)) ty,
+                                Option::none Diagnostic
+                            )
+                        },
+                }
+            },
+    }
+}

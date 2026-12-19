@@ -15,13 +15,18 @@ fn root() -> PathBuf {
 struct Temp(PathBuf);
 impl Temp {
     fn new() -> Self {
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let path =
-            std::env::temp_dir().join(format!("felis-parser-{}-{stamp}", std::process::id()));
-        fs::create_dir(&path).unwrap();
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let path = loop {
+            let id = NEXT.fetch_add(1, Ordering::Relaxed);
+            let path =
+                std::env::temp_dir().join(format!("felis-parser-{}-{id}", std::process::id()));
+            match fs::create_dir(&path) {
+                Ok(()) => break path,
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => panic!("cannot create {path:?}: {error}"),
+            }
+        };
         std::os::unix::fs::symlink(root().join("std").canonicalize().unwrap(), path.join("std"))
             .unwrap();
         Self(path)
@@ -144,6 +149,7 @@ fn felis_lexer_matches_rust_lossless_and_lexes_itself() {
     );
     let mut corpus = vec![
         "".to_string(),
+        "#model M : S { #init i : S {} #action a : S -?> S #when (p) {} #invariant v : P {} #terminal t : P {} } #compile_ptx f #to g #block_x 32;".to_string(),
         "//猫\r\n/*犬*/".to_string(),
         "#fn f : i32 { 42i32 }".to_string(),
         "#fn f : i32 { -0xABi32 }".to_string(),
@@ -576,4 +582,189 @@ fn felis_term_fragments_match_rust_ast() {
         output.stdout.is_empty() && output.stderr.is_empty(),
         "{output:?}"
     );
+}
+
+#[test]
+fn felis_file_parser_reads_itself_and_stage_one() {
+    let temp = Temp::new();
+    let package = temp.0.join("file-probe");
+    fs::create_dir_all(package.join("src")).unwrap();
+    fs::write(
+        package.join("neco-package.json"),
+        r#"{"name":"file-probe","felis-bin-entrypoints":["src/main.fe"]}"#,
+    )
+    .unwrap();
+    fs::write(
+        package.join("src/main.fe"),
+        include_str!("felis_parser/file_probe.fe"),
+    )
+    .unwrap();
+    let exe = temp.0.join("file-parser");
+    compile_path_to_elf(&package, &exe).unwrap_or_else(|error| panic!("{error}"));
+    let check = |path: &std::path::Path| {
+        let source = fs::read_to_string(path).unwrap();
+        let (_, syntax) = neco_rs_parser::parse_source(&source).unwrap();
+        use neco_rs_parser::Item;
+        let mut expected = String::new();
+        if let Some(file) = syntax {
+            for item in file.items.iter().rev() {
+                let (public, tag) = match item {
+                    Item::Use(v) => (v.token_keyword_pub.is_some(), "11"),
+                    Item::Mod(v) => (v.token_keyword_pub.is_some(), "12"),
+                    Item::EntryPoint(_) => (false, "13"),
+                    Item::Function(v) => (v.token_keyword_pub.is_some(), "14"),
+                    Item::Struct(v) => (v.token_keyword_pub.is_some(), "15"),
+                    Item::Type(v) => (v.token_keyword_pub.is_some(), "16"),
+                    Item::BindBuiltin(_) => (false, "17"),
+                    Item::TypeAlias(v) => (v.token_keyword_pub.is_some(), "18"),
+                    Item::Trait(v) => (v.token_keyword_pub.is_some(), "19"),
+                    Item::Implementation(_) => (false, "20"),
+                    Item::CompilePtx(_) => (false, "21"),
+                    Item::Prop(v) => (v.token_keyword_pub.is_some(), "22"),
+                    Item::Theorem(v) => (v.token_keyword_pub.is_some(), "23"),
+                    Item::Model(_) => (false, "24"),
+                };
+                if public {
+                    expected.push_str("90");
+                }
+                expected.push_str(tag);
+            }
+        }
+        let result = Command::new(&exe).arg(path).output().unwrap();
+        let output = String::from_utf8(result.stdout).unwrap();
+        assert!(
+            result.status.success(),
+            "{path:?} failed at byte {output} ({:?})",
+            result.status
+        );
+        assert_eq!(output, expected, "{path:?}");
+    };
+    let mut sources = vec![root().join("neco-felis/tests/fixtures/exit-37.fe")];
+    for dir in [
+        "std",
+        "examples",
+        "projects",
+        "neco-felis/compiler/src",
+        "neco-felis/cli/src",
+    ] {
+        let before = sources.len();
+        let mut pending = vec![root().join(dir)];
+        while let Some(dir) = pending.pop() {
+            for entry in fs::read_dir(dir).unwrap() {
+                let entry = entry.unwrap();
+                let ty = entry.file_type().unwrap();
+                if ty.is_dir() {
+                    pending.push(entry.path());
+                } else if ty.is_file() && entry.path().extension().is_some_and(|ext| ext == "fe") {
+                    sources.push(entry.path());
+                }
+            }
+        }
+        assert!(sources.len() > before, "empty source directory {dir}");
+    }
+    sources.sort();
+    for path in sources {
+        check(&path);
+    }
+    let path = temp.0.join("sample.fe");
+    // Exercise the Felis parser alone, without depending on the host
+    // parser's call stack for a deliberately long chain.
+    let chain = "#if p { a } #else ".repeat(4096);
+    let arrows = "A -> ".repeat(4096);
+    for source in [
+        format!("#fn f : X {{ {chain}{{ b }} }}"),
+        format!("#fn f : {arrows}B {{ b }}"),
+    ] {
+        fs::write(&path, source).unwrap();
+        let output = Command::new(&exe).arg(&path).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(output.stdout, b"14");
+    }
+
+    for source in [
+        "// no items",
+        "#model M : S {}",
+        "#model M : S { #init i : S {} #action f : A -> B -?> C #when (p x) { x } }",
+        "#model M : S { #action f : A -?> B {} } #model N : S { #invariant f : P {} }",
+        "#pub #prop P[u] : Prop[u] { #pub intro[v] : P[v], }",
+        "#theorem t[u][v] : T { #fn f[w] : T { x } f[u] }",
+        "#fn f[u] : A { #theorem p : P { x } y }",
+        "#struct S[u] : Type[u] {} #trait T[u] : Type[u] {}",
+        "#compile_ptx f #to out #with sm_80 #block_x 0;",
+        "#compile_ptx f #to out;",
+        "#compile_ptx f #to out #with sm_52;",
+        "#compile_ptx f #to out #block_x -2147483648;",
+        "#compile_ptx f #to out #with sm_80 #block_x 2147483647;",
+        "#fn f : () #requires a::T X #requires U Y #with IO {}",
+        "#impl (a : T) (b : U) : V (X a b) #requires Y a #requires Z b {}",
+        "#impl T Y { #pub #fn g : () {} }",
+        "#pub #trait T : Type[0] { f : () #with IO, } #impl a::T X { #fn f : () #with IO {} }",
+        r#"#bind_builtin "Array" #as Array; #pub #type_alias Pair = (i32, i32);"#,
+        "#pub #use #package::a::b #as c; #fn f : () { #let x : A = a; #return x; }",
+        "#fn f : () { #match v { A::b (a, _) #if ok => S { x = a }, _ => {}, } }",
+        "#fn f : () { #loop (x : A = y) { #if p { #break; }; #continue x; } }",
+    ] {
+        fs::write(&path, source).unwrap();
+        check(&path);
+    }
+    for source in [
+        "#fn f : () {} garbage",
+        "#fn f : () {} #fn g : () { #let x = ; }",
+        "#entrypoint main; /*",
+        "#use a::;",
+        "#pub #model M : S {}",
+        "#model M : S { #fn x : S {} }",
+        "#model M : S { #init x : S {} #terminal x : P {} }",
+        "#model M : S { #action f : A -> B {} }",
+        "#model M : S { #action f : A -?> B -> C {} }",
+        "#model M : S { #action f : A -?> B -?> C {} }",
+        "#model M : S { #action f : A -?> B #when p {} }",
+        "#model M : S { #action f : A -?> B #when () {} }",
+        "#model M : S { #invariant f : T #when (p) {} }",
+        "#fn f : A -?> B {}",
+        "#theorem t : X #with IO {}",
+        "#theorem t : X #requires A B {}",
+        "#prop P[u : X {}",
+        "#fn f[] : T {}",
+        "#fn f : X { #fn g : T }",
+        "#compile_ptx f out;",
+        "#pub #compile_ptx f #to out;",
+        "#compile_ptx f #to out #with sm_90;",
+        "#compile_ptx f #to out #block_x 0x80;",
+        "#compile_ptx f #to out #block_x 1.0;",
+        "#compile_ptx f #to out #block_x 2147483648;",
+        "#compile_ptx f #to out #block_x -2147483649;",
+        "#compile_ptx f #to out #block_x 64 #with sm_80;",
+        "#fn f : () #requires A {}",
+        "#fn f : () #requires A B -> C {}",
+        "#fn f : () #requires A (x : T) {}",
+        "#fn f : () #with IO #requires A T {}",
+        "#impl (T) : A B {}",
+        "#impl (a : T) A B {}",
+        "#impl (a : T) : A B #requires C {}",
+        "#pub #impl T X {}",
+        "#impl T {}",
+        "#impl T X { #type A : Type[0] {} }",
+        "#trait T : Type[0] { #pub f : (), }",
+        "#trait T : Type[0] { f : () #with , }",
+        "#trait T : Type[0] { f : () {} }",
+        "#bind_builtin Array #as A;",
+        r#"#pub #bind_builtin "A" #as A;"#,
+        r#"#bind_builtin "A" A;"#,
+        r#"#bind_builtin "A" #as ;"#,
+        "#type_alias Bad = ;",
+        "#type_alias Bad T;",
+        "#type_alias Bad = T",
+        "#pub #entrypoint main;",
+        "#type T : Type[0] { t : T }",
+        "#fn f : () { #match x { _ => y } }",
+        "#fn f : () { #let (x,,y) = z; }",
+        "#fn f : () { S { a = } }",
+        "#fn f : () { #match x { _ y, } }",
+    ] {
+        assert!(neco_rs_parser::parse_source(source).is_err(), "{source}");
+        fs::write(&path, source).unwrap();
+        let result = Command::new(&exe).arg(&path).output().unwrap();
+        assert_eq!(result.status.code(), Some(1), "{source}");
+    }
 }

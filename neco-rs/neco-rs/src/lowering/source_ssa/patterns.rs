@@ -195,7 +195,7 @@ impl Emitter<'_> {
         // their checked fields neither unpacks a runtime owner nor clones it.
         match (pattern, value) {
             (ResolvedPattern::Product { fields, .. }, V::Aggregate(i)) => {
-                let values = self.aggregates[i].1.clone();
+                let values = self.aggregates[i.0].1.clone();
                 for (p, v) in fields.iter().zip(values) {
                     self.guard_pattern_bind(p, v, guard, env)?;
                 }
@@ -207,7 +207,7 @@ impl Emitter<'_> {
                 },
                 V::Variant(i),
             ) => {
-                let (ty, actual, values) = self.variants[i].clone();
+                let (ty, actual, values) = self.variants[i.0].clone();
                 if actual != *variant {
                     return Err(error("guard constructor mismatch"));
                 }
@@ -380,7 +380,7 @@ impl Emitter<'_> {
         match (pattern, value) {
             (ResolvedPattern::Wildcard | ResolvedPattern::Binding(_), _) => Ok(true),
             (ResolvedPattern::Product { fields, .. }, V::Aggregate(i)) => {
-                let values = &self.aggregates[i].1;
+                let values = &self.aggregates[i.0].1;
                 if fields.len() != values.len() {
                     return Err(error("source product pattern arity"));
                 }
@@ -397,7 +397,7 @@ impl Emitter<'_> {
                 },
                 V::Variant(i),
             ) => {
-                let (ty, actual, values) = &self.variants[i];
+                let (ty, actual, values) = &self.variants[i.0];
                 if actual != variant {
                     return Ok(false);
                 }
@@ -505,7 +505,7 @@ impl Emitter<'_> {
                 variant, fields, ..
             } => {
                 if let V::Variant(index) = value {
-                    let (ty, actual, values) = self.variants[index].clone();
+                    let (ty, actual, values) = self.variants[index.0].clone();
                     if actual != *variant {
                         return Err(error("metadata constructor pattern mismatch"));
                     }

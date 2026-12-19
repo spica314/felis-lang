@@ -515,7 +515,8 @@
 // Only the fixed, validated and losslessly expanded checkpoint vocabulary head
 // uses this contiguous layout. The temporary F32 owner is released on success.
 #pub #type PackedHead : Type[0] {
-    head : ArrayVLPTX u32 -> PackedHead,
+    // The two selection outputs are overwritten completely before each read.
+    head : ArrayVLPTX u32 -> ArrayVLPTX i32 -> ArrayVLPTX i32 -> PackedHead,
 }
 #fn pack_head_words : (source : DeviceView f32) ->
     (packed : DeviceView u32) ->
@@ -553,14 +554,20 @@
                     1i32;
                 #let _ <- check status;
                 #let _ <- IO::device_free source;
-                PackedHead::head packed
+                #let (status, tiles) <- IO::arrayvlptx_new i32 6720i32;
+                #let _ <- check status;
+                #let (status, out) <- IO::arrayvlptx_new i32 1i32;
+                #let _ <- check status;
+                PackedHead::head packed tiles out
             },
     }
 }
 #pub #fn free_head : (head : PackedHead) -> () #with IO {
     #match head {
-        PackedHead::head gpu =>
+        PackedHead::head gpu tiles out =>
             {
+                #let _ <- IO::device_free tiles;
+                #let _ <- IO::device_free out;
                 #let _ <- IO::device_free gpu;
                 ()
             },
@@ -579,7 +586,7 @@
         Buffer::buffer n x =>
             {
                 #match head {
-                    PackedHead::head head =>
+                    PackedHead::head head tiles selected =>
                         {
                             #if bool_not (i32_eq n 1536i32) {
                                 #let _ <- IO::panic "fixed vocabulary head input";
@@ -612,7 +619,7 @@
                             #let _ <- check status;
                             (
                                 Buffer::buffer n x,
-                                PackedHead::head head,
+                                PackedHead::head head tiles selected,
                                 Buffer::buffer 107520i32 out
                             )
                         },
@@ -876,15 +883,11 @@
     #with IO
 {
     #match (x, head) {
-        (Buffer::buffer n x, PackedHead::head head) =>
+        (Buffer::buffer n x, PackedHead::head head tiles out) =>
             {
                 #if bool_not (i32_eq n 1536i32) {
                     #let _ <- IO::panic "fixed vocabulary head input";
                 };
-                #let (status, tiles) <- IO::arrayvlptx_new i32 6720i32;
-                #let _ <- check status;
-                #let (status, out) <- IO::arrayvlptx_new i32 1i32;
-                #let _ <- check status;
                 #let ((x, head, tiles, out), status) <- IO::cu_launch_loaded_sequence2
                     plamo-math::packed_ptx::select_head
                     plamo-math::greedy::select_finish
@@ -897,15 +900,13 @@
                     1i32
                     1i32;
                 #let _ <- check status;
-                #let _ <- IO::device_free tiles;
                 #let (out, host, status) <- IO::arrayvl_from_ptx out (arrayvl_new i32 1i32) 1i32;
                 #let _ <- check status;
-                #let _ <- IO::device_free out;
                 #let (host, id) = array_get host 0i32;
                 array_free host;
                 (
                     Buffer::buffer n x,
-                    PackedHead::head head,
+                    PackedHead::head head tiles out,
                     #if i32_lt id 0i32 { Result::err i32 () () } #else { Result::ok i32 () id }
                 )
             },
@@ -1908,6 +1909,21 @@
                 #let (chunk, g, d, post) <- plamo-math::prefill::mlp chunk g d post gpu wait;
                 (chunk, Weight::weight gi go gn gt g, Weight::weight di do dn dt d, post)
             },
+    }
+}
+
+// Shapes match pack_expanded_qkv_pairs and pack_expanded_output_pairs.
+#pub #fn prepack_projection : (data : ArrayVLPTX u32) ->
+    (entry : i64) ->
+    (qkv : bool) ->
+    (ArrayVLPTX u32, Option (ArrayVLPTX f32))
+    #with IO
+{
+    #let (input, output) = #if qkv { (1536i32, 2304i32) } #else { (2048i32, 1536i32) };
+    #let weight = Weight::weight input output (i32_mul input output) false data;
+    #let (weight, cached) <- prepack_prefix_weight weight entry input output;
+    #match weight {
+        Weight::weight _ _ _ _ data => (data, cached),
     }
 }
 

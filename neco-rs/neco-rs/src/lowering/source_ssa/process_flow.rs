@@ -74,14 +74,38 @@ type Instance = (Key, Vec<c::TypeId>);
 // Keep contextual declaration identity outside the argument search. Ordering
 // preserves the original lexicographically least equivalent input graph.
 type Results = HashMap<Key, BTreeMap<Vec<c::TypeId>, c::TypeId>>;
+// Reverse call edges identify exactly which results need recomputation.
+type Dependents = HashMap<Instance, std::collections::HashSet<Instance>>;
 pub(super) type LoopHeaders = HashMap<
     (Key, N, Vec<(String, c::TypeId)>, Vec<c::TypeId>),
     std::collections::BTreeMap<c::TypeId, c::TypeId>,
 >;
+
+#[derive(Default)]
+struct Worklist {
+    pending: std::collections::VecDeque<Instance>,
+    queued: std::collections::HashSet<Instance>,
+}
+
+impl Worklist {
+    fn push(&mut self, instance: Instance) {
+        if self.queued.insert(instance.clone()) {
+            self.pending.push_back(instance);
+        }
+    }
+
+    fn pop(&mut self) -> Option<Instance> {
+        let instance = self.pending.pop_front()?;
+        self.queued.remove(&instance);
+        Some(instance)
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Equations {
     results: Results,
     loop_headers: LoopHeaders,
+    dependents: Dependents,
     settled: bool,
 }
 pub(super) struct Flow<'a> {
@@ -93,8 +117,13 @@ pub(super) struct Flow<'a> {
     pub process_imports: &'a BTreeSet<String>,
     pub results: &'a mut Results,
     loop_headers: &'a mut LoopHeaders,
+    dependents: &'a mut Dependents,
     settled: &'a mut bool,
     active: std::collections::HashSet<Instance>,
+    evaluation_stack: Vec<Instance>,
+    worklist: Option<Worklist>,
+    type_revision: u64,
+    loop_revision: u64,
     loops: Vec<LoopFlow>,
     returns: Vec<Completion>,
     contexts: Vec<std::collections::BTreeMap<c::TypeId, c::TypeId>>,
@@ -112,6 +141,7 @@ impl<'a> Flow<'a> {
         let Equations {
             results,
             loop_headers,
+            dependents,
             settled,
         } = equations;
         Self {
@@ -120,16 +150,88 @@ impl<'a> Flow<'a> {
             functions,
             results,
             loop_headers,
+            dependents,
             settled,
             declarations,
             nominals,
             process_imports,
             active: Default::default(),
+            evaluation_stack: vec![],
+            worklist: None,
+            type_revision: 0,
+            loop_revision: 0,
             loops: vec![],
             returns: vec![],
             contexts: vec![],
         }
     }
+
+    fn ordered_instances(&self, instances: impl IntoIterator<Item = Instance>) -> Vec<Instance> {
+        let mut instances = instances.into_iter().collect::<Vec<_>>();
+        instances.sort_by_key(|(key, parameters)| (self.functions[key], parameters.clone()));
+        instances
+    }
+
+    fn schedule(&mut self, instance: Instance) {
+        if let Some(worklist) = &mut self.worklist {
+            worklist.push(instance);
+        }
+    }
+
+    fn schedule_all(&mut self) {
+        let instances = self
+            .results
+            .iter()
+            .flat_map(|(key, inputs)| {
+                inputs
+                    .keys()
+                    .map(|parameters| (key.clone(), parameters.clone()))
+            })
+            .collect::<Vec<_>>();
+        for instance in self.ordered_instances(instances) {
+            self.schedule(instance);
+        }
+    }
+
+    fn note_type_table_growth(&mut self, previous_len: usize, previous_revision: u64) {
+        // Most changes append interned types. In-place recursive anchor updates
+        // advance the revision explicitly at their mutation site.
+        if self.module.types.len() != previous_len && self.type_revision == previous_revision {
+            self.type_revision = self.type_revision.wrapping_add(1);
+        }
+    }
+
+    fn schedule_after_visit(
+        &mut self,
+        instance: &Instance,
+        result_changed: bool,
+        previous_type_revision: u64,
+        previous_loop_revision: u64,
+    ) {
+        if self.worklist.is_none() {
+            return;
+        }
+        if self.type_revision != previous_type_revision
+            || self.loop_revision != previous_loop_revision
+        {
+            // Type graphs are shared and recursive anchors can be updated in
+            // place, so any graph/cache change conservatively invalidates all
+            // prepared flow instances.
+            self.schedule_all();
+        } else if result_changed {
+            let dependents = self
+                .dependents
+                .get(instance)
+                .into_iter()
+                .flatten()
+                .cloned()
+                .collect::<Vec<_>>();
+            for dependent in self.ordered_instances(dependents) {
+                self.schedule(dependent);
+            }
+        }
+    }
+
     pub fn solve(&mut self, key: &Key, parameters: &[c::TypeId]) -> Result<c::TypeId> {
         // Signature registration only writes solved result IDs between
         // queries. A settled visit has an existing anchor for each reachable
@@ -140,33 +242,38 @@ impl<'a> Flow<'a> {
         {
             return Ok(inputs[matched]);
         }
-        // Each source field moves only from unique to process descriptor. The
-        // concrete source graph is already prepared and finite; no depth cap.
-        loop {
-            let before = self.results.clone();
-            let before_types = self.module.types.clone();
-            let before_loop_headers = self.loop_headers.len();
-            let mut instances = self
-                .results
-                .iter()
-                .flat_map(|(key, inputs)| {
-                    inputs
-                        .keys()
-                        .map(|parameters| (key.clone(), parameters.clone()))
-                })
-                .collect::<Vec<_>>();
-            instances.sort_by_key(|(key, parameters)| (self.functions[key], parameters.clone()));
-            for (key, parameters) in instances {
-                self.visit(&key, &parameters)?;
-            }
-            let result = self.visit(key, parameters)?;
-            if before == *self.results && before_types == self.module.types {
-                *self.settled = before_loop_headers == self.loop_headers.len();
-                return Ok(result);
-            }
+        // Source fields only widen from unique owners to process descriptors;
+        // the prepared graph is finite, so the dependency worklist converges.
+        // A settled set only needs the new root. Graph mutations will
+        // invalidate the set through schedule_after_visit. A separate
+        // loop_states query may have changed it outside the worklist.
+        self.worklist = Some(Worklist::default());
+        if !*self.settled {
+            self.schedule_all();
         }
+        self.schedule((key.clone(), parameters.to_vec()));
+        while let Some(instance) = self.worklist.as_mut().and_then(Worklist::pop) {
+            self.visit(&instance.0, &instance.1)?;
+        }
+        self.worklist = None;
+        *self.settled = true;
+
+        let inputs = self
+            .results
+            .get(key)
+            .and_then(|inputs| matching_inputs(self.module, inputs, parameters))
+            .cloned()
+            .ok_or_else(|| error("process flow root result missing"))?;
+        self.results
+            .get(key)
+            .and_then(|results| results.get(&inputs))
+            .copied()
+            .ok_or_else(|| error("process flow root result missing"))
     }
     fn visit(&mut self, key: &Key, parameters: &[c::TypeId]) -> Result<c::TypeId> {
+        let previous_type_len = self.module.types.len();
+        let previous_type_revision = self.type_revision;
+        let previous_loop_revision = self.loop_revision;
         // Recursive reconstruction can allocate a new cyclic graph ID with
         // exactly the same nominal fields and owner/alias masks. Use an existing
         // equivalent flow instance across both active calls and fixed-point
@@ -177,6 +284,12 @@ impl<'a> Flow<'a> {
             .and_then(|inputs| matching_inputs(self.module, inputs, parameters))
             .map(|inputs| (key.clone(), inputs.clone()))
             .unwrap_or_else(|| (key.clone(), parameters.to_vec()));
+        if let Some(caller) = self.evaluation_stack.last().cloned() {
+            self.dependents
+                .entry(instance.clone())
+                .or_default()
+                .insert(caller);
+        }
         let parameters = instance.1.as_slice();
         let original = self.module.source_identity(
             self.module.functions[self.functions[key].0]
@@ -191,6 +304,17 @@ impl<'a> Flow<'a> {
             .get(key)
             .and_then(|inputs| inputs.get(parameters))
             .copied();
+        // During a solve, an existing callee already has an equation.
+        // Read its current approximation instead of recursively evaluating
+        // every path through the call graph. The edge registered above
+        // requeues this caller if the result changes. Worklist roots still
+        // execute their transfer, as do first visits and standalone queries.
+        if self.worklist.is_some()
+            && !self.evaluation_stack.is_empty()
+            && let Some(result) = previous
+        {
+            return Ok(result);
+        }
         let first_result = previous.is_none();
         let provisional = if let Some(result) = previous {
             result
@@ -203,55 +327,75 @@ impl<'a> Flow<'a> {
             result
         };
         if !self.active.insert(instance.clone()) {
+            self.note_type_table_growth(previous_type_len, previous_type_revision);
+            self.schedule_after_visit(
+                &instance,
+                previous.is_none(),
+                previous_type_revision,
+                previous_loop_revision,
+            );
             return Ok(provisional);
         }
-        let mut anchors = Default::default();
-        collect_result_anchors(
-            self.module,
-            provisional,
-            &mut anchors,
-            &mut Default::default(),
-        );
-        self.contexts.push(anchors);
-        let p = self.prepared[key];
-        let mut env = Bindings {
-            values: p
-                .captures
-                .iter()
-                .cloned()
-                .zip(parameters.iter().skip(p.parameter_names.len()).copied())
-                .collect(),
-            parent: None,
-        };
-        // Runtime parameters shadow capture names, matching the concrete emitter.
-        for (name, ty) in p.parameter_names.iter().zip(parameters) {
-            let ty = if self.shadow_needed(p, name) {
-                process_binding_type(self.module, *ty)
-            } else {
-                *ty
+        self.evaluation_stack.push(instance.clone());
+        let evaluated: Result<c::TypeId> = (|| {
+            let mut anchors = Default::default();
+            collect_result_anchors(
+                self.module,
+                provisional,
+                &mut anchors,
+                &mut Default::default(),
+            );
+            self.contexts.push(anchors);
+            let p = self.prepared[key];
+            let mut env = Bindings {
+                values: p
+                    .captures
+                    .iter()
+                    .cloned()
+                    .zip(parameters.iter().skip(p.parameter_names.len()).copied())
+                    .collect(),
+                parent: None,
             };
-            env.values.insert(name.clone(), ty);
-        }
-        self.returns.push(Bottom);
-        let result = self.node(p, p.checked.root(), &mut env)?;
-        let result = result
-            .join(self.module, self.returns.pop().unwrap())?
-            .operand();
-        self.contexts.pop();
-        self.active.remove(&instance);
-        let result = if let Some(result) = result {
-            if first_result {
-                result
-            } else {
-                merge_types(self.module, provisional, result)?
+            // Runtime parameters shadow capture names, matching the concrete emitter.
+            for (name, ty) in p.parameter_names.iter().zip(parameters) {
+                let ty = if self.shadow_needed(p, name) {
+                    process_binding_type(self.module, *ty)
+                } else {
+                    *ty
+                };
+                env.values.insert(name.clone(), ty);
             }
-        } else {
-            provisional
-        };
-        self.results
-            .entry(instance.0)
-            .or_default()
-            .insert(instance.1, result);
+            self.returns.push(Bottom);
+            let result = self.node(p, p.checked.root(), &mut env)?;
+            let result = result
+                .join(self.module, self.returns.pop().unwrap())?
+                .operand();
+            self.contexts.pop();
+            let result = if let Some(result) = result {
+                if first_result {
+                    result
+                } else {
+                    merge_types(self.module, provisional, result)?
+                }
+            } else {
+                provisional
+            };
+            self.results
+                .entry(instance.0.clone())
+                .or_default()
+                .insert(instance.1.clone(), result);
+            Ok(result)
+        })();
+        self.evaluation_stack.pop();
+        self.active.remove(&instance);
+        let result = evaluated?;
+        self.note_type_table_growth(previous_type_len, previous_type_revision);
+        self.schedule_after_visit(
+            &instance,
+            previous != Some(result),
+            previous_type_revision,
+            previous_loop_revision,
+        );
         Ok(result)
     }
     pub fn loop_states(
@@ -316,6 +460,7 @@ impl<'a> Flow<'a> {
                 }
             }
             self.loop_headers.insert(header, anchors.clone());
+            self.loop_revision = self.loop_revision.wrapping_add(1);
         }
         self.contexts.push(anchors);
         let result = (|| {
@@ -516,7 +661,7 @@ impl<'a> Flow<'a> {
             }
             if let Some(key) = p.calls.get(&id) {
                 let target = self.prepared[key];
-                if !target.frontend_only {
+                if !target.policy.frontend_only {
                     for (index, capture) in target.captures.iter().enumerate() {
                         let ty = if let Some(ty) = env.get(capture) {
                             ty
@@ -653,11 +798,18 @@ impl<'a> Flow<'a> {
                         .zip(args)
                         .map(|(a, b)| merge_types(self.module, a, b))
                         .collect::<Result<Vec<_>>>()?;
-                    let c::Type::OwnedAdt { variants, .. } = &mut self.module.types[anchor.0]
-                    else {
-                        unreachable!()
+                    let changed = {
+                        let c::Type::OwnedAdt { variants, .. } = &mut self.module.types[anchor.0]
+                        else {
+                            unreachable!()
+                        };
+                        let changed = variants[*variant].fields != fields;
+                        variants[*variant].fields = fields;
+                        changed
                     };
-                    variants[*variant].fields = fields;
+                    if changed {
+                        self.type_revision = self.type_revision.wrapping_add(1);
+                    }
                     return Ok(Runtime(anchor));
                 }
                 return Ok(Completion::normal(

@@ -1,0 +1,168 @@
+#use std_core::file::read_file_bytes;
+#use std_core::file::write_all_standard;
+#use std_core::integer_text::write_i32_decimal_into;
+#use std_core::io::IO;
+#use std_core::option::Option;
+#use std_core::path::pathbuf_free;
+#use std_core::path::pathbuf_new;
+#use std_core::path::pathbuf_push;
+#use std_core::primitive::array::array_free;
+#use std_core::primitive::array::array_len;
+#use std_core::primitive::array::arrayvl_new;
+#use std_core::primitive::i32::i32_gte;
+#use std_core::result::Result;
+#use std_core::string::String;
+#use std_core::string::string_free;
+#use std_core::string::string_from_arrayvl;
+#use std_felis_parser::ParsedTerm;
+#use std_felis_parser::TermKind;
+#use std_felis_parser::term_node;
+
+#entrypoint main;
+
+// Emit two digits per declaration plus 90 for #pub. File links
+// point backwards, so the Rust oracle also visits declarations in reverse.
+#fn report_items : (tree : ParsedTerm) -> (root : i32) -> ParsedTerm #with IO {
+    #let (tree, node) = term_node tree root;
+    #let links <- #match node {
+        Option::some _ file =>
+            #match file.kind {
+                TermKind::source_file => file.left,
+                _ =>
+                    {
+                        report 0i32;
+                        #return tree;
+                    },
+            },
+        _ =>
+            {
+                report 0i32;
+                #return tree;
+            },
+    };
+    #loop (tree : ParsedTerm = tree) (link : Option i32 = links) (parent : i32 = root) {
+        #let index = #match link {
+            Option::none _ =>
+                {
+                    #break tree;
+                },
+            Option::some _ index => index,
+        };
+        #if i32_gte index parent {
+            report 0i32;
+            #break tree;
+        };
+        #let (tree, node) = term_node tree index;
+        #let (previous, child) <- #match node {
+            Option::some _ item =>
+                #match (item.kind, item.right) {
+                    (TermKind::items, Option::some _ child) => (item.left, child),
+                    _ =>
+                        {
+                            report 0i32;
+                            #break tree;
+                        },
+                },
+            _ =>
+                {
+                    report 0i32;
+                    #break tree;
+                },
+        };
+        #if i32_gte child index {
+            report 0i32;
+            #break tree;
+        };
+        #let (tree, node) = term_node tree child;
+        #let (tree, node) <- #match node {
+            Option::some _ item =>
+                #match (item.kind, item.left) {
+                    (TermKind::public_item, Option::some _ inner) =>
+                        {
+                            report 90i32;
+                            term_node tree inner
+                        },
+                    _ => (tree, node),
+                },
+            _ => (tree, node),
+        };
+        #let digit = #match node {
+            Option::some _ item =>
+                #match item.kind {
+                    TermKind::use_item => 11i32,
+                    TermKind::module_item => 12i32,
+                    TermKind::entrypoint_item => 13i32,
+                    TermKind::function_item => 14i32,
+                    TermKind::struct_item => 15i32,
+                    TermKind::type_item => 16i32,
+                    TermKind::builtin_item => 17i32,
+                    TermKind::alias_item => 18i32,
+                    TermKind::trait_item => 19i32,
+                    TermKind::impl_item => 20i32,
+                    TermKind::ptx_item => 21i32,
+                    TermKind::prop_item => 22i32,
+                    TermKind::theorem_item => 23i32,
+                    TermKind::model_item => 24i32,
+                    _ => 0i32,
+                },
+            _ => 0i32,
+        };
+        report digit;
+        #continue tree previous index;
+    }
+}
+
+#fn report : (value : i32) -> () #with IO {
+    #let (buffer, formatted) = write_i32_decimal_into (arrayvl_new u8 11i32) 0i32 value;
+    #let buffer <- #match formatted {
+        Result::ok _ _ len =>
+            {
+                #let stdout <- IO::stdout;
+                #let (buffer, _) <- write_all_standard stdout buffer len;
+                buffer
+            },
+        Result::err _ _ _ => buffer,
+    };
+    array_free buffer;
+    ()
+}
+
+#fn main : () #with IO {
+    #let filename : String <- IO::arg 1i32;
+    #let (path, filename) = pathbuf_push (pathbuf_new 4096i32) filename;
+    string_free filename;
+    #let (path, input) <- read_file_bytes path (std_felis_parser::max_source_bytes ());
+    pathbuf_free path;
+    #match input {
+        Result::err _ _ _ =>
+            {
+                #let _ <- IO::sys_exit 2i32;
+            },
+        Result::ok _ _ bytes =>
+            {
+                #let (bytes, length) = array_len bytes;
+                #let tree = std_felis_parser::parse_file 17i32 (string_from_arrayvl bytes length);
+                #let (tree, root) = std_felis_parser::term_root tree;
+                #let (tree, error) = std_felis_parser::term_error tree;
+                #match (root, error) {
+                    (Option::some _ index, Option::none _) =>
+                        {
+                            #let tree <- report_items tree index;
+                            std_felis_parser::term_free tree;
+                        },
+                    (Option::none _, Option::some _ error) =>
+                        {
+                            std_felis_parser::term_free tree;
+                            report error.span.start;
+                            #let _ <- IO::sys_exit 1i32;
+                        },
+                    _ =>
+                        {
+                            std_felis_parser::term_free tree;
+                            #let _ <- IO::sys_exit 3i32;
+                        },
+                };
+            },
+    };
+    ()
+}

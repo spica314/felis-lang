@@ -1,2 +1,13 @@
 #pub #mod frontend;
 #pub #mod elf;
+#pub #mod ir;
+#pub #mod ast;
+#pub #mod functions;
+#pub #mod state;
+#pub #mod builtins;
+#pub #mod patterns;
+#pub #mod strings;
+#pub #mod arguments;
+#pub #mod expressions;
+#pub #mod limits;
+#pub #mod output;

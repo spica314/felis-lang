@@ -1,0 +1,250 @@
+#use neco-felis-compiler::state::Scalar;
+// A function's number is its position in the reverse file list. Function
+// bodies share one AST, even across forward calls and recursion.
+#use neco-felis-compiler::ast::child;
+#use neco-felis-compiler::ast::children;
+#use neco-felis-compiler::ast::is_name;
+#use neco-felis-compiler::ast::names_equal;
+#use std_core::option::Option;
+#use std_core::primitive::i32::i32_add;
+#use std_felis_parser::ParsedTerm;
+#use std_felis_parser::TermNode;
+#use std_felis_parser::TermKind;
+#use std_felis_parser::Span;
+
+#pub #struct Function : Type[0] {
+    #pub id : i32,
+    #pub identifier : TermNode,
+    #pub signature : TermNode,
+    #pub arity : i32,
+    #pub io : bool,
+    #pub output : Scalar,
+    #pub body : TermNode,
+}
+
+#pub #fn primitive : (tree : ParsedTerm) -> (ty : TermNode) -> (ParsedTerm, Option Scalar) {
+    #let (tree, bytes) = is_name tree ty "StaticBytes";
+    #if bytes {
+        #return (tree, Option::some Scalar Scalar::bytes);
+    };
+    #let (tree, integer) = is_name tree ty "i32";
+    #if integer {
+        #return (tree, Option::some Scalar Scalar::signed);
+    };
+    #let (tree, byte) = is_name tree ty "u8";
+    #if byte {
+        #return (tree, Option::some Scalar Scalar::byte);
+    };
+    #let (tree, boolean) = is_name tree ty "bool";
+    #if boolean { (tree, Option::some Scalar Scalar::truth) } #else { (tree, Option::none Scalar) }
+}
+
+#pub #fn scalar : (tree : ParsedTerm) -> (ty : TermNode) -> (ParsedTerm, Option Scalar) {
+    #match ty.kind {
+        TermKind::application => (),
+        _ =>
+            {
+                #return (primitive tree ty);
+            },
+    };
+    #let (tree, name, arg) = children tree ty;
+    #let (name, arg) = #match (name, arg) {
+        (Option::some _ name, Option::some _ arg) => (name, arg),
+        _ =>
+            {
+                #return (tree, Option::none Scalar);
+            },
+    };
+    #let (tree, ok) = is_name tree name "Option";
+    #if ok {
+        #let (tree, inner) = primitive tree arg;
+        #match inner {
+            Option::some _ inner =>
+                (tree, Option::some Scalar (neco-felis-compiler::state::optional inner)),
+            _ => (tree, Option::none Scalar),
+        }
+    } #else { (tree, Option::none Scalar) }
+}
+
+#pub #fn inspect : (tree : ParsedTerm) ->
+    (item : TermNode) ->
+    (id : i32) ->
+    (ParsedTerm, Option Function) {
+    #let none = Option::none Function;
+    #let (tree, item) = neco-felis-compiler::ast::unwrapped tree item;
+    #let (tree, signature, body) = children tree item;
+    #let (signature, body) = #match (item.kind, signature, body) {
+        (TermKind::function_item, Option::some _ signature, Option::some _ body) =>
+            (signature, body),
+        _ =>
+            {
+                #return (tree, none);
+            },
+    };
+    #let (tree, binder, effect) = children tree signature;
+    #let binder = #match binder {
+        Option::some _ binder => binder,
+        _ =>
+            {
+                #return (tree, none);
+            },
+    };
+    #let (tree, io) = #match effect {
+        Option::some _ effect =>
+            {
+                #let (tree, io) = is_name tree effect "IO";
+                #if io { (tree, true) } #else {
+                    #return (tree, none);
+                }
+            },
+        _ => (tree, false),
+    };
+    #let (tree, name, ty) = children tree binder;
+    #let (name, ty) = #match (name, ty) {
+        (Option::some _ name, Option::some _ ty) => (name, ty),
+        _ =>
+            {
+                #return (tree, none);
+            },
+    };
+    #match name.kind {
+        TermKind::name => (),
+        _ =>
+            {
+                #return (tree, none);
+            },
+    };
+    #loop (tree : ParsedTerm = tree) (current : TermNode = ty) (arity : i32 = 0i32) {
+        #let (tree, param) = parameter tree current;
+        #let param = #match param {
+            Option::some _ param => param,
+            _ =>
+                {
+                    #break (tree, none);
+                },
+        };
+        #let count = i32_add arity 1i32;
+        #let (tree, output) = #if io {
+            #match param.next.kind {
+                TermKind::unit => (tree, Option::some Scalar Scalar::unit),
+                _ => (tree, Option::none Scalar),
+            }
+        } #else { scalar tree param.next };
+        #match output {
+            Option::some _ output =>
+                {
+                    #let f = Function {
+                        id = id,
+                        identifier = name,
+                        signature = ty,
+                        arity = count,
+                        io = io,
+                        output = output,
+                        body = body
+                    };
+                    #break (tree, Option::some Function f);
+                },
+            _ =>
+                {
+                    #continue tree param.next count;
+                },
+        }
+    }
+}
+
+#pub #struct Parameter : Type[0] {
+    #pub index : i32,
+    #pub span : Span,
+    #pub kind : Scalar,
+    #pub next : TermNode,
+}
+
+#pub #fn parameter : (tree : ParsedTerm) -> (ty : TermNode) -> (ParsedTerm, Option Parameter) {
+    #let none = Option::none Parameter;
+    #let (tree, param, result) = children tree ty;
+    #let (param, result) = #match (ty.kind, param, result) {
+        (TermKind::arrow, Option::some _ param, Option::some _ result) => (param, result),
+        _ =>
+            {
+                #return (tree, none);
+            },
+    };
+    #let (tree, local, arg) = children tree param;
+    #let (index, local, arg) = #match (param.kind, param.left, local, arg) {
+        (TermKind::binder, Option::some _ index, Option::some _ local, Option::some _ arg) =>
+            (index, local, arg),
+        _ =>
+            {
+                #return (tree, none);
+            },
+    };
+    #match local.kind {
+        TermKind::name => (),
+        _ =>
+            {
+                #return (tree, none);
+            },
+    };
+    #let (tree, input) = scalar tree arg;
+    #match input {
+        Option::some _ boolean =>
+            (
+                tree,
+                Option::some
+                    Parameter
+                    (
+                        Parameter {
+                            index = index,
+                            span = local.span,
+                            kind = boolean,
+                            next = result
+                        }
+                    )
+            ),
+        _ => (tree, none),
+    }
+}
+
+#pub #fn first_link : (tree : ParsedTerm) -> (ParsedTerm, Option i32) {
+    #let (tree, root) = std_felis_parser::term_root tree;
+    #let (tree, file) = child tree root;
+    #match file {
+        Option::some _ file => (tree, file.left),
+        _ => (tree, Option::none i32),
+    }
+}
+
+#pub #fn find : (tree : ParsedTerm) -> (name : Span) -> (ParsedTerm, Option Function) {
+    #let (tree, link) = first_link tree;
+    #loop (tree : ParsedTerm = tree) (link : Option i32 = link) (id : i32 = 0i32) {
+        #let (tree, node) = child tree link;
+        #let node = #match node {
+            Option::some _ node => node,
+            _ =>
+                {
+                    #break (tree, Option::none Function);
+                },
+        };
+        #let (tree, item) = child tree node.right;
+        #let item = #match item {
+            Option::some _ item => item,
+            _ =>
+                {
+                    #break (tree, Option::none Function);
+                },
+        };
+        #let (tree, info) = inspect tree item id;
+        #let info = #match info {
+            Option::some _ info => info,
+            _ =>
+                {
+                    #continue tree node.left id;
+                },
+        };
+        #let (tree, same) = names_equal tree name info.identifier.span;
+        #if same {
+            #break (tree, Option::some Function info);
+        };
+        #continue tree node.left (i32_add id 1i32);
+    }
+}

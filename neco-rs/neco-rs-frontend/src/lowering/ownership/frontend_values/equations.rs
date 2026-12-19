@@ -16,9 +16,19 @@ pub(super) struct Node {
     caller: String,
     site: Vec<Term>,
     pub running: bool,
+    // Reuse an equation only within one pass of a fixed-point query.
+    pub evaluated: bool,
     pub result: FrontendValue,
 }
 impl Evaluation {
+    pub fn begin_pass(&mut self) {
+        debug_assert!(self.stack.is_empty() && self.returns.is_empty());
+        self.changed = false;
+        for node in &mut self.nodes {
+            node.evaluated = false;
+        }
+    }
+
     pub fn intern(
         &mut self,
         name: &str,
@@ -64,6 +74,7 @@ impl Evaluation {
             caller,
             site: site.to_vec(),
             running: false,
+            evaluated: false,
             result: FrontendValue::Bottom,
         });
         Some(id)

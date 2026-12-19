@@ -104,10 +104,15 @@
     #let tokens <- alloc (i32_mul capacity 1536i32);
     #let residual <- alloc (i32_mul capacity 1536i32);
     #let normalized <- alloc (i32_mul capacity 1536i32);
-    #let gate <- alloc (i32_mul capacity 12288i32);
-    #let active <- alloc (i32_mul capacity 2048i32);
+    // Above the local window only the packed FP16 path is eligible.
+    // Q and attention output each store 16 heads of 64 packed words.
+    // The fused gate writes directly to rounded after the input plane.
+    #let compact = i32_lt 2048i32 count;
+    #let gate <- alloc (i32_mul capacity (#if compact { 1024i32 } #else { 12288i32 }));
+    #let active <- alloc (i32_mul capacity (#if compact { 1024i32 } #else { 2048i32 }));
     #let projected <- alloc (i32_mul capacity 1536i32);
-    #let (status, rounded) <- IO::arrayvlptx_new u32 (i32_mul capacity 9216i32);
+    #let words = #if compact { i32_add 1536i32 3072i32 } #else { 9216i32 };
+    #let (status, rounded) <- IO::arrayvlptx_new u32 (i32_mul capacity words);
     #let _ <- check status;
     // The largest staged weight is the 12288-by-1536 gate/up matrix,
     // with two BF16 values per word.
@@ -206,17 +211,22 @@
         #let entry <- get_entry module "fp16_mma_prefill_down";
         (module, entry)
     } #else {
-        #let (status, module) <- plamo-math::tensor_ptx::load_fp16_prefill_down_k64 ();
+        #let (status, module) <- plamo-math::tensor_ptx::load_fp16_prefill_down_pipelined ();
         #let _ <- check status;
-        #let entry <- get_entry module "fp16_mma_prefill_down_k64";
+        #let entry <- get_entry module "fp16_mma_prefill_down_pipelined";
         (module, entry)
     };
     #let (status, wide) <- plamo-math::tensor_ptx::load_bf16_mma_prefill ();
     #let _ <- check status;
-    #let (qkv_module, qkv_entry) <- #if residual { (0i64, 0i64) } #else {
+    #let (qkv_module, qkv_entry) <- #if residual { (0i64, 0i64) } #else #if warp_owned {
         #let (status, module) <- plamo-math::tensor_ptx::load_fp16_prefill_qkv ();
         #let _ <- check status;
         #let entry <- get_entry module "fp16_mma_prefill_qkv";
+        (module, entry)
+    } #else {
+        #let (status, module) <- plamo-math::tensor_ptx::load_fp16_prefill_qkv_pipelined ();
+        #let _ <- check status;
+        #let entry <- get_entry module "fp16_mma_prefill_qkv_pipelined";
         (module, entry)
     };
     #let (status, swiglu) <- plamo-math::tensor_ptx::load_swiglu_pack_prefill ();
@@ -255,12 +265,16 @@
     #let (status, out_norm) <- plamo-math::ptx::load_prefill_residual_mlp_norm ();
     #let _ <- check status;
     #let one <- get_entry out_norm "prefill_residual_mlp_norm";
-    #let (status, out_mma) <- plamo-math::prefill_output::load_mma residual;
+    #let (status, out_mma) <- #if residual { plamo-math::prefill_output::load_mma true }
+        #else #if warp_owned { plamo-math::prefill_output::load_mma false }
+        #else { plamo-math::prefill_output::load_pipelined_mma () };
     #let _ <- check status;
     #let ope <- #if residual { get_entry out_pack "pack_output_residual" } #else { 0i64 };
     #let owe <- get_entry out_weight "pack_output_weight";
     #let ome <- #if residual { get_entry out_mma "output_residual_mma" } #else {
-        get_entry out_mma "output_fp16_mma"
+        #if warp_owned { get_entry out_mma "output_fp16_mma" } #else {
+            get_entry out_mma "output_fp16_mma_pipelined"
+        }
     };
     Modules::modules
         copy
@@ -435,13 +449,25 @@
     i32_mul (i32_div capacity 16i32) (i32_div width 16i32)
 }
 
+// Swap back after the MMA launch so each owner keeps its original allocation.
+// Diagnostic QKV uses a different weight layout and must pack into scratch.
+#fn swap_weight : (scratch : ArrayVLPTX f32) ->
+    (cache : Option (ArrayVLPTX f32)) ->
+    (ArrayVLPTX f32, Option (ArrayVLPTX f32), bool) {
+    #match cache {
+        Option::none _ => (scratch, Option::none (ArrayVLPTX f32), false),
+        Option::some _ data => (data, Option::some (ArrayVLPTX f32) scratch, true),
+    }
+}
+
 #pub #fn project_qkv : (chunk : Chunk) ->
     (pre : Buffer) ->
     (weight : ArrayVLPTX u32) ->
+    (cache : Option (ArrayVLPTX f32)) ->
     (count : i32) ->
     (layer : i32) ->
     (e : Entries) ->
-    (Chunk, Buffer, ArrayVLPTX u32)
+    (Chunk, Buffer, ArrayVLPTX u32, Option (ArrayVLPTX f32))
     #with IO
 {
     #match (chunk, pre, e) {
@@ -481,6 +507,10 @@
                 #let capacity = padded_rows count;
                 #let padded = i32_mul capacity 1536i32;
                 #let input_blocks = i32_div padded 256i32;
+                #let (packed_weights, cache, cached) = #if residual {
+                    (packed_weights, cache, false)
+                } #else { swap_weight packed_weights cache };
+                #let blocks = #if cached { input_blocks } #else { i32_add input_blocks 3456i32 };
                 #let ((z, weight, scratch, packed_weights, _, _, _, _), status) <-
                     IO::cu_launch_loaded_sequence1_wait
                         plamo-math::tensor_ptx::prepare_prefill_qkv
@@ -495,7 +525,7 @@
                             mode,
                             input_blocks
                         )
-                        (i32_add input_blocks 3456i32)
+                        blocks
                         128i32
                         1i32
                         1i32
@@ -527,10 +557,14 @@
                     (scratch, packed_weights, qkv, s)
                 };
                 #let _ <- check status;
+                #let (packed_weights, cache, _) = #if residual {
+                    (packed_weights, cache, false)
+                } #else { swap_weight packed_weights cache };
                 (
                     Chunk::chunk tokens y z gate active projected scratch packed_weights qkv,
                     Buffer::buffer n pre,
-                    weight
+                    weight,
+                    cache
                 )
             },
     }
@@ -805,11 +839,12 @@
 // Consume every context row after causal attention has filled the prefix.
 #pub #fn project_attention : (chunk : Chunk) ->
     (weight : ArrayVLPTX u32) ->
+    (cache : Option (ArrayVLPTX f32)) ->
     (post : Buffer) ->
     (pre_mlp : Buffer) ->
     (count : i32) ->
     (e : Entries) ->
-    (Chunk, ArrayVLPTX u32, Buffer, Buffer)
+    (Chunk, ArrayVLPTX u32, Option (ArrayVLPTX f32), Buffer, Buffer)
     #with IO
 {
     #match (chunk, post, pre_mlp, e) {
@@ -837,16 +872,20 @@
                     #let _ <- check s;
                     (gate, scratch)
                 } #else { (gate, scratch) };
-                #let ((weight, packed_weights), s) <- IO::cu_launch_loaded_sequence1_wait
-                    plamo-math::prefill_output::pack_output_weight
-                    weight_pack
+                #let (packed_weights, cache, cached) = swap_weight packed_weights cache;
+                #let (weight, packed_weights) <- #if cached { (weight, packed_weights) } #else {
+                    #let ((weight, packed_weights), s) <- IO::cu_launch_loaded_sequence1_wait
+                        plamo-math::prefill_output::pack_output_weight
+                        weight_pack
+                        (weight, packed_weights)
+                        3072i32
+                        128i32
+                        1i32
+                        1i32
+                        false;
+                    #let _ <- check s;
                     (weight, packed_weights)
-                    3072i32
-                    128i32
-                    1i32
-                    1i32
-                    false;
-                #let _ <- check s;
+                };
                 #let grid = mma_grid capacity 1536i32;
                 #let (gate, scratch, packed_weights, projected, s) <- #if residual {
                     #let ((scratch, packed_weights, projected, _), s) <-
@@ -886,9 +925,11 @@
                         1i32
                         false;
                 #let _ <- check s;
+                #let (packed_weights, cache, _) = swap_weight packed_weights cache;
                 (
                     Chunk::chunk tokens y z gate active projected scratch packed_weights qkv,
                     weight,
+                    cache,
                     Buffer::buffer pn post,
                     Buffer::buffer mn pre_mlp
                 )
@@ -930,6 +971,7 @@
     (scratch : SharedView f32) ->
     (fast : bool) ->
     (count : i32) ->
+    (drop : i32) ->
     (
         DeviceView f32,
         DeviceView f32,
@@ -946,6 +988,8 @@
 {
     #let row = i32_div ctaid_x 18i32;
     #let head = i32_sub ctaid_x (i32_mul row 18i32);
+    // Packed attention reads every row. Decode owns only the retained suffix.
+    #let cache_at = i32_add (i32_mul (i32_sub row drop) 128i32) tid_x;
     #let key = i32_mul row 128i32;
     #let projection = i32_add (i32_mul row 18i32) head;
     #let (qkv, qw, kw, q, k, v, table, kr, packed_k, scratch) <- #if i32_lt head 16i32 {
@@ -980,9 +1024,9 @@
             scratch;
         #let _ <- block_barrier ();
         #let scratch <- shared_set scratch tid_x normalized;
-        #let k <- device_set k (i32_add key tid_x) normalized;
+        #let k <- #if i32_lt row drop { k } #else { device_set k cache_at normalized };
         #let (scratch, table, value) <- rotate_prefix_lane scratch table row;
-        #let kr <- device_set kr (i32_add key tid_x) value;
+        #let kr <- #if i32_lt row drop { kr } #else { device_set kr cache_at value };
         #let packed_k <- #if fast {
             #let other <- warp_shuffle_xor_f32 value 1i32;
             #if i32_eq (i32_mod tid_x 2i32) 0i32 {
@@ -999,7 +1043,7 @@
         (qkv, qw, kw, q, k, v, table, kr, packed_k, scratch)
     } #else {
         #let (qkv, value) <- device_get qkv (i32_add (i32_mul projection 128i32) tid_x);
-        #let v <- device_set v (i32_add key tid_x) value;
+        #let v <- #if i32_lt row drop { v } #else { device_set v cache_at value };
         #let packed_at = i32_add (i32_add (i32_mul key 2i32) 128i32) tid_x;
         #let (qkv, packed_k) <- #if fast {
             // Store one 32-bit pair per channel. The earlier token owns the pair.
@@ -1058,6 +1102,7 @@
         packed_k
         scratch
         false
+        0i32
         0i32;
     #let _ <- shared_end scratch;
     (qkv, qw, kw, q, k, v, table, kr, packed_k)
@@ -1073,6 +1118,7 @@
     (kr : DeviceView f32) ->
     (packed_k : DeviceView f32) ->
     (count : i32) ->
+    (drop : i32) ->
     (
         DeviceView f32,
         DeviceView f32,
@@ -1099,7 +1145,8 @@
         packed_k
         scratch
         true
-        count;
+        count
+        drop;
     #let _ <- shared_end scratch;
     (qkv, qw, kw, q, k, v, table, kr, packed_k)
 }
@@ -1112,6 +1159,7 @@
     (table : Buffer) ->
     (kr : Buffer) ->
     (count : i32) ->
+    (retained : i32) ->
     (e : Entries) ->
     (Chunk, Buffer, Buffer, Buffer, Buffer, Buffer, Buffer)
     #with IO
@@ -1142,11 +1190,11 @@
                         1i32
                         false
                 } #else {
-                    #let ((qkv, qw, kw, active, k, v, table, kr, projected, _), s) <-
+                    #let ((qkv, qw, kw, active, k, v, table, kr, projected, _, _), s) <-
                         IO::cu_launch_loaded_sequence1_wait
                             prepare_prefix_fp16
                             prepare
-                            (qkv, qw, kw, active, k, v, table, kr, projected, count)
+                            (qkv, qw, kw, active, k, v, table, kr, projected, count, i32_sub count retained)
                             (i32_mul count 18i32)
                             128i32
                             1i32
@@ -1167,15 +1215,16 @@
                         1i32
                         false
                 } #else #if warp_owned {
-                    IO::cu_launch_loaded_sequence1_wait
+                    #let ((active, projected, gate, _, _), status) <- IO::cu_launch_loaded_sequence1_wait
                         plamo-math::prefill_attention::prefill_tile_warp_fp16
                         tile
-                        (active, projected, gate, count)
+                        (active, projected, gate, count, retained)
                         (i32_div (padded_rows count) 2i32)
                         128i32
                         1i32
                         1i32
-                        false
+                        false;
+                    ((active, projected, gate, count), status)
                 } #else {
                     IO::cu_launch_loaded_sequence1_wait
                         plamo-math::prefill_attention::prefill_tile_fp16

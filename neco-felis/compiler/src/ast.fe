@@ -1,0 +1,117 @@
+#use std_core::option::Option;
+#use std_core::primitive::bool::bool_not;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_sub;
+#use std_core::primitive::u8::u8_eq;
+#use std_core::string::String;
+#use std_core::string::string_eq;
+#use std_core::string::string_free;
+#use std_core::string::string_get_u8;
+#use std_felis_parser::ParsedTerm;
+#use std_felis_parser::Span;
+#use std_felis_parser::TermKind;
+#use std_felis_parser::TermNode;
+#use std_felis_parser::term_node;
+#use std_felis_parser::term_text;
+
+#pub #fn text_equals : (source : ParsedTerm) ->
+    (span : Span) ->
+    (expected : StaticBytes) ->
+    (ParsedTerm, bool) {
+    #let Span {
+        source_id = _,
+        start = start,
+        end = end
+    }
+    = span;
+    #let length = static_bytes_len expected;
+    #if bool_not (i32_eq length (i32_sub end start)) { (source, false) } #else {
+        #let (source, text) = term_text source span;
+        #match text {
+            Option::none _ => (source, false),
+            Option::some _ text =>
+                {
+                    #let (text, equal) = #loop (text : String = text) (index : i32 = 0i32) {
+                        #if i32_eq index length {
+                            #break (text, true);
+                        };
+                        #let (text, byte) = string_get_u8 text index;
+                        #if bool_not (u8_eq byte (static_bytes_get expected index)) {
+                            #break (text, false);
+                        };
+                        #continue text (i32_add index 1i32);
+                    };
+                    string_free text;
+                    (source, equal)
+                },
+        }
+    }
+}
+
+#pub #fn names_equal : (tree : ParsedTerm) ->
+    (entry : Span) ->
+    (function : Span) ->
+    (ParsedTerm, bool) {
+    #let (tree, entry) = term_text tree entry;
+    #match entry {
+        Option::none _ => (tree, false),
+        Option::some _ entry =>
+            {
+                #let (tree, function) = term_text tree function;
+                #match function {
+                    Option::none _ =>
+                        {
+                            string_free entry;
+                            (tree, false)
+                        },
+                    Option::some _ function =>
+                        {
+                            #let (entry, function, equal) = string_eq entry function;
+                            string_free entry;
+                            string_free function;
+                            (tree, equal)
+                        },
+                }
+            },
+    }
+}
+
+#pub #fn child : (tree : ParsedTerm) -> (index : Option i32) -> (ParsedTerm, Option TermNode) {
+    #match index {
+        Option::some _ index => term_node tree index,
+        Option::none _ => (tree, Option::none TermNode),
+    }
+}
+
+#pub #fn children : (tree : ParsedTerm) ->
+    (node : TermNode) ->
+    (ParsedTerm, Option TermNode, Option TermNode) {
+    #let (tree, left) = child tree node.left;
+    #let (tree, right) = child tree node.right;
+    (tree, left, right)
+}
+
+#pub #fn is_name : (tree : ParsedTerm) ->
+    (node : TermNode) ->
+    (expected : StaticBytes) ->
+    (ParsedTerm, bool) {
+    #match node.kind {
+        TermKind::name => text_equals tree node.span expected,
+        _ => (tree, false),
+    }
+}
+
+#pub #fn unwrapped : (tree : ParsedTerm) -> (item : TermNode) -> (ParsedTerm, TermNode) {
+    #match item.kind {
+        TermKind::public_item =>
+            {
+                #let (tree, inner) = child tree item.left;
+                #match inner {
+                    Option::some _ inner => (tree, inner),
+                    _ => (tree, item),
+                }
+            },
+        _ => (tree, item),
+    }
+}

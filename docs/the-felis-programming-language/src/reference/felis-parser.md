@@ -1,7 +1,7 @@
 # Felis source tools in Felis
 
 `std_felis_parser` provides a pure Felis lexer, a path fragment parser and
-owned ASTs for documented type, expression and declaration fragments. These
+owned ASTs for type, expression, declaration and source file syntax. These
 APIs operate on in-memory syntax independently of the compiler and package
 loader. The library is implemented in Felis and has no IO effects.
 
@@ -48,11 +48,11 @@ literal escapes are not decoded and numeric values are not evaluated.
 
 | Family | Current behavior |
 | --- | --- |
-| Keywords | All 32 current `#` keywords; unknown `#word` is an error. Keyword bodies use ASCII alphanumeric, `_`, `-`. |
+| Keywords | All 39 current `#` keywords; unknown `#word` is an error. Keyword bodies use ASCII alphanumeric, `_`, `-`. |
 | Identifiers | ASCII alphabetic start, then ASCII alphanumeric, `_`, `-`. Initial `_` is its own token. Non-ASCII identifiers reject. |
 | Numbers | Optional leading minus, decimal digits with optional fractional digits, or `0x`/`0X` hex. Suffixes such as `i32`, `u64`, `f32` remain separate identifier tokens. This mirrors lexical boundaries, not semantic numeric validity. |
 | Quoted literals | Double or single quotes; backslash escapes the following scalar for termination. Raw newlines and unvalidated escape spellings match the Rust lexer. Character width and escape semantics are deferred to later syntax/semantic layers. |
-| Symbols | `(` `)` `{` `}` `[` `]` `:` `;` `,` `=` `&` `_` `.` and longest-match `::` `->` `=>` `<-` `.>` `&^`. |
+| Symbols | `(` `)` `{` `}` `[` `]` `:` `;` `,` `=` `&` `_` `.` and longest-match `::` `-?>` `->` `=>` `<-` `.>` `&^`. |
 | Whitespace | Unicode White_Space, including CRLF and non-ASCII whitespace. |
 | Comments | `//` through end of line; LF/CRLF is a separate whitespace piece, even before further whitespace. `/*...*/` stops at the first close and does not nest. |
 
@@ -155,10 +155,36 @@ Numbers retain the exact lexical spelling and are
 not evaluated; `42i32` is application of number `42` to name `i32`, matching the
 Rust syntax representation. Syntax does not require these terms to type check.
 
-The standalone term grammar above has no block, control-flow or struct
-literal forms. The declaration parser below uses the same term grammar for
-function types and body tails. The standalone `parse_path` accepts
-identifier-only paths.
+### Blocks, control flow and patterns
+
+The term parser also recognizes these forms at the start of an expression.
+Parenthesize a block or control-flow expression when using it as an argument.
+A path followed by a field list is a struct literal. In function and data
+headers, conditions and match scrutinees, the outermost opening brace starts
+the body. Parentheses allow a struct literal inside such a header.
+
+```text
+block       = "{" statement* term? "}"
+statement   = "#let" binding (":" term)? ("=" | "<-") term ";"
+            | "#return" term ";" | "#break" term? ";" | "#continue" postfix* ";"
+            | conditional ";" | term ";"
+conditional = "#if" term block ("#else" (block | conditional))?
+loop        = "#loop" ("(" identifier ":" term "=" term ")")* block
+match       = "#match" term "{" arm* "}"
+arm         = pattern ("#if" term)? "=>" (block ","? | term ",")
+binding     = identifier | "_" | "(" binding ("," binding)* ","? ")"
+            | identifier "{" binding_fields? "}"
+pattern     = identifier | "_" | "(" (pattern ("," pattern)* ","?)? ")"
+            | qualified_path pattern* | path "{" pattern_fields? "}"
+```
+
+An if used as a value requires a final else. Named fields use
+`name = value` with comma separators and an optional trailing comma.
+The values are terms in literals, bindings in let statements, and patterns
+in match arms. Constructor patterns use qualified paths and consume
+subpatterns greedily. Parenthesize nested constructors to delimit arguments.
+Pattern paths currently omit bracket suffixes. The standalone `parse_path`
+still accepts identifier-only paths.
 
 The stock contract example exercises the APIs below. A minimal owner flow is:
 
@@ -203,6 +229,20 @@ and `right` child indices. All children precede their parent:
 | `arrow` | Domain/binder, result |
 | `binder` | Name, type |
 | `tuple` | First unary link: element/none; subsequent links: preceding tuple link/element |
+| `wildcard` | None |
+| `let_binding`, `effect_binding` | Pattern (wrapped in a binder for a type annotation), initializer |
+| `expression_statement`, `return_statement`, `break_statement` | Value (optional for break), none |
+| `continue_statement` | Optional arguments list, none |
+| `block` | Optional statements list, optional tail |
+| `conditional`, `branches` | Condition and branches / then block and optional else block or conditional |
+| `loop_expression`, `loop_parameter` | Optional parameters and block / typed binder and initial value |
+| `match_expression`, `match_arm`, `guarded_pattern` | Scrutinee and optional arms / pattern and result / pattern and guard |
+| `constructor_pattern` | Path, optional arguments |
+| `struct_literal`, `struct_pattern`, `field` | Path and optional fields / field name and value |
+| `statements`, `parameters`, `arguments`, `arms`, `fields`, `items`, `members` | Previous link (absent for first), current element |
+
+Statement spans include the semicolon. List links span their elements.
+Tuple patterns use the same group and tuple nodes as expressions.
 
 A tuple's enclosing `group` retains both parentheses; tuple links span their
 contained elements, including intervening trivia. Path and application are
@@ -230,8 +270,11 @@ No global state, Rust FFI or external parser process is used.
 from `max_term_nodes ()` (65,536) and `max_term_depth ()` (64).
 Negative/above-cap budgets reject. Root parsing uses one depth unit; an arrow
 RHS, group/binder/tuple element, bracket argument or forall binder type/body
-uses one additional unit. Flat postfix/application/tuple chains iterate
-without increasing recursive depth.
+uses one additional unit. All right-hand operands in a flat arrow chain share
+that extra unit. Arrows associate to the right. Flat postfix, application, tuple and `#else #if` chains iterate
+without increasing recursive depth. Nested block contents, conditions, arms,
+loop initializers and nested patterns consume depth. Lists iterate at a
+fixed depth. All links count against the node budget.
 A zero node or depth budget cannot parse a term. Node limits apply to every
 stored node, including tuple links and enclosing groups, before table growth.
 The lexer source/piece caps still apply first; callers can separately tighten
@@ -248,14 +291,13 @@ result. Both require EOF after the declaration and any trailing trivia.
 
 ```text
 declaration = "#entrypoint" identifier ";"
-            | "#pub"? "#fn" identifier ":" term ("#with" identifier)? "{" term? "}"
+            | "#pub"? "#fn" identifier ":" term ("#with" identifier)? block
 ```
 
 The first opening brace after the function type or effect starts the body.
-The body is empty or has one tail expression from the term grammar. For
-example, `#fn f : Value { x }` has type `Value` and tail `x`. This subset
-does not accept declared-name suffixes, `#requires`, body statements, nested
-blocks or struct literals, other declaration kinds, or multiple declarations.
+The body may have statements and an optional tail. For example,
+`#fn f : Value { #let x = y; x }` has a statement list and a separate tail
+`x`. This API still requires exactly one entrypoint or function.
 Name resolution, effect validity and type checking belong to the caller.
 
 `declaration_root owner` returns an `Option Declaration`. The `entrypoint`
@@ -271,6 +313,7 @@ carries a `FunctionDeclaration` with these fields:
 | `ty` | Root index of the type in the postorder term table |
 | `effect` | Optional span of the identifier after `#with` |
 | `body` | Span of the body including both braces |
+| `statements` | Optional index of the last statements link |
 | `tail` | Optional root index of the body expression |
 
 Spans use the caller's source ID and half-open byte offsets. Leading and
@@ -280,7 +323,7 @@ ID and byte bounds and returns an independent String on success.
 `declaration_term_len` counts the shared term nodes, and
 `declaration_term_node owner index` checks the owner-relative index and
 returns the same `TermNode` shape as `term_node`. The type's nodes precede
-the tail's nodes.
+the statements and tail.
 
 On failure, `declaration_root` returns `none` and `declaration_error`
 returns the kind, byte span and optional actual token kind. The kind
@@ -294,11 +337,81 @@ recovering the original source, token stream, trivia and any `LexError`.
 
 `parse_declaration_with_limits id source node_limit depth_limit` and
 `parse_declaration_tokens_with_limits lexed node_limit depth_limit` use the
-same caps and error spans as the term fragment API. The type and tail share
+same caps and error spans as the term fragment API. The type, statements and tail share
 one node limit, and each starts at the root depth. Declaration metadata is
 fixed size and uses no term nodes. An entrypoint can therefore be parsed
 with both budgets set to zero. The lexer limits apply to the entire source
 before declaration parsing.
+
+## Source files
+
+`parse_file id source` consumes a String. `parse_file_tokens lexed` and
+`parse_file_tokens_with_limits lexed node_limit depth_limit` reuse a token
+owner. The result is a `ParsedTerm`. Use `term_error`, `term_root`, `term_node`
+and `term_text` for inspection and `term_free` or `term_into_lexed` for cleanup.
+A successful root covers the whole input including trivia. Even an empty file
+uses one node. An invalid suffix fails the entire parse. Partial nodes remain
+inspectable. File-level function headers reuse the declaration parser and
+report declaration syntax failures as `expected_declaration` at the offending
+token. Lexical and nested term errors retain their specific kinds.
+
+| Kind | Left child | Right child |
+| --- | --- | --- |
+| `source_file` | Optional items list | None |
+| `public_item` | Item or member following `#pub` | None |
+| `use_item` | Imported path | Optional alias after `#as` |
+| `module_item`, `entrypoint_item` | Name | None |
+| `model_item` | Binder with model name and state type | Optional members list |
+| `model_init`, `model_invariant`, `model_terminal` | Typed binder | Block |
+| `model_action` | Typed binder or guarded action | Block |
+| `guarded_action` | Typed binder | Parenthesized guard |
+| `partial_arrow` | Final action parameter | Result type |
+| `ptx_item` | PTX names | Optional PTX options |
+| `ptx_names` | Function name | Output name |
+| `ptx_options` | Optional target | Optional block width |
+| `builtin_item` | Builtin string literal | Required name after `#as` |
+| `alias_item` | Type alias name | Target term after `=` |
+| `function_item`, `theorem_item` | Signature | Block |
+| `signature` | Binder with function name and type | Optional effect name |
+| `struct_item`, `type_item`, `prop_item` | Binder with name and kind | Optional members list |
+| `trait_item` | Binder with name and kind | Optional members list of signatures |
+| `impl_item` | Implementation header | Optional members list of functions |
+| `trait_target` | Trait path | Target type |
+| `impl_parameters` | Optional previous link | Typed binder |
+| `parameterized` | Implementation parameters | Trait target |
+| `constrained` | Previous header or type | Required trait target |
+
+Declared names in file-level functions, theorems, traits, data types and
+constructors accept bracket suffixes. Each suffix adds an `application` node
+whose span includes the closing bracket. A local `#fn` or `#theorem`
+appears directly in the enclosing block’s statements list. Nested declarations
+consume depth. Theorems accept neither effects nor trait requirements.
+
+In a file, each `#requires` wraps the preceding function type or
+implementation header in a `constrained` node. Function requirements
+precede the optional effect. The single-declaration API continues to
+reject constraints. An implementation header starts as a `trait_target`
+or a `parameterized` node for `#impl (t : Type[0]) : Trait (Container t)`.
+
+A `#model` has a single namespace for its members. Duplicate names fail
+at the second identifier. An `#action` signature ends in `-?>` before
+the result type. Ordinary arrows may precede it. Only actions allow
+`#when (condition)`. These checks do not execute the model.
+
+`#compile_ptx f #to out #with sm_80 #block_x 128;` stores the names and
+options in source order. The architecture (`sm_52` or `sm_80`) and the
+decimal signed 32-bit block width are independently optional. The parser
+checks syntax only. It does not validate GPU launch configurations.
+
+`#bind_builtin` is private and `#type_alias` allows `#pub`. Both require a semicolon.
+
+A trait signature may end with `#with` and an effect name. Each signature
+requires a comma. Implementation methods have bodies and can use `#pub`.
+
+Fields and constructors in data declarations use typed binders and require
+a trailing comma. File nodes share the same postorder child-index contract.
+Follow edges from the root to recover source order, since node allocation
+order can differ from source order.
 
 ## Coverage and validation
 
@@ -308,10 +421,11 @@ before declaration parsing.
 | Complete identifier path fragments; token cursor | Implemented |
 | Path/name, bracket/application, arrow, binder, unit/group/tuple, number/string/character AST | Implemented subset above |
 | Forall, package paths, post-bracket path continuation, field/method suffixes | Implemented in term fragments |
-| Single entrypoint or function declaration with an empty or term-tail body | Implemented subset above |
-| General blocks, statements, control flow, struct fields and patterns | Pending |
-| Declared-name suffixes, constraints and other declaration kinds | Pending |
-| Whole-file AST, visitors, corpus-wide AST normalization and AST self-parse | Pending |
+| Single entrypoint or function declaration | Implemented subset above |
+| Blocks, statements, control flow, struct fields and patterns | Implemented subset above |
+| Declared-name suffixes and local functions/theorems | Implemented subset above |
+| File AST and AST self-parse | Implemented for the parser and Stage 1 sources |
+| Visitors and corpus-wide AST normalization | Pending |
 
 Run the focused tests from the public repository root:
 
@@ -326,11 +440,16 @@ owners and repeated AST cleanup. Lexer checks include hand-written token
 boundaries, exact source reconstruction, Unicode/CRLF, rejection, malformed UTF-8,
 resource bounds, path consumption and repeated owner cleanup. Comparison against
 Rust lossless pieces checks count and a rolling digest of kind/start/end over
-12 fixed samples and the full Felis library source; nine rejection examples also
+13 fixed samples and the full Felis library source; eleven rejection examples also
 compare byte-normalized Rust error spans. The digest supplements,
-and does not replace, the explicit hand-written assertions. The library source
-is lexed successfully; this is **lexical self-parse only**, not whole-file AST
-self-parse or a self-hosted compiler. The std package is loaded only when used;
+and does not replace, the explicit hand-written assertions.
+
+The separate `felis_file_parser_reads_itself_and_stage_one` test runs
+the Felis parser over its own library, all Stage 1 sources and every `.fe` file
+under `std`, `examples` and `projects`.
+It compares declaration order, kinds and visibility with the Rust parser
+and checks rejection of malformed files. This exercises syntax only. Type checking and compilation
+of the parser still use neco-rs. The std package is loaded only when used;
 a regression checks unrelated packages still compile with a broken unused
 parser package and preserves rejection of qualified unknown builtins.
 
@@ -342,18 +461,19 @@ spans and rejection positions. The two parsers both reject the negative corpus. 
 ordinary non-ignored Linux x86-64 CPU test in the existing `felis_parser` target.
 The non-ignored CPU test `felis_declaration_fragments_match_rust_ast`
 compares declaration kinds, name and modifier spans, body spans, and
-normalized type/tail nodes with the Rust AST. It checks common syntax
+normalized type, statement and tail nodes with the Rust AST. It checks common syntax
 errors and cases that Rust accepts outside the single-declaration subset.
 The stock `std-felis-parser` fixture includes independent declaration
 assertions for spans, budgets, checked access and repeated cleanup. The
 existing stock audit selects `std-felis-parser::src/main.fe`.
 
 [neco-felis](https://github.com/spica314/felis-lang/blob/main/neco-felis/README.md)
-uses the owned declaration API for the entrypoint directive and the pure unit
-function. It selects those fragments with the lexer and converts fragment
-positions back to byte offsets in the original source. Its explicit-exit form
-still uses the lexer cursor for the use declaration and the function containing
-the let statement.
+calls `parse_file` once for each input. Both the pure and explicit exit forms
+use the original file's byte spans. The checker walks the items, signature
+and block nodes. For explicit exit it also checks the import path, wildcard
+effect binding and callee path. It resolves local bindings in source order
+and walks grouped terms and application nodes for binary i32 operations.
+Literal spans enforce adjacency between each decimal number and its suffix.
 
 The public API is experimental while the remaining AST families are designed.
 EOF consumption, byte coordinates, explicit ownership and lexical losslessness

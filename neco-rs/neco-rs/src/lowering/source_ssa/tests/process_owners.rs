@@ -1236,3 +1236,47 @@ fn source_recursive_parent_mask_unions_are_finite_and_exact() {
         }
     }
 }
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn shared_callees_preserve_contextual_owner_results() {
+    // Each level has two edges to the same instance. A traversal per path
+    // would revisit the bottom function exponentially many times. Separate
+    // fresh and process-owned inputs must still have distinct results.
+    let mut source = String::from(
+        "#use source_ssa::seed;
+         #fn seed : ArrayVL i32 { arrayvl_new i32 13i32 }
+         #fn step0 : (a : ArrayVL i32) -> (b : bool) -> ArrayVL i32 { a }",
+    );
+    for level in 1..=7 {
+        let prev = level - 1;
+        source.push_str(&format!(
+            "#fn step{level} : (a : ArrayVL i32) -> (b : bool) -> ArrayVL i32 {{
+                #if b {{ step{prev} a false }} #else {{ step{prev} a true }}
+            }}"
+        ));
+    }
+    source.push_str(
+        "#entrypoint main;
+         #fn main : () #with IO {
+             #let x = step7 seed true;
+             #let y = step7 (arrayvl_new i32 29i32) false;
+             #let (x,n) = array_len x;
+             #let (y,m) = array_len y;
+             array_free x;
+             array_free y;
+             #let _ <- IO::sys_exit (i32_add n m);
+             ()
+         }",
+    );
+    let p = package(&source);
+    let module = crate::compiler_pipeline::lower_package_to_ssa(&p).unwrap();
+    let elf = module.package_elf(&p.manifest).unwrap();
+    assert_eq!(
+        source_audit_run(&elf, "shared-callee-results")
+            .unwrap()
+            .0
+            .code(),
+        Some(42)
+    );
+}

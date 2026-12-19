@@ -157,15 +157,15 @@ impl Emitter<'_> {
         }
         Ok(match value {
             V::Deferred(index) => {
-                let (prepared, id, _) = &self.deferred[index];
+                let (prepared, id, _) = &self.deferred[index.0];
                 SourceShape::Runtime(
                     prepared.types[id.0].ok_or_else(|| error("deferred metadata flow type"))?,
                 )
             }
-            V::Metadata(index) => SourceShape::Metadata(self.metadata[index].clone()),
-            V::Evidence(index) => SourceShape::Evidence(self.evidence[index].clone()),
+            V::Metadata(index) => SourceShape::Metadata(self.metadata[index.0].clone()),
+            V::Evidence(index) => SourceShape::Evidence(self.evidence[index.0].clone()),
             V::Aggregate(index) => {
-                let (ty, fields) = &self.aggregates[index];
+                let (ty, fields) = &self.aggregates[index.0];
                 SourceShape::Aggregate(
                     *ty,
                     fields
@@ -175,7 +175,7 @@ impl Emitter<'_> {
                 )
             }
             V::Variant(index) => {
-                let (ty, tag, fields) = &self.variants[index];
+                let (ty, tag, fields) = &self.variants[index.0];
                 SourceShape::Variant(
                     *ty,
                     *tag,
@@ -504,7 +504,7 @@ impl Emitter<'_> {
                         return Ok(Some(SourceShape::Metadata(ty)));
                     }
                     if let Some(template) =
-                        self.prepared_functions[key].metadata_result_shape.clone()
+                        self.prepared_functions[key].result_evidence.shape.clone()
                     {
                         let mut inputs = vec![];
                         for child in &children {
@@ -530,7 +530,8 @@ impl Emitter<'_> {
                         .map(Some);
                     }
                     if let Some(origin) = self.prepared_functions[key]
-                        .metadata_result_parameters
+                        .result_evidence
+                        .parameters
                         .clone()
                     {
                         let mut inputs = vec![];

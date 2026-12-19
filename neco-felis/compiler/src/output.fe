@@ -1,0 +1,80 @@
+// Recognize output effects at statement boundaries in IO functions.
+#use std_core::option::Option;
+#use std_felis_parser::ParsedTerm;
+#use std_felis_parser::TermNode;
+#use std_felis_parser::TermKind;
+#use neco-felis-compiler::arguments::Argument;
+#use neco-felis-compiler::arguments::split_argument;
+#use neco-felis-compiler::builtins::path_error;
+
+#pub #type Output : Type[0] {
+    #pub descriptor : i32 -> Output,
+    #pub argc : Output,
+    #pub write : TermNode -> TermNode -> TermNode -> bool -> Output,
+    #pub other : Output,
+}
+
+#pub #fn recognize : (tree : ParsedTerm) -> (call : TermNode) -> (ParsedTerm, Output) {
+    #let (tree, error) = path_error tree call "IO" "stdout";
+    #match error {
+        Option::none _ =>
+            {
+                #return (tree, Output::descriptor 1i32);
+            },
+        _ => (),
+    };
+    #let (tree, error) = path_error tree call "IO" "stderr";
+    #match error {
+        Option::none _ =>
+            {
+                #return (tree, Output::descriptor 2i32);
+            },
+        _ => (),
+    };
+    #let (tree, last) = split_argument tree call;
+    #let (call, count, byte) = #match last {
+        Argument::value (Option::some _ prefix) count byte => (prefix, count, byte),
+        _ =>
+            {
+                #return (tree, Output::other);
+            },
+    };
+    #match count.kind {
+        TermKind::unit =>
+            {
+                #let (tree, error) = path_error tree call "IO" "argc";
+                #match error {
+                    Option::none _ =>
+                        {
+                            #return (tree, Output::argc);
+                        },
+                    _ =>
+                        {
+                            #return (tree, Output::other);
+                        },
+                }
+            },
+        _ => (),
+    };
+    #let (tree, second) = split_argument tree call;
+    #let (call, bytes) = #match second {
+        Argument::value (Option::some _ prefix) bytes _ => (prefix, bytes),
+        _ =>
+            {
+                #return (tree, Output::other);
+            },
+    };
+    #let (tree, first) = split_argument tree call;
+    #let (path, fd) = #match first {
+        Argument::value (Option::some _ path) fd _ => (path, fd),
+        _ =>
+            {
+                #return (tree, Output::other);
+            },
+    };
+    #let (tree, error) = path_error tree path "IO" "sys_write";
+    #match error {
+        Option::none _ => (tree, Output::write fd bytes count byte),
+        _ => (tree, Output::other),
+    }
+}

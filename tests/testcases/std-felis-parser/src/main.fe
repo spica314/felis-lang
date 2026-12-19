@@ -206,6 +206,61 @@
         TermKind::field_access => 13i32,
         TermKind::method_call => 14i32,
         TermKind::forall => 15i32,
+        TermKind::wildcard => 16i32,
+        TermKind::let_binding => 17i32,
+        TermKind::effect_binding => 18i32,
+        TermKind::expression_statement => 19i32,
+        TermKind::statements => 20i32,
+        TermKind::block => 21i32,
+        TermKind::branches => 22i32,
+        TermKind::conditional => 23i32,
+        TermKind::return_statement => 24i32,
+        TermKind::break_statement => 25i32,
+        TermKind::continue_statement => 26i32,
+        TermKind::arguments => 27i32,
+        TermKind::loop_parameter => 28i32,
+        TermKind::parameters => 29i32,
+        TermKind::loop_expression => 30i32,
+        TermKind::constructor_pattern => 31i32,
+        TermKind::field => 32i32,
+        TermKind::fields => 33i32,
+        TermKind::struct_pattern => 34i32,
+        TermKind::struct_literal => 35i32,
+        TermKind::guarded_pattern => 36i32,
+        TermKind::match_arm => 37i32,
+        TermKind::arms => 38i32,
+        TermKind::match_expression => 39i32,
+        TermKind::source_file => 40i32,
+        TermKind::items => 41i32,
+        TermKind::public_item => 42i32,
+        TermKind::use_item => 43i32,
+        TermKind::module_item => 44i32,
+        TermKind::entrypoint_item => 45i32,
+        TermKind::function_item => 46i32,
+        TermKind::signature => 47i32,
+        TermKind::struct_item => 48i32,
+        TermKind::type_item => 49i32,
+        TermKind::members => 50i32,
+        TermKind::builtin_item => 51i32,
+        TermKind::alias_item => 52i32,
+        TermKind::trait_item => 53i32,
+        TermKind::impl_item => 54i32,
+        TermKind::trait_target => 55i32,
+        TermKind::constrained => 56i32,
+        TermKind::impl_parameters => 57i32,
+        TermKind::parameterized => 58i32,
+        TermKind::ptx_item => 59i32,
+        TermKind::ptx_names => 60i32,
+        TermKind::ptx_options => 61i32,
+        TermKind::prop_item => 62i32,
+        TermKind::theorem_item => 63i32,
+        TermKind::model_item => 64i32,
+        TermKind::model_init => 65i32,
+        TermKind::model_action => 66i32,
+        TermKind::model_invariant => 67i32,
+        TermKind::model_terminal => 68i32,
+        TermKind::guarded_action => 69i32,
+        TermKind::partial_arrow => 70i32,
     }
 }
 #fn term_error_tag : (kind : TermErrorKind) -> i32 {
@@ -222,6 +277,23 @@
         TermErrorKind::invalid_path_prefix => 10i32,
         TermErrorKind::expected_colon => 11i32,
         TermErrorKind::expected_comma => 12i32,
+        TermErrorKind::expected_assignment => 13i32,
+        TermErrorKind::expected_semicolon => 14i32,
+        TermErrorKind::expected_left_brace => 15i32,
+        TermErrorKind::expected_right_brace => 16i32,
+        TermErrorKind::expected_else => 17i32,
+        TermErrorKind::expected_fat_arrow => 18i32,
+        TermErrorKind::expected_declaration => 19i32,
+        TermErrorKind::expected_alias => 20i32,
+        TermErrorKind::invalid_requirement => 21i32,
+        TermErrorKind::expected_parameter => 22i32,
+        TermErrorKind::expected_to => 23i32,
+        TermErrorKind::invalid_ptx_target => 24i32,
+        TermErrorKind::invalid_block_size => 25i32,
+        TermErrorKind::expected_model_member => 26i32,
+        TermErrorKind::duplicate_model_member => 27i32,
+        TermErrorKind::expected_partial_arrow => 28i32,
+        TermErrorKind::expected_left_paren => 29i32,
     }
 }
 #fn index_value : (index : Option i32) -> i32 {
@@ -454,7 +526,7 @@
     check_term_bad "a;" 6i32 1i32 2i32;
     check_term_bad "(a,,b)" 2i32 3i32 4i32;
     check_term_bad "(x :)" 2i32 4i32 5i32;
-    check_term_bad "#if" 2i32 0i32 3i32;
+    check_term_bad "#if" 2i32 3i32 3i32;
     check_term_bad "a /*" 1i32 2i32 4i32;
     #let term = std_felis_parser::parse_term_with_limits 17i32 (string_from_static "f a") 2i32 8i32;
     #let term <- term_bad term 7i32 0i32 3i32;
@@ -698,11 +770,110 @@
     std_felis_parser::term_free b;
     ()
 }
+#fn check_bodies : (unit : ()) -> () #with IO {
+    #let term = std_felis_parser::parse_term_with_limits
+        17i32
+        (string_from_static "a -> b -> c")
+        5i32
+        2i32;
+    #let term <- term_ok term 4i32 5i32;
+    #let term <- term_expect term 3i32 7i32 5i32 11i32 1i32 2i32;
+    #let term <- term_expect term 4i32 7i32 0i32 11i32 0i32 3i32;
+    std_felis_parser::term_free term;
+    #let term = std_felis_parser::parse_term_with_limits
+        17i32
+        (string_from_static "a -> b -> c")
+        4i32
+        2i32;
+    #let term <- term_bad term 7i32 0i32 11i32;
+    std_felis_parser::term_free term;
+    #let source = "#if p { a } #else #if q { b } #else { c }";
+    #let term = std_felis_parser::parse_term_with_limits
+        17i32
+        (string_from_static source)
+        12i32
+        3i32;
+    #let term <- term_ok term 11i32 12i32;
+    #let term <- term_expect term 8i32 22i32 24i32 41i32 5i32 7i32;
+    #let term <- term_expect term 9i32 23i32 18i32 41i32 3i32 8i32;
+    #let term <- term_expect term 10i32 22i32 6i32 41i32 2i32 9i32;
+    #let term <- term_expect term 11i32 23i32 0i32 41i32 0i32 10i32;
+    std_felis_parser::term_free term;
+    #let term = std_felis_parser::parse_term_with_limits
+        17i32
+        (string_from_static source)
+        9i32
+        3i32;
+    #let term <- term_bad term 7i32 18i32 41i32;
+    std_felis_parser::term_free term;
+    #let term = std_felis_parser::parse_term_with_limits
+        17i32
+        (string_from_static source)
+        12i32
+        2i32;
+    #let term <- term_bad term 7i32 8i32 9i32;
+    std_felis_parser::term_free term;
+    check_term_bad "#if a {} #else #if b {}" 17i32 23i32 23i32;
+    #let term = std_felis_parser::parse_term 17i32 (string_from_static "{ #let x = y; x }");
+    #let term <- term_ok term 5i32 6i32;
+    #let term <- term_expect term 2i32 17i32 2i32 13i32 0i32 1i32;
+    #let term <- term_expect term 3i32 20i32 2i32 13i32 -1i32 2i32;
+    #let term <- term_expect term 5i32 21i32 0i32 17i32 3i32 4i32;
+    std_felis_parser::term_free term;
+
+    #let term = std_felis_parser::parse_term 17i32 (string_from_static "#if a { b } #else { c }");
+    #let term <- term_ok term 6i32 7i32;
+    #let term <- term_expect term 5i32 22i32 6i32 23i32 2i32 4i32;
+    #let term <- term_expect term 6i32 23i32 0i32 23i32 0i32 5i32;
+    std_felis_parser::term_free term;
+
+    #let term = std_felis_parser::parse_term 17i32 (string_from_static "#loop { #break; }");
+    #let term <- term_ok term 3i32 4i32;
+    #let term <- term_expect term 0i32 25i32 8i32 15i32 -1i32 -1i32;
+    #let term <- term_expect term 3i32 30i32 0i32 17i32 -1i32 2i32;
+    std_felis_parser::term_free term;
+
+    #let term = std_felis_parser::parse_term 17i32 (string_from_static "#match v { _ => x, }");
+    #let term <- term_ok term 5i32 6i32;
+    #let term <- term_expect term 3i32 37i32 11i32 17i32 1i32 2i32;
+    #let term <- term_expect term 5i32 39i32 0i32 20i32 0i32 4i32;
+    std_felis_parser::term_free term;
+
+    #let term = std_felis_parser::parse_term 17i32 (string_from_static "S { a = b }");
+    #let term <- term_ok term 5i32 6i32;
+    #let term <- term_expect term 3i32 32i32 4i32 9i32 1i32 2i32;
+    #let term <- term_expect term 5i32 35i32 0i32 11i32 0i32 4i32;
+    std_felis_parser::term_free term;
+
+    #let tokens = std_felis_parser::lex 17i32 (string_from_static "#entrypoint f;");
+    #let file = std_felis_parser::parse_file_tokens_with_limits tokens 3i32 1i32;
+    #let file <- term_bad file 7i32 0i32 14i32;
+    #let file = std_felis_parser::parse_file_tokens (std_felis_parser::term_into_lexed file);
+    #let file <- term_ok file 3i32 4i32;
+    #let file <- term_expect file 3i32 40i32 0i32 14i32 2i32 -1i32;
+    std_felis_parser::term_free file;
+    #let term = std_felis_parser::parse_term_with_limits
+        17i32
+        (string_from_static "{{x}}")
+        10i32
+        2i32;
+    #let term <- term_bad term 7i32 2i32 3i32;
+    std_felis_parser::term_free term;
+    check_term_bad "{ #let x = y }" 14i32 13i32 14i32;
+    check_term_bad "#if x {}" 17i32 8i32 8i32;
+    ()
+}
+
 #entrypoint main;
 #pub #mod declaration_contracts;
 #fn main : () #with IO {
     #package::declaration_contracts::check_declarations ();
     check_terms ();
+    check_bodies ();
+    check_model_items ();
+    check_proof_items ();
+    check_ptx_item ();
+    check_file_items ();
     check_postfix_and_forall ();
     check_term_limits ();
     #let v = std_felis_parser::lex
@@ -1131,5 +1302,111 @@
     require (i32_eq n 256i32);
     std_felis_parser::path_free path;
     #let _ <- IO::sys_exit 42i32;
+    ()
+}
+
+#fn check_file_items : (unit : ()) -> () #with IO {
+    #let file = std_felis_parser::parse_file
+        17i32
+        (string_from_static "#bind_builtin \"a\" #as b;");
+    #let file <- term_ok file 4i32 5i32;
+    #let file <- term_expect file 0i32 10i32 14i32 17i32 -1i32 -1i32;
+    #let file <- term_expect file 1i32 1i32 22i32 23i32 -1i32 -1i32;
+    #let file <- term_expect file 2i32 51i32 0i32 24i32 0i32 1i32;
+    std_felis_parser::term_free file;
+    #let file = std_felis_parser::parse_file 17i32 (string_from_static "#pub #type_alias A = B;");
+    #let file <- term_ok file 5i32 6i32;
+    #let file <- term_expect file 2i32 52i32 5i32 23i32 0i32 1i32;
+    #let file <- term_expect file 3i32 42i32 0i32 23i32 2i32 -1i32;
+    std_felis_parser::term_free file;
+    #let file = std_felis_parser::parse_file
+        17i32
+        (string_from_static "#trait T : K { f : X #with IO, }");
+    #let file <- term_ok file 11i32 12i32;
+    #let file <- term_expect file 7i32 47i32 15i32 29i32 5i32 6i32;
+    #let file <- term_expect file 8i32 50i32 15i32 29i32 -1i32 7i32;
+    #let file <- term_expect file 9i32 53i32 0i32 32i32 2i32 8i32;
+    std_felis_parser::term_free file;
+    #let file = std_felis_parser::parse_file
+        17i32
+        (string_from_static "#impl (t : K) : T t #requires C t {}");
+    #let file <- term_ok file 14i32 15i32;
+    #let file <- term_expect file 3i32 57i32 6i32 13i32 -1i32 2i32;
+    #let file <- term_expect file 6i32 55i32 16i32 19i32 4i32 5i32;
+    #let file <- term_expect file 7i32 58i32 6i32 19i32 3i32 6i32;
+    #let file <- term_expect file 10i32 55i32 30i32 33i32 8i32 9i32;
+    #let file <- term_expect file 11i32 56i32 6i32 33i32 7i32 10i32;
+    #let file <- term_expect file 12i32 54i32 0i32 36i32 11i32 -1i32;
+    std_felis_parser::term_free file;
+    #let file = std_felis_parser::parse_file
+        17i32
+        (string_from_static "#fn f : X #requires C t {}");
+    #let file <- term_ok file 11i32 12i32;
+    #let file <- term_expect file 3i32 55i32 20i32 23i32 1i32 2i32;
+    #let file <- term_expect file 4i32 56i32 8i32 23i32 0i32 3i32;
+    #let file <- term_expect file 6i32 8i32 4i32 23i32 5i32 4i32;
+    #let file <- term_expect file 9i32 46i32 0i32 26i32 7i32 8i32;
+    std_felis_parser::term_free file;
+    ()
+}
+
+#fn check_ptx_item : (unit : ()) -> () #with IO {
+    #let file = std_felis_parser::parse_file
+        17i32
+        (string_from_static "#compile_ptx f #to out #with sm_80 #block_x 64;");
+    #let file <- term_ok file 8i32 9i32;
+    #let file <- term_expect file 2i32 60i32 13i32 22i32 0i32 1i32;
+    #let file <- term_expect file 3i32 1i32 29i32 34i32 -1i32 -1i32;
+    #let file <- term_expect file 4i32 3i32 44i32 46i32 -1i32 -1i32;
+    #let file <- term_expect file 5i32 61i32 23i32 46i32 3i32 4i32;
+    #let file <- term_expect file 6i32 59i32 0i32 47i32 2i32 5i32;
+    std_felis_parser::term_free file;
+    ()
+}
+
+#fn check_proof_items : (unit : ()) -> () #with IO {
+    #let tokens = std_felis_parser::lex 17i32 (string_from_static "#fn f : T { #fn g : U {} }");
+    #let file = std_felis_parser::parse_file_tokens_with_limits tokens 50i32 1i32;
+    #let file <- term_bad file 7i32 20i32 21i32;
+    std_felis_parser::term_free file;
+    #let file = std_felis_parser::parse_file 17i32 (string_from_static "#prop P[u] : K {}");
+    #let file <- term_ok file 7i32 8i32;
+    #let file <- term_expect file 2i32 6i32 6i32 10i32 0i32 1i32;
+    #let file <- term_expect file 4i32 8i32 6i32 14i32 2i32 3i32;
+    #let file <- term_expect file 5i32 62i32 0i32 17i32 4i32 -1i32;
+    std_felis_parser::term_free file;
+    #let file = std_felis_parser::parse_file
+        17i32
+        (string_from_static "#theorem f[u] : T { #fn g : U {} g }");
+    #let file <- term_ok file 17i32 18i32;
+    #let file <- term_expect file 2i32 6i32 9i32 13i32 0i32 1i32;
+    #let file <- term_expect file 9i32 46i32 20i32 32i32 7i32 8i32;
+    #let file <- term_expect file 10i32 20i32 20i32 32i32 -1i32 9i32;
+    #let file <- term_expect file 12i32 8i32 9i32 17i32 2i32 3i32;
+    #let file <- term_expect file 14i32 21i32 18i32 36i32 10i32 11i32;
+    #let file <- term_expect file 15i32 63i32 0i32 36i32 13i32 14i32;
+    std_felis_parser::term_free file;
+    ()
+}
+
+#fn check_model_items : (unit : ()) -> () #with IO {
+    #let file = std_felis_parser::parse_file
+        17i32
+        (string_from_static "#model M : S { #init f : S {} #terminal f : P {} }");
+    #let file <- term_bad file 27i32 40i32 41i32;
+    std_felis_parser::term_free file;
+    #let file = std_felis_parser::parse_file
+        17i32
+        (string_from_static "#model M : S { #action f : A -> B -?> C #when (p) {} }");
+    #let file <- term_ok file 18i32 19i32;
+    #let file <- term_expect file 7i32 70i32 32i32 39i32 5i32 6i32;
+    #let file <- term_expect file 8i32 7i32 27i32 39i32 4i32 7i32;
+    #let file <- term_expect file 9i32 8i32 23i32 39i32 3i32 8i32;
+    #let file <- term_expect file 11i32 5i32 46i32 49i32 10i32 -1i32;
+    #let file <- term_expect file 12i32 69i32 23i32 49i32 9i32 11i32;
+    #let file <- term_expect file 14i32 66i32 15i32 52i32 12i32 13i32;
+    #let file <- term_expect file 15i32 50i32 15i32 52i32 -1i32 14i32;
+    #let file <- term_expect file 16i32 64i32 0i32 54i32 2i32 15i32;
+    std_felis_parser::term_free file;
     ()
 }

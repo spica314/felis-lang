@@ -1,0 +1,359 @@
+#use std_core::option::Option;
+#use std_core::primitive::bool::bool_not;
+#use std_felis_parser::ParsedTerm;
+#use std_felis_parser::TermKind;
+#use std_felis_parser::TermNode;
+#use neco-felis-compiler::ast::children;
+#use neco-felis-compiler::ast::is_name;
+#use neco-felis-compiler::ir::Instruction;
+// Check the leaf names separately so comments around :: remain legal.
+#pub #fn path_error : (tree : ParsedTerm) ->
+    (node : TermNode) ->
+    (first : StaticBytes) ->
+    (last : StaticBytes) ->
+    (ParsedTerm, Option i32) {
+    #let (tree, prefix, segment) = children tree node;
+    #match (node.kind, prefix, segment) {
+        (TermKind::path, Option::some _ a, Option::some _ b) =>
+            {
+                #let (tree, ok) = is_name tree a first;
+                #if bool_not ok {
+                    #return (tree, Option::some i32 a.span.start);
+                };
+                #let (tree, ok) = is_name tree b last;
+                #if ok { (tree, Option::none i32) } #else { (tree, Option::some i32 b.span.start) }
+            },
+        _ => (tree, Option::some i32 node.span.start),
+    }
+}
+
+// Signed comparisons yield canonical 0 or 1 using SETcc.
+#pub #fn comparison : (tree : ParsedTerm) -> (node : TermNode) -> (ParsedTerm, Option Instruction) {
+    #let (tree, yes) = is_name tree node "i32_eq";
+    #if yes {
+        #return (tree, Option::some Instruction (Instruction::compare 148i32));
+    };
+    #let (tree, yes) = is_name tree node "i32_lt";
+    #if yes {
+        #return (tree, Option::some Instruction (Instruction::compare 156i32));
+    };
+    #let (tree, yes) = is_name tree node "i32_lte";
+    #if yes {
+        #return (tree, Option::some Instruction (Instruction::compare 158i32));
+    };
+    #let (tree, yes) = is_name tree node "i32_gt";
+    #if yes {
+        #return (tree, Option::some Instruction (Instruction::compare 159i32));
+    };
+    #let (tree, yes) = is_name tree node "i32_gte";
+    #if yes {
+        #return (tree, Option::some Instruction (Instruction::compare 157i32));
+    };
+    (tree, Option::none Instruction)
+}
+
+#pub #fn operator : (tree : ParsedTerm) -> (node : TermNode) -> (ParsedTerm, Option Instruction) {
+    #let (tree, yes) = is_name tree node "i32_add";
+    #if yes {
+        #return (tree, Option::some Instruction Instruction::add);
+    };
+    #let (tree, yes) = is_name tree node "i32_sub";
+    #if yes {
+        #return (tree, Option::some Instruction Instruction::sub);
+    };
+    #let (tree, yes) = is_name tree node "i32_mul";
+    #if yes {
+        #return (tree, Option::some Instruction Instruction::mul);
+    };
+    #let (tree, yes) = is_name tree node "i32_div";
+    #if yes {
+        #return (tree, Option::some Instruction Instruction::div);
+    };
+    #let (tree, yes) = is_name tree node "i32_xor";
+    #if yes {
+        #return (tree, Option::some Instruction Instruction::xor);
+    };
+    #let (tree, yes) = is_name tree node "i32_shl";
+    #if yes {
+        #return (tree, Option::some Instruction Instruction::shl);
+    };
+    #let (tree, yes) = is_name tree node "i32_shr";
+    #if yes {
+        #return (tree, Option::some Instruction Instruction::shr);
+    };
+    #let (tree, yes) = is_name tree node "i32_mod";
+    #if yes { (tree, Option::some Instruction Instruction::rem) } #else {
+        (tree, Option::none Instruction)
+    }
+}
+
+#pub #fn byte_operator : (tree : ParsedTerm) ->
+    (node : TermNode) ->
+    (ParsedTerm, Option Instruction) {
+    #let (tree, yes) = is_name tree node "u8_add";
+    #if yes {
+        #return (tree, Option::some Instruction (Instruction::add));
+    };
+    #let (tree, yes) = is_name tree node "u8_sub";
+    #if yes {
+        #return (tree, Option::some Instruction (Instruction::sub));
+    };
+    #let (tree, yes) = is_name tree node "u8_mul";
+    #if yes {
+        #return (tree, Option::some Instruction (Instruction::mul));
+    };
+    #let (tree, yes) = is_name tree node "u8_div";
+    #if yes {
+        #return (tree, Option::some Instruction (Instruction::div));
+    };
+    #let (tree, yes) = is_name tree node "u8_mod";
+    #if yes {
+        #return (tree, Option::some Instruction (Instruction::rem));
+    };
+    #let (tree, yes) = is_name tree node "u8_eq";
+    #if yes {
+        #return (tree, Option::some Instruction (Instruction::compare 148i32));
+    };
+    #let (tree, yes) = is_name tree node "u8_lt";
+    #if yes {
+        #return (tree, Option::some Instruction (Instruction::compare 156i32));
+    };
+    #let (tree, yes) = is_name tree node "u8_lte";
+    #if yes {
+        #return (tree, Option::some Instruction (Instruction::compare 158i32));
+    };
+    #let (tree, yes) = is_name tree node "u8_gt";
+    #if yes {
+        #return (tree, Option::some Instruction (Instruction::compare 159i32));
+    };
+    #let (tree, yes) = is_name tree node "u8_gte";
+    #if yes {
+        #return (tree, Option::some Instruction (Instruction::compare 157i32));
+    };
+    (tree, Option::none Instruction)
+}
+#fn byte_name : (tree : ParsedTerm) -> (name : TermNode) -> (ParsedTerm, bool) {
+    #let (tree, cast) = is_name tree name "u8_from_i32";
+    #if cast {
+        #return (tree, true);
+    };
+    #let (tree, op) = byte_operator tree name;
+    #match op {
+        Option::some _ _ => (tree, true),
+        _ => is_name tree name "u8",
+    }
+}
+#fn integer_name : (tree : ParsedTerm) -> (name : TermNode) -> (ParsedTerm, bool) {
+    #let (tree, cast) = is_name tree name "i32_from_u8";
+    #if cast {
+        #return (tree, true);
+    };
+    #let (tree, op) = operator tree name;
+    #match op {
+        Option::some _ _ =>
+            {
+                #return (tree, true);
+            },
+        _ => (),
+    };
+    #let (tree, cmp) = comparison tree name;
+    #match cmp {
+        Option::some _ _ => (tree, true),
+        _ => is_name tree name "i32",
+    }
+}
+
+#fn boolean_name : (tree : ParsedTerm) -> (name : TermNode) -> (ParsedTerm, bool) {
+    #let (tree, yes) = is_name tree name "bool";
+    #if yes {
+        #return (tree, true);
+    };
+    #let (tree, yes) = is_name tree name "true";
+    #if yes {
+        #return (tree, true);
+    };
+    #let (tree, yes) = is_name tree name "false";
+    #if yes {
+        #return (tree, true);
+    };
+    #let (tree, yes) = is_name tree name "bool_not";
+    #if yes {
+        #return (tree, true);
+    };
+    #let (tree, yes) = is_name tree name "bool_and";
+    #if yes {
+        #return (tree, true);
+    };
+    is_name tree name "bool_or"
+}
+
+#fn bytes_name : (tree : ParsedTerm) -> (name : TermNode) -> (ParsedTerm, bool) {
+    #let (tree, yes) = is_name tree name "StaticBytes";
+    #if yes {
+        #return (tree, true);
+    };
+    #let (tree, yes) = is_name tree name "static_bytes_get";
+    #if yes {
+        #return (tree, true);
+    };
+    is_name tree name "static_bytes_len"
+}
+
+#pub #fn reserved : (tree : ParsedTerm) -> (name : TermNode) -> (ParsedTerm, bool) {
+    #let (tree, bytes) = bytes_name tree name;
+    #if bytes {
+        #return (tree, true);
+    };
+    #let (tree, byte) = byte_name tree name;
+    #if byte {
+        #return (tree, true);
+    };
+    #let (tree, integer) = integer_name tree name;
+    #if integer { (tree, true) } #else { boolean_name tree name }
+}
+
+// Resolve only primitives already known to the checker. Match individual
+// segments so whitespace and comments inside a path are harmless.
+#pub #fn import_kind : (tree : ParsedTerm) -> (item : TermNode) -> (ParsedTerm, Option bool) {
+    #let invalid = Option::none bool;
+    #let (tree, path, alias) = children tree item;
+    #let path = #match (path, alias) {
+        (Option::some _ path, Option::none _) => path,
+        _ =>
+            {
+                #return (tree, invalid);
+            },
+    };
+    #match path.kind {
+        TermKind::name =>
+            {
+                #let (tree, helper) = neco-felis-compiler::functions::find tree path.span;
+                #match helper {
+                    Option::some _ _ =>
+                        {
+                            #return (tree, Option::some bool false);
+                        },
+                    _ =>
+                        {
+                            #return (tree, invalid);
+                        },
+                }
+            },
+        _ => (),
+    };
+    #let (tree, prefix, name) = children tree path;
+    #let (prefix, name) = #match (path.kind, prefix, name) {
+        (TermKind::path, Option::some _ prefix, Option::some _ name) => (prefix, name),
+        _ =>
+            {
+                #return (tree, invalid);
+            },
+    };
+    #let (tree, option) = is_name tree name "Option";
+    #if option {
+        #let (tree, error) = path_error tree prefix "std_core" "option";
+        #match error {
+            Option::none _ =>
+                {
+                    #return (tree, Option::some bool false);
+                },
+            _ =>
+                {
+                    #return (tree, invalid);
+                },
+        }
+    };
+    #let (tree, io) = is_name tree name "IO";
+    #if io {
+        #let (tree, error) = path_error tree prefix "std_core" "io";
+        #match error {
+            Option::none _ =>
+                {
+                    #return (tree, Option::some bool true);
+                },
+            _ =>
+                {
+                    #return (tree, invalid);
+                },
+        }
+    };
+    #let (tree, base, module) = children tree prefix;
+    #let (base, module) = #match (prefix.kind, base, module) {
+        (TermKind::path, Option::some _ base, Option::some _ module) => (base, module),
+        _ =>
+            {
+                #return (tree, invalid);
+            },
+    };
+    #let (tree, error) = path_error tree base "std_core" "primitive";
+    #match error {
+        Option::some _ _ =>
+            {
+                #return (tree, invalid);
+            },
+        _ => (),
+    };
+    #let (tree, bytes) = is_name tree module "static_bytes";
+    #let (tree, int) = is_name tree module "i32";
+    #let (tree, byte) = is_name tree module "u8";
+    #let (tree, boolean) = is_name tree module "bool";
+    #let (tree, valid) = #if int { integer_name tree name } #else #if byte { byte_name tree name }
+        #else #if boolean { boolean_name tree name } #else #if bytes { bytes_name tree name } #else {
+        (tree, false)
+    };
+    #if valid { (tree, Option::some bool false) } #else { (tree, invalid) }
+}
+
+#use std_core::string::String;
+#use std_core::string::string_get_u8;
+#use std_core::primitive::i32::i32_from_u8;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_mul;
+#use std_core::primitive::i32::i32_sub;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_lt;
+#use std_core::primitive::i32::i32_gt;
+#use std_core::primitive::i32::i32_gte;
+#use std_core::primitive::i32::i32_lte;
+#use std_core::primitive::bool::bool_and;
+#use std_core::primitive::bool::bool_or;
+
+#fn digit_value : (c : i32) -> i32 {
+    #if bool_and (i32_gte c 48i32) (i32_lte c 57i32) {
+        #return (i32_sub c 48i32);
+    };
+    #if bool_and (i32_gte c 65i32) (i32_lte c 70i32) {
+        #return (i32_sub c 55i32);
+    };
+    #if bool_and (i32_gte c 97i32) (i32_lte c 102i32) {
+        #return (i32_sub c 87i32);
+    };
+    -1i32
+}
+
+// Check spelling as well as range. Even a negative zero is not a u8.
+#pub #fn byte_literal : (text : String) -> (length : i32) -> (String, Option i32) {
+    #let (text, hex) = #if i32_gt length 2i32 {
+        #let (text, a) = string_get_u8 text 0i32;
+        #let (text, b) = string_get_u8 text 1i32;
+        #let x = i32_from_u8 b;
+        (text, bool_and (i32_eq (i32_from_u8 a) 48i32) (bool_or (i32_eq x 88i32) (i32_eq x 120i32)))
+    } #else { (text, false) };
+    #let base = #if hex { 16i32 } #else { 10i32 };
+    #let start = #if hex { 2i32 } #else { 0i32 };
+    #loop (text : String = text) (i : i32 = start) (n : i32 = 0i32) {
+        #if i32_eq i length {
+            #break (text, Option::some i32 n);
+        };
+        #let (text, b) = string_get_u8 text i;
+        #let d = digit_value (i32_from_u8 b);
+        #if bool_or (i32_lt d 0i32) (i32_gte d base) {
+            #break (text, Option::none i32);
+        };
+        #let next = i32_add (i32_mul n base) d;
+        #if i32_gt next 255i32 {
+            #break (text, Option::none i32);
+        };
+        #continue text (i32_add i 1i32) next;
+    }
+}

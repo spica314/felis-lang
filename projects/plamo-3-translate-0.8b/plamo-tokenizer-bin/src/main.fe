@@ -1,5 +1,4 @@
 #use plamo-tokenizer::Tokenizer;
-#use plamo-tokenizer::tokenizer_load;
 #use plamo-tokenizer::tokenizer_free;
 #use plamo-tokenizer::encode_checked;
 #use plamo-tokenizer::decode_checked;
@@ -173,7 +172,7 @@
 }
 #fn main : () #with IO {
     #let argc <- IO::argc ();
-    #let _ <- require (i32_eq argc 4i32);
+    #let _ <- require (bool_or (i32_eq argc 3i32) (i32_eq argc 4i32));
     #let mode <- IO::arg 1i32;
     #let (mode, label, is_batch) = std_core::string::mark_string_eq
         mode
@@ -183,8 +182,18 @@
     #let _ <- require (i32_eq is_batch 1i32);
     #let path <- IO::arg 2i32;
     #let (data, size) <- plamo-tokenizer::io::read_bytes path 33554432i32;
-    #let path <- IO::arg 3i32;
-    #let t <- plamo-tokenizer::tokenizer_load path;
+    #let t <- #if i32_eq argc 4i32 {
+        #let path <- IO::arg 3i32;
+        #let t <- plamo-tokenizer::tokenizer_load_jsonl path;
+        t
+    } #else {
+        // Model-free tests pipe a small synthetic trie, including malformed cases.
+        #let (fixture, n) <- plamo-tokenizer::io::read_bytes
+            (string_from_static "/dev/stdin")
+            65536i32;
+        #let t <- plamo-tokenizer::tokenizer_from_bytes fixture n;
+        t
+    };
     #let _ <- batch t data size;
     ()
 }

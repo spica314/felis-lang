@@ -1072,6 +1072,10 @@ fn expanding_type_arguments_with_permuted_parameters_are_transactional() {
         ],
     );
     let mut types = ConcreteTypes::new(d);
+    let preserved = ConcreteType::Scalar("u32".into());
+    let preserved_id = types.intern(&preserved).unwrap();
+    let old_module_types = types.module().types.clone();
+    let old_type_cache = types.types.clone();
     assert!(
         types
             .intern(&source)
@@ -1080,8 +1084,9 @@ fn expanding_type_arguments_with_permuted_parameters_are_transactional() {
             .to_string()
             .contains("non-finite concrete nominal expansion")
     );
-    assert!(types.module().types.is_empty());
-    assert!(types.types.is_empty());
+    assert_eq!(types.module().types, old_module_types);
+    assert_eq!(types.types, old_type_cache);
+    assert_eq!(types.type_id(&preserved), Some(preserved_id));
     assert!(types.expanding.is_empty());
 }
 

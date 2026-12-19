@@ -4,6 +4,7 @@
 )]
 
 use super::*;
+mod dominators;
 mod functions;
 mod intrinsics;
 mod operations;

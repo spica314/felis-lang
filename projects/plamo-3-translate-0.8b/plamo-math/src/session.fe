@@ -124,7 +124,9 @@
 #use plamo-math::packed::PackedHead;
 #type Head : Type[0] {
     f32_head : Buffer -> Head,
-    bf16 : PackedHead -> Head,
+    // Recycle the final residual as the next embedding row. A separate
+    // normalized row stays live through the synchronous head selection.
+    bf16 : PackedHead -> Option Buffer -> Buffer -> Head,
 }
 #type AttentionModules : Type[0] {
     modules : i64 ->
@@ -745,7 +747,15 @@
                 #let _ <- free n;
                 #let _ <- #match h {
                     Head::f32_head h => free h,
-                    Head::bf16 h => plamo-math::packed::free_head h,
+                    Head::bf16 h row normalized =>
+                        {
+                            #let _ <- #match row {
+                                Option::some _ x => free x,
+                                Option::none _ => (),
+                            };
+                            #let _ <- free normalized;
+                            plamo-math::packed::free_head h
+                        },
                 };
                 #let _ <- unload_cache_modules cache_modules;
                 #let _ <- unload_mlp_modules mlp_modules;
@@ -771,6 +781,20 @@
 #pub #fn prepack_prefill_weights : (s : Session) -> (gate : bool) -> (down : bool) -> Session
     #with IO
 {
+    prepack_weights s gate down false
+}
+
+#pub #fn prepack_server_weights : (s : Session) -> Session #with IO {
+    prepack_weights s true true true
+}
+
+#fn prepack_weights : (s : Session) ->
+    (gate : bool) ->
+    (down : bool) ->
+    (attention : bool) ->
+    Session
+    #with IO
+{
     #if bool_not (bool_or gate down) { s } #else {
         #match s {
             Session::session hidden vocab cap pos e n h ls kernels scratch prefix_modules
@@ -779,7 +803,7 @@
                     #let (status, module) <- plamo-math::tensor_ptx::load_pack_prefill_weights ();
                     #let _ <- check status;
                     #let entry <- lookup_entry module "pack_prefill_weights";
-                    #let ls <- prepack_prefill_weight_layers ls entry gate down;
+                    #let ls <- prepack_prefill_weight_layers ls entry gate down attention;
                     #let status <- IO::cu_ctx_synchronize;
                     #let _ <- check status;
                     #let status <- IO::cu_module_unload module;
@@ -805,6 +829,7 @@
     (entry : i64) ->
     (gate : bool) ->
     (down : bool) ->
+    (attention : bool) ->
     Layers
     #with IO
 {
@@ -812,22 +837,22 @@
         Layers::layers b0 c0 b1 c1 b2 c2 b3 c3 b4 c4 b5 c5 b6 c6 b7 c7 b8 c8 b9 c9 b10 c10 b11 c11
             b12 c12 b13 c13 b14 c14 b15 c15 =>
             {
-                #let b0 <- plamo-math::block::prepack_prefill_weights b0 entry gate down;
-                #let b1 <- plamo-math::block::prepack_prefill_weights b1 entry gate down;
-                #let b2 <- plamo-math::block::prepack_prefill_weights b2 entry gate down;
-                #let b3 <- plamo-math::block::prepack_prefill_weights b3 entry gate down;
-                #let b4 <- plamo-math::block::prepack_prefill_weights b4 entry gate down;
-                #let b5 <- plamo-math::block::prepack_prefill_weights b5 entry gate down;
-                #let b6 <- plamo-math::block::prepack_prefill_weights b6 entry gate down;
-                #let b7 <- plamo-math::block::prepack_prefill_weights b7 entry gate down;
-                #let b8 <- plamo-math::block::prepack_prefill_weights b8 entry gate down;
-                #let b9 <- plamo-math::block::prepack_prefill_weights b9 entry gate down;
-                #let b10 <- plamo-math::block::prepack_prefill_weights b10 entry gate down;
-                #let b11 <- plamo-math::block::prepack_prefill_weights b11 entry gate down;
-                #let b12 <- plamo-math::block::prepack_prefill_weights b12 entry gate down;
-                #let b13 <- plamo-math::block::prepack_prefill_weights b13 entry gate down;
-                #let b14 <- plamo-math::block::prepack_prefill_weights b14 entry gate down;
-                #let b15 <- plamo-math::block::prepack_prefill_weights b15 entry gate down;
+                #let b0 <- plamo-math::block::prepack_prefill_weights b0 entry gate down attention;
+                #let b1 <- plamo-math::block::prepack_prefill_weights b1 entry gate down attention;
+                #let b2 <- plamo-math::block::prepack_prefill_weights b2 entry gate down attention;
+                #let b3 <- plamo-math::block::prepack_prefill_weights b3 entry gate down attention;
+                #let b4 <- plamo-math::block::prepack_prefill_weights b4 entry gate down attention;
+                #let b5 <- plamo-math::block::prepack_prefill_weights b5 entry gate down attention;
+                #let b6 <- plamo-math::block::prepack_prefill_weights b6 entry gate down attention;
+                #let b7 <- plamo-math::block::prepack_prefill_weights b7 entry gate down attention;
+                #let b8 <- plamo-math::block::prepack_prefill_weights b8 entry gate down attention;
+                #let b9 <- plamo-math::block::prepack_prefill_weights b9 entry gate down attention;
+                #let b10 <- plamo-math::block::prepack_prefill_weights b10 entry gate down attention;
+                #let b11 <- plamo-math::block::prepack_prefill_weights b11 entry gate down attention;
+                #let b12 <- plamo-math::block::prepack_prefill_weights b12 entry gate down attention;
+                #let b13 <- plamo-math::block::prepack_prefill_weights b13 entry gate down attention;
+                #let b14 <- plamo-math::block::prepack_prefill_weights b14 entry gate down attention;
+                #let b15 <- plamo-math::block::prepack_prefill_weights b15 entry gate down attention;
                 Layers::layers
                     b0
                     c0
@@ -865,7 +890,7 @@
     }
 }
 
-// Retain the most recently used long-prefill module set across requests.
+// Retain the most recently used whole-prefix module set across requests.
 #pub #fn cache_prefill_modules : (s : Session) -> Session {
     #match s {
         Session::session hidden vocab cap pos e n h ls kernels scratch prefix_modules
@@ -1737,7 +1762,7 @@
                                             project_entry;
                                         (y, Head::f32_head h, out)
                                     },
-                                Head::bf16 h =>
+                                Head::bf16 h row normalized =>
                                     {
                                         #let pair = #match cache_modules {
                                             CacheModules::modules _ _ _ _ _ _ _ _ attention =>
@@ -1748,7 +1773,7 @@
                                         };
                                         #let (y, h, out) <-
                                             plamo-math::packed::head_project_with_entry y h pair;
-                                        (y, Head::bf16 h, out)
+                                        (y, Head::bf16 h row normalized, out)
                                     },
                             };
                             #let kernels = SessionKernels::kernels
@@ -1905,9 +1930,11 @@
                     Head::f32_head weights =>
                         {
                             #let weights <- plamo-math::packed::pack_expanded_head weights;
-                            Head::bf16 weights
+                            #let (status, data) <- IO::arrayvlptx_new f32 hidden;
+                            #let _ <- check status;
+                            Head::bf16 weights (Option::none Buffer) (Buffer::buffer hidden data)
                         },
-                    Head::bf16 weights => Head::bf16 weights,
+                    Head::bf16 weights row normalized => Head::bf16 weights row normalized,
                 };
                 #let _ <- plamo-math::block::layer_scratch_free scratch;
                 #let scratch <- plamo-math::block::layer_scratch_new hidden 16i32 capacity;
@@ -2965,7 +2992,7 @@
                 } #else { (ids, false) };
                 #let (head, packed) = #match head {
                     Head::f32_head weights => (Head::f32_head weights, false),
-                    Head::bf16 weights => (Head::bf16 weights, true),
+                    Head::bf16 weights row normalized => (Head::bf16 weights row normalized, true),
                 };
                 #let s = Session::session
                     hidden
@@ -2982,11 +3009,11 @@
                     prefix_scratch;
                 #if bool_not valid { (s, ids, Result::err PreparedPrefill () ()) } #else {
                     #let position = i32_sub (i32_add pos n) 1i32;
-                    // The fused whole-prefix path starts at zero and cannot exceed the local window.
-                    // Longer inputs use the chunked path, which crops local KV as it advances.
+                    // Only the packed warp kernel masks keys outside the local window.
+                    // Keep the diagnostic residual path within a single window.
                     #let prefix = #if packed {
                         #if i32_eq pos 0i32 {
-                            #if i32_lt n 512i32 { false } #else { bool_not (i32_gt n 2048i32) }
+                            #if residual { bool_not (i32_gt n 2048i32) } #else { true }
                         } #else { false }
                     } #else { false };
                     #if prefix {
@@ -3374,7 +3401,19 @@
     (Session, Result i32 ())
     #with IO
 {
-    #let (s, r) <- step_residual s token position false;
+    #let (s, input, wait) = #match s {
+        Session::session hidden vocab cap pos e n h ls kernels scratch modules workspace =>
+            {
+                #let (h, input, wait) = #match h {
+                    Head::bf16 packed row normalized =>
+                        (Head::bf16 packed (Option::none Buffer) normalized, row, false),
+                    Head::f32_head weights => (Head::f32_head weights, Option::none Buffer, true),
+                };
+                (Session::session hidden vocab cap pos e n h ls kernels scratch modules workspace,
+                    input, wait)
+            },
+    };
+    #let (s, r) <- step_residual_queued s token position false wait input;
     #match r {
         Result::err _ _ _ => (s, Result::err i32 () ()),
         Result::ok _ _ (trace, x) =>
@@ -3394,32 +3433,37 @@
                         _ =>
                         (norm_kernel, project_entry, selection),
                 };
-                #let (x, n, r) <- plamo-math::norm_with_kernel
-                    x
-                    n
-                    1i32
-                    hidden
-                    0.000001f32
-                    1.0f32
-                    norm_kernel;
-                #let y <- require r;
-                #let _ <- free x;
                 #match selection {
                     SelectionModules::modules _ _ entries _ head_entry _ finish_entry =>
                         {
-                            #let (h, r) <- #match h {
-                                Head::bf16 packed =>
+                            #let (n, h, r) <- #match h {
+                                Head::bf16 packed row normalized =>
                                     {
+                                        #let (x, n, y) <- plamo-math::queue_head_norm x n normalized norm_kernel;
                                         #let (y, packed, r) <- plamo-math::packed::head_select
                                             y
                                             packed
                                             head_entry
                                             finish_entry;
-                                        #let _ <- free y;
-                                        (Head::bf16 packed, r)
+                                        // A fresh prefix can arrive while the previous row is cached.
+                                        #let _ <- #match row {
+                                            Option::none _ => (),
+                                            Option::some _ old => free old,
+                                        };
+                                        (n, Head::bf16 packed (Option::some Buffer x) y, r)
                                     },
                                 Head::f32_head weights =>
                                     {
+                                        #let (x, n, r) <- plamo-math::norm_with_kernel
+                                            x
+                                            n
+                                            1i32
+                                            hidden
+                                            0.000001f32
+                                            1.0f32
+                                            norm_kernel;
+                                        #let y <- require r;
+                                        #let _ <- free x;
                                         #let (y, weights, logits) <- head_logits
                                             y
                                             weights
@@ -3431,7 +3475,7 @@
                                             logits
                                             entries;
                                         #let _ <- free logits;
-                                        (Head::f32_head weights, r)
+                                        (n, Head::f32_head weights, r)
                                     },
                             };
                             (

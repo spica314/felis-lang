@@ -1,0 +1,1466 @@
+// Check and lower mutually recursive expressions, statements and control flow.
+#use neco-felis-compiler::patterns::option_arms;
+#use neco-felis-compiler::functions::primitive;
+#use neco-felis-compiler::state::optional;
+#use neco-felis-compiler::state::payload;
+#use neco-felis-compiler::state::Scalar;
+#use neco-felis-compiler::state::scalar_id;
+#use neco-felis-compiler::state::scalar_at;
+#use neco-felis-compiler::builtins::path_error;
+#use neco-felis-compiler::builtins::comparison;
+#use neco-felis-compiler::builtins::operator;
+#use neco-felis-compiler::state::ErrorKind;
+#use neco-felis-compiler::state::Diagnostic;
+#use neco-felis-compiler::state::LoopInfo;
+#use neco-felis-compiler::state::Code;
+#use neco-felis-compiler::state::error_at;
+#use neco-felis-compiler::state::bad;
+#use neco-felis-compiler::state::typed;
+#use neco-felis-compiler::state::result_type;
+#use neco-felis-compiler::state::expect_type;
+#use neco-felis-compiler::state::push;
+#use neco-felis-compiler::state::bind;
+#use neco-felis-compiler::state::mark;
+#use neco-felis-compiler::state::restore;
+#use neco-felis-compiler::state::lookup;
+#use neco-felis-compiler::state::iteration;
+#use neco-felis-compiler::state::set_iteration;
+#use neco-felis-compiler::state::loop_label;
+#use neco-felis-compiler::state::slot_type;
+#use neco-felis-compiler::functions::parameter;
+#use neco-felis-compiler::functions::find;
+#use neco-felis-compiler::ast::child;
+#use neco-felis-compiler::ast::children;
+#use neco-felis-compiler::ast::is_name;
+#use std_core::primitive::i32::i32_mul;
+#use std_core::primitive::bool::bool_and;
+#use neco-felis-compiler::ir::Instruction;
+#use std_core::primitive::vec::Vec;
+#use std_core::primitive::vec::vec_free;
+#use std_core::primitive::vec::vec_new;
+#use std_core::primitive::vec::vec_push;
+#use std_core::primitive::vec::vec_get;
+#use std_core::primitive::vec::vec_len;
+#use std_core::option::Option;
+#use std_core::primitive::bool::bool_not;
+#use std_core::primitive::bool::bool_or;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_sub;
+#use std_felis_parser::ParsedTerm;
+#use std_felis_parser::TermKind;
+#use std_felis_parser::TermNode;
+#use std_felis_parser::term_node;
+#use neco-felis-compiler::arguments::Argument;
+#use neco-felis-compiler::output::Output;
+#use neco-felis-compiler::arguments::split_argument;
+#use neco-felis-compiler::arguments::literal;
+
+// Only groups recurse, within the parser's depth bound. Flat applications
+// must have the exact arity of one of the supported primitives.
+#fn operand : (tree : ParsedTerm) ->
+    (code : Code) ->
+    (node : TermNode) ->
+    (byte : bool) ->
+    (ParsedTerm, Code, Option Diagnostic) {
+    #match node.kind {
+        TermKind::name =>
+            {
+                #let (tree, code, slot) = lookup tree code node.span;
+                #if i32_eq slot -1i32 {
+                    #let (tree, yes) = is_name tree node "true";
+                    #let (tree, no) = is_name tree node "false";
+                    #if bool_or yes no {
+                        #let bit = #if yes { 1i32 } #else { 0i32 };
+                        #return
+                            (
+                                tree,
+                                typed (push code (Instruction::constant bit)) Scalar::truth,
+                                Option::none Diagnostic
+                            );
+                    };
+                    (
+                        tree,
+                        code,
+                        Option::some Diagnostic (error_at ErrorKind::unknown_local node.span.start)
+                    )
+                } #else { (tree, push code (Instruction::load slot), Option::none Diagnostic) }
+            },
+        TermKind::string_literal => neco-felis-compiler::strings::literal tree code node.span,
+        TermKind::number => literal tree code node.span byte,
+        TermKind::group =>
+            {
+                #let (tree, inner) = child tree node.left;
+                #match inner {
+                    Option::some _ inner => expression tree code inner,
+                    _ => (tree, code, bad node.span.start),
+                }
+            },
+        _ => (tree, code, bad node.span.start),
+    }
+}
+// A block without a value tail can terminate with a return. Keep it
+// separate from the statement prefix so unreachable code is rejected.
+#fn returning : (tree : ParsedTerm) ->
+    (code : Code) ->
+    (list : TermNode) ->
+    (ParsedTerm, Code, Option Diagnostic) {
+    #let (tree, prefix, last) = children tree list;
+    #let last = #match last {
+        Option::some _ last => last,
+        _ =>
+            {
+                #return (tree, code, bad list.span.start);
+            },
+    };
+    #match last.kind {
+        TermKind::return_statement => (),
+        TermKind::break_statement => (),
+        TermKind::continue_statement => (),
+        _ =>
+            {
+                #return (tree, code, bad last.span.start);
+            },
+    };
+    #let (tree, code, error) = #match prefix {
+        Option::some _ prefix => compile_statements tree code prefix BodyMode::pure,
+        _ => (tree, code, Option::none Diagnostic),
+    };
+    #match error {
+        Option::some _ _ =>
+            {
+                #return (tree, code, error);
+            },
+        _ => (),
+    };
+    #match last.kind {
+        TermKind::continue_statement =>
+            {
+                #return (loop_continue tree code last);
+            },
+        _ => (),
+    };
+    #let (tree, value) = child tree last.left;
+    #let value = #match value {
+        Option::some _ value => value,
+        _ =>
+            {
+                #return (tree, code, bad last.span.start);
+            },
+    };
+    #match last.kind {
+        TermKind::break_statement =>
+            {
+                #return (loop_break tree code value);
+            },
+        _ => (),
+    };
+    #let Code {
+        frame = frame,
+        kind = kind,
+        names = names,
+        program = program
+    }
+    = code;
+    #let code = Code {
+        frame = frame,
+        kind = kind,
+        names = names,
+        program = program
+    };
+    #if i32_eq frame.arity 0i32 {
+        #return (tree, code, bad last.span.start);
+    };
+    #let (tree, code, error) = expression tree code value;
+    #let (code, error) = expect_type code error frame.output value.span.start;
+    (tree, push code (Instruction::early frame.arity), error)
+}
+
+#pub #fn branch_value : (tree : ParsedTerm) ->
+    (code : Code) ->
+    (node : TermNode) ->
+    (ParsedTerm, Code, Option Diagnostic) {
+    #match node.kind {
+        TermKind::conditional => conditional tree code node false false,
+        TermKind::block =>
+            {
+                #let (tree, statements, tail) = children tree node;
+                #let (code, before) = mark code;
+                #let (tree, code, error) = #match tail {
+                    Option::some _ value =>
+                        {
+                            #let (tree, code, error) = #match statements {
+                                Option::some _ list =>
+                                    compile_statements tree code list BodyMode::pure,
+                                _ => (tree, code, Option::none Diagnostic),
+                            };
+                            #match error {
+                                Option::some _ _ =>
+                                    {
+                                        #return (tree, code, error);
+                                    },
+                                _ => (),
+                            };
+                            expression tree code value
+                        },
+                    _ =>
+                        #match statements {
+                            Option::some _ list => returning tree code list,
+                            _ => (tree, code, bad node.span.start),
+                        },
+                };
+                #let (code, after) = mark code;
+                #let code = #if i32_eq before after { code } #else {
+                    push (restore code before) (Instruction::leave (i32_sub after before))
+                };
+                (tree, code, error)
+            },
+        _ => (tree, code, bad node.span.start),
+    }
+}
+
+#fn conditional : (tree : ParsedTerm) ->
+    (code : Code) ->
+    (node : TermNode) ->
+    (guard : bool) ->
+    (entry : bool) ->
+    (ParsedTerm, Code, Option Diagnostic) {
+    #let (tree, test, arms) = children tree node;
+    #let test = #match test {
+        Option::some _ value => value,
+        _ =>
+            {
+                #return (tree, code, bad node.span.start);
+            },
+    };
+    #let arms = #match arms {
+        Option::some _ value => value,
+        _ =>
+            {
+                #return (tree, code, bad node.span.start);
+            },
+    };
+    #let (tree, code, error) = expression tree code test;
+    #let (code, error) = expect_type code error Scalar::truth test.span.start;
+    #let code = push code Instruction::branch;
+    #match error {
+        Option::some _ _ =>
+            {
+                #return (tree, code, error);
+            },
+        _ => (),
+    };
+    #let (tree, yes, no) = children tree arms;
+    #if guard {
+        #match (yes, no) {
+            (Option::some _ block, Option::none _) =>
+                {
+                    #match block.right {
+                        Option::some _ _ =>
+                            {
+                                #return (tree, code, bad block.span.start);
+                            },
+                        _ => (),
+                    };
+                    #if entry {
+                        #return (exit_guard tree code block);
+                    };
+                    #let (tree, code, error) = branch_value tree code block;
+                    #return (tree, push code Instruction::guard_end, error);
+                },
+            _ =>
+                {
+                    #return (tree, code, bad arms.span.start);
+                },
+        }
+    };
+    #let (tree, code, error) = #match yes {
+        Option::some _ value => branch_value tree code value,
+        _ =>
+            {
+                #return (tree, code, bad arms.span.start);
+            },
+    };
+    #match error {
+        Option::some _ _ =>
+            {
+                #return (tree, code, error);
+            },
+        _ => (),
+    };
+    #let (code, yes_type) = result_type code;
+    #let (tree, code, error) = #match no {
+        Option::some _ value => branch_value tree (push code Instruction::otherwise) value,
+        _ =>
+            {
+                #return (tree, code, bad arms.span.end);
+            },
+    };
+    #let (code, error) = expect_type code error yes_type arms.span.end;
+    (tree, push code Instruction::join, error)
+}
+
+#fn arm_body : (tree : ParsedTerm) ->
+    (code : Code) ->
+    (node : TermNode) ->
+    (ParsedTerm, Code, Option Diagnostic) {
+    #match node.kind {
+        TermKind::block => branch_value tree code node,
+        _ => expression tree code node,
+    }
+}
+
+#fn option_match : (tree : ParsedTerm) ->
+    (code : Code) ->
+    (node : TermNode) ->
+    (ParsedTerm, Code, Option Diagnostic) {
+    #let (tree, value, arms) = children tree node;
+    #let (value, arms) = #match (value, arms) {
+        (Option::some _ value, Option::some _ arms) => (value, arms),
+        _ =>
+            {
+                #return (tree, code, bad node.span.start);
+            },
+    };
+    #let (tree, cases) = option_arms tree arms;
+    #let (some, none) = #match cases {
+        Option::some _ pair => pair,
+        _ =>
+            {
+                #return (tree, code, bad arms.span.start);
+            },
+    };
+    #let (code, base) = mark code;
+    #let (tree, code, error) = expression tree code value;
+    #match error {
+        Option::some _ _ =>
+            {
+                #return (tree, code, error);
+            },
+        _ => (),
+    };
+    #let (code, ty) = result_type code;
+    #let inner = #match payload ty {
+        Option::some _ inner => inner,
+        _ =>
+            {
+                #return (tree, code, bad value.span.start);
+            },
+    };
+    // Keep the scrutinee in a hidden slot shared by both arms.
+    #let code = push (bind code -1i32) (Instruction::load base);
+    #let code = push (push code Instruction::present) Instruction::branch;
+    #let code = #match some.binding {
+        Option::some _ index =>
+            {
+                #let code = push (push code (Instruction::load base)) Instruction::unwrap;
+                bind (typed code inner) index
+            },
+        _ => code,
+    };
+    #let (tree, code, error) = arm_body tree code some.body;
+    #match error {
+        Option::some _ _ =>
+            {
+                #return (tree, code, error);
+            },
+        _ => (),
+    };
+    #let code = #match some.binding {
+        Option::some _ _ => push (restore code (i32_add base 1i32)) (Instruction::leave 1i32),
+        _ => code,
+    };
+    #let (code, expected) = result_type code;
+    #let (tree, code, error) = arm_body tree (push code Instruction::otherwise) none.body;
+    #let (code, error) = expect_type code error expected none.body.span.start;
+    #let code = push (restore code base) Instruction::join;
+    (tree, push code (Instruction::leave 1i32), error)
+}
+
+#fn expression : (tree : ParsedTerm) ->
+    (code : Code) ->
+    (node : TermNode) ->
+    (ParsedTerm, Code, Option Diagnostic) {
+    #match node.kind {
+        TermKind::match_expression =>
+            {
+                #return (option_match tree code node);
+            },
+        TermKind::loop_expression =>
+            {
+                #return (loop_expression tree code node);
+            },
+        TermKind::conditional =>
+            {
+                #return (conditional tree code node false false);
+            },
+        TermKind::application => (),
+        TermKind::number =>
+            {
+                #return (tree, code, bad node.span.end);
+            },
+        _ =>
+            {
+                #return (operand tree code node false);
+            },
+    };
+    application tree code node
+}
+
+// Both operands are checked. The right operand executes only in the
+// true arm for AND, or in the false arm for OR.
+#fn logical : (tree : ParsedTerm) ->
+    (code : Code) ->
+    (left : TermNode) ->
+    (right : TermNode) ->
+    (left_byte : bool) ->
+    (right_byte : bool) ->
+    (conjunction : bool) ->
+    (ParsedTerm, Code, Option Diagnostic) {
+    #let (tree, code, error) = operand tree code left left_byte;
+    #let (code, error) = expect_type code error Scalar::truth left.span.start;
+    #match error {
+        Option::some _ _ =>
+            {
+                #return (tree, code, error);
+            },
+        _ => (),
+    };
+    #let code = push code Instruction::branch;
+    #let code = #if conjunction { code } #else {
+        push (push code (Instruction::constant 1i32)) Instruction::otherwise
+    };
+    #let (tree, code, error) = operand tree code right right_byte;
+    #let (code, error) = expect_type code error Scalar::truth right.span.start;
+    #let code = #if conjunction {
+        push (push code Instruction::otherwise) (Instruction::constant 0i32)
+    } #else { code };
+    (tree, push code Instruction::join, error)
+}
+
+// Applications associate left and arrow types associate right. Peel the
+// arguments from the right, then check and emit them in source order.
+// Recursion is bounded by the validated signature, even for a long call.
+#fn arguments : (tree : ParsedTerm) ->
+    (code : Code) ->
+    (node : TermNode) ->
+    (ty : TermNode) ->
+    (remaining : i32) ->
+    (ParsedTerm, Code, TermNode, Option Diagnostic) {
+    #if i32_eq remaining 0i32 {
+        #match node.kind {
+            TermKind::name =>
+                {
+                    #return (tree, code, ty, Option::none Diagnostic);
+                },
+            _ =>
+                {
+                    #return (tree, code, ty, bad node.span.start);
+                },
+        }
+    };
+    #match node.kind {
+        TermKind::application => (),
+        _ =>
+            {
+                #return (tree, code, ty, bad node.span.end);
+            },
+    };
+    #let (tree, split) = split_argument tree node;
+    #let (prefix, arg, arg_byte) = #match split {
+        Argument::value (Option::some _ prefix) arg byte => (prefix, arg, byte),
+        _ =>
+            {
+                #return (tree, code, ty, bad node.span.start);
+            },
+    };
+    #let (tree, code, ty, error) = arguments tree code prefix ty (i32_sub remaining 1i32);
+    #match error {
+        Option::some _ _ =>
+            {
+                #return (tree, code, ty, error);
+            },
+        _ => (),
+    };
+    #let (tree, param) = parameter tree ty;
+    #let param = #match param {
+        Option::some _ param => param,
+        _ =>
+            {
+                #return (tree, code, ty, bad ty.span.start);
+            },
+    };
+    #let (tree, code, error) = operand tree code arg arg_byte;
+    #let (code, error) = expect_type code error param.kind arg.span.start;
+    (tree, bind code -1i32, param.next, error)
+}
+
+#fn call_head : (tree : ParsedTerm) -> (head : TermNode) -> (ParsedTerm, TermNode) {
+    #loop (tree : ParsedTerm = tree) (head : TermNode = head) {
+        #match head.kind {
+            TermKind::application =>
+                {
+                    #let (tree, inner) = child tree head.left;
+                    #match inner {
+                        Option::some _ inner =>
+                            {
+                                #continue tree inner;
+                            },
+                        _ =>
+                            {
+                                #break (tree, head);
+                            },
+                    }
+                },
+            _ =>
+                {
+                    #break (tree, head);
+                },
+        }
+    }
+}
+
+#fn call_helper : (tree : ParsedTerm) ->
+    (code : Code) ->
+    (node : TermNode) ->
+    (head : TermNode) ->
+    (effectful : bool) ->
+    (ParsedTerm, Code, Option Diagnostic) {
+    #let (tree, head) = call_head tree head;
+    #let (tree, code, shadow) = lookup tree code head.span;
+    #if bool_not (i32_eq shadow -1i32) {
+        #return (tree, code, bad head.span.start);
+    };
+    #let (tree, found) = find tree head.span;
+    #let f = #match found {
+        Option::some _ f => f,
+        _ =>
+            {
+                #return (tree, code, bad head.span.start);
+            },
+    };
+    #let compatible = #if effectful { f.io } #else { bool_not f.io };
+    #if bool_not compatible {
+        #return (tree, code, bad head.span.start);
+    };
+    #let (code, before) = mark code;
+    #let (tree, code, ty, error) = arguments tree code node f.signature f.arity;
+    #let code = push (restore code before) (Instruction::invoke (i32_mul f.id 2i32));
+    (tree, typed (push code (Instruction::result f.arity)) f.output, error)
+}
+
+#fn application : (tree : ParsedTerm) ->
+    (code : Code) ->
+    (node : TermNode) ->
+    (ParsedTerm, Code, Option Diagnostic) {
+    #let (tree, right) = split_argument tree node;
+    #let (partial, right, right_byte) = #match right {
+        Argument::invalid error =>
+            {
+                #return (tree, code, Option::some Diagnostic error);
+            },
+        Argument::value (Option::none _) number byte =>
+            {
+                #return (literal tree code number.span byte);
+            },
+        Argument::value (Option::some _ prefix) right byte => (prefix, right, byte),
+    };
+    #match partial.kind {
+        TermKind::path =>
+            {
+                #let (tree, error) = path_error tree partial "Option" "none";
+                #let (tree, arg) = primitive tree right;
+                #match (error, arg) {
+                    (Option::none _, Option::some _ ty) =>
+                        {
+                            #let code = typed
+                                (push code (Instruction::constant 0i32))
+                                (optional ty);
+                            #return (tree, code, Option::none Diagnostic);
+                        },
+                    _ =>
+                        {
+                            #return (tree, code, bad partial.span.start);
+                        },
+                }
+            },
+        _ => (),
+    };
+    #let (tree, length) = is_name tree partial "static_bytes_len";
+    #if length {
+        #let (tree, code, shadow) = lookup tree code partial.span;
+        #if bool_not (i32_eq shadow -1i32) {
+            #return (tree, code, bad partial.span.start);
+        };
+        #let (tree, code, error) = operand tree code right right_byte;
+        #let (code, error) = expect_type code error Scalar::bytes right.span.start;
+        #return (tree, typed (push code Instruction::byte_length) Scalar::signed, error);
+    };
+    #let (tree, negate) = is_name tree partial "bool_not";
+    #let (tree, narrow) = is_name tree partial "u8_from_i32";
+    #let (tree, widen) = is_name tree partial "i32_from_u8";
+    #if bool_or negate (bool_or narrow widen) {
+        #let (tree, code, shadow) = lookup tree code partial.span;
+        #if bool_not (i32_eq shadow -1i32) {
+            #return (tree, code, bad partial.span.start);
+        };
+        #let (tree, code, error) = operand tree code right right_byte;
+        #let expected = #if negate { Scalar::truth } #else #if narrow { Scalar::signed } #else {
+            Scalar::byte
+        };
+        #let (code, error) = expect_type code error expected right.span.start;
+        #let code = #if negate { push (push code (Instruction::constant 1i32)) Instruction::xor }
+            #else #if narrow { typed (push code Instruction::narrow) Scalar::byte } #else {
+            typed code Scalar::signed
+        };
+        #return (tree, code, error);
+    };
+    #match partial.kind {
+        TermKind::name =>
+            {
+                #return (call_helper tree code node partial false);
+            },
+        _ => (),
+    };
+    #let (tree, left) = split_argument tree partial;
+    #let (head, left, left_byte) = #match left {
+        Argument::invalid error =>
+            {
+                #return (tree, code, Option::some Diagnostic error);
+            },
+        Argument::value (Option::some _ head) left byte => (head, left, byte),
+        _ =>
+            {
+                #return (tree, code, bad partial.span.start);
+            },
+    };
+    #match head.kind {
+        TermKind::path =>
+            {
+                #let (tree, error) = path_error tree head "Option" "some";
+                #let (tree, arg) = primitive tree left;
+                #let ty = #match (error, arg) {
+                    (Option::none _, Option::some _ ty) => ty,
+                    _ =>
+                        {
+                            #return (tree, code, bad head.span.start);
+                        },
+                };
+                #let (tree, code, error) = operand tree code right right_byte;
+                #let (code, error) = expect_type code error ty right.span.start;
+                #return (tree, typed (push code Instruction::wrap_some) (optional ty), error);
+            },
+        _ => (),
+    };
+    #let (tree, code, shadow) = lookup tree code head.span;
+    #if bool_not (i32_eq shadow -1i32) {
+        #return (tree, code, bad head.span.start);
+    };
+    #let (tree, get) = is_name tree head "static_bytes_get";
+    #if get {
+        #let (tree, code, error) = operand tree code left left_byte;
+        #let (code, error) = expect_type code error Scalar::bytes left.span.start;
+        #match error {
+            Option::some _ _ =>
+                {
+                    #return (tree, code, error);
+                },
+            _ => (),
+        };
+        #let (code, slots) = mark code;
+        #let (tree, code, error) = operand tree (bind code -1i32) right right_byte;
+        #let (code, error) = expect_type (restore code slots) error Scalar::signed right.span.start;
+        #return (tree, typed (push code Instruction::byte_get) Scalar::byte, error);
+    };
+    #let (tree, conjunction) = is_name tree head "bool_and";
+    #let (tree, disjunction) = is_name tree head "bool_or";
+    #if bool_or conjunction disjunction {
+        #return (logical tree code left right left_byte right_byte conjunction);
+    };
+    #let (tree, op) = operator tree head;
+    #let (tree, op) = #match op {
+        Option::some _ _ => (tree, op),
+        _ => comparison tree head,
+    };
+    #let (tree, op, input) = #match op {
+        Option::some _ op => (tree, op, Scalar::signed),
+        _ =>
+            {
+                #let (tree, byte) = neco-felis-compiler::builtins::byte_operator tree head;
+                #match byte {
+                    Option::some _ op => (tree, op, Scalar::byte),
+                    _ =>
+                        {
+                            #return (call_helper tree code node head false);
+                        },
+                }
+            },
+    };
+    #let result = #match op {
+        Instruction::compare _ => Scalar::truth,
+        _ => input,
+    };
+    #let (tree, code, error) = operand tree code left left_byte;
+    #let (code, error) = expect_type code error input left.span.start;
+    #match error {
+        Option::some _ _ =>
+            {
+                #return (tree, code, error);
+            },
+        _ => (),
+    };
+    // The left result occupies an unnamed slot while the right operand
+    // runs, including any local declarations inside its nested blocks.
+    #let (code, slots) = mark code;
+    #let (tree, code, error) = operand tree (bind code -1i32) right right_byte;
+    #let (code, error) = expect_type (restore code slots) error input right.span.start;
+    #match error {
+        Option::some _ _ => (tree, code, error),
+        _ =>
+            {
+                #let code = push code op;
+                // Byte operands are always zero-extended. Only arithmetic
+                // needs a truncation before the next consumer.
+                #let code = #match result {
+                    Scalar::byte => push code Instruction::narrow,
+                    _ => code,
+                };
+                (tree, typed code result, Option::none Diagnostic)
+            },
+    }
+}
+
+// An entrypoint guard terminates its taken path. The fallthrough path
+// keeps exactly the locals and stack height from before the branch.
+#fn exit_guard : (tree : ParsedTerm) ->
+    (code : Code) ->
+    (block : TermNode) ->
+    (ParsedTerm, Code, Option Diagnostic) {
+    #let (tree, list) = child tree block.left;
+    #let list = #match list {
+        Option::some _ list => list,
+        _ =>
+            {
+                #return (tree, code, bad block.span.start);
+            },
+    };
+    #let (tree, prefix, last) = children tree list;
+    #let last = #match last {
+        Option::some _ last => last,
+        _ =>
+            {
+                #return (tree, code, bad block.span.start);
+            },
+    };
+    #let (tree, pattern, value) = children tree last;
+    #let call = #match (last.kind, pattern, value) {
+        (TermKind::effect_binding, Option::some _ pattern, Option::some _ call) =>
+            {
+                #match pattern.kind {
+                    TermKind::wildcard => call,
+                    _ =>
+                        {
+                            #return (tree, code, bad pattern.span.start);
+                        },
+                }
+            },
+        _ =>
+            {
+                #return (tree, code, bad last.span.start);
+            },
+    };
+    #let (code, before) = mark code;
+    #let (tree, code, error) = #match prefix {
+        Option::some _ prefix => compile_statements tree code prefix BodyMode::output,
+        _ => (tree, code, Option::none Diagnostic),
+    };
+    #match error {
+        Option::some _ _ =>
+            {
+                #return (tree, code, error);
+            },
+        _ => (),
+    };
+    #let (tree, code, error) = exit_call tree code call;
+    #let code = push (restore code before) Instruction::exit;
+    #let code = push code (Instruction::depth (i32_add before 1i32));
+    (tree, push code Instruction::guard_end, error)
+}
+
+#fn exit_call : (tree : ParsedTerm) ->
+    (code : Code) ->
+    (call : TermNode) ->
+    (ParsedTerm, Code, Option Diagnostic) {
+    #let (tree, arg) = split_argument tree call;
+    #let (path, value, value_byte) = #match arg {
+        Argument::invalid error =>
+            {
+                #return (tree, code, Option::some Diagnostic error);
+            },
+        Argument::value (Option::some _ path) value byte => (path, value, byte),
+        _ =>
+            {
+                #return (tree, code, bad call.span.start);
+            },
+    };
+    #if value_byte {
+        #return (tree, code, bad value.span.end);
+    };
+    #match path.kind {
+        TermKind::application =>
+            {
+                #return (tree, code, bad value.span.start);
+            },
+        _ => (),
+    };
+    #let (tree, error) = path_error tree path "IO" "sys_exit";
+    #match error {
+        Option::some _ at =>
+            {
+                #return (tree, code, bad at);
+            },
+        _ => (),
+    };
+    #match value.kind {
+        TermKind::application =>
+            {
+                #let (tree, base) = child tree value.left;
+                #let at = #match base {
+                    Option::some _ base => base.span.end,
+                    _ => value.span.start,
+                };
+                #return (tree, code, bad at);
+            },
+        _ => (),
+    };
+    #let (tree, code, error) = operand tree code value value_byte;
+    #let (code, error) = expect_type code error Scalar::signed value.span.start;
+    // Preserve the existing diagnostic for an unbound bare exit argument.
+    #match error {
+        Option::some _ error =>
+            #match error.kind {
+                ErrorKind::unknown_local =>
+                    {
+                        #match value.kind {
+                            TermKind::name =>
+                                (
+                                    tree,
+                                    code,
+                                    Option::some
+                                        Diagnostic
+                                        (error_at ErrorKind::exit_literal value.span.start)
+                                ),
+                            _ => (tree, code, Option::some Diagnostic error),
+                        }
+                    },
+                _ => (tree, code, Option::some Diagnostic error),
+            },
+        _ => (tree, code, error),
+    }
+}
+
+#fn write_output : (tree : ParsedTerm) ->
+    (code : Code) ->
+    (fd : TermNode) ->
+    (bytes : TermNode) ->
+    (count : TermNode) ->
+    (byte : bool) ->
+    (ParsedTerm, Code, Option Diagnostic) {
+    #let (tree, code, error) = operand tree code fd false;
+    #let (code, error) = expect_type code error Scalar::descriptor fd.span.start;
+    #match error {
+        Option::some _ _ =>
+            {
+                #return (tree, code, error);
+            },
+        _ => (),
+    };
+    #let (tree, code, error) = operand tree code bytes false;
+    #let (code, error) = expect_type code error Scalar::bytes bytes.span.start;
+    #match error {
+        Option::some _ _ =>
+            {
+                #return (tree, code, error);
+            },
+        _ => (),
+    };
+    #let (tree, code, error) = operand tree code count byte;
+    #let (code, error) = expect_type code error Scalar::signed count.span.start;
+    (tree, typed (push code Instruction::write) Scalar::signed, error)
+}
+
+#fn output_call : (tree : ParsedTerm) ->
+    (code : Code) ->
+    (call : TermNode) ->
+    (last : bool) ->
+    (ParsedTerm, Code, Option Diagnostic) {
+    #let (tree, code, error) = call_helper tree code call call true;
+    // A unit result is represented by zero. Keep it as main's status
+    // only for the final statement, otherwise reclaim its stack slot.
+    #let code = #if last { code } #else { push code (Instruction::discard 1i32) };
+    (tree, code, error)
+}
+
+#fn output_binding : (tree : ParsedTerm) ->
+    (code : Code) ->
+    (binding : TermNode) ->
+    (pattern : TermNode) ->
+    (value : TermNode) ->
+    (entry : bool) ->
+    (last : bool) ->
+    (ParsedTerm, Code, Option Diagnostic) {
+    #let (tree, effect) = neco-felis-compiler::output::recognize tree value;
+    #let (tree, code, error) = #match effect {
+        Output::argc =>
+            {
+                #if bool_not entry {
+                    #return (tree, code, bad value.span.start);
+                };
+                // Linux places argc at the initial RSP, immediately below
+                // slot zero in our stack numbering. Helpers have a call frame.
+                (
+                    tree,
+                    typed (push code (Instruction::load -1i32)) Scalar::signed,
+                    Option::none Diagnostic
+                )
+            },
+        Output::descriptor fd =>
+            (
+                tree,
+                typed (push code (Instruction::constant fd)) Scalar::descriptor,
+                Option::none Diagnostic
+            ),
+        Output::write fd bytes count byte => write_output tree code fd bytes count byte,
+        Output::other =>
+            {
+                #match pattern.kind {
+                    TermKind::wildcard =>
+                        {
+                            #let (tree, head) = call_head tree value;
+                            #match head.kind {
+                                TermKind::name =>
+                                    {
+                                        #return (output_call tree code value last);
+                                    },
+                                _ => (),
+                            };
+                            #if last {
+                                #return (exit_call tree code value);
+                            };
+                            #return (tree, code, bad binding.span.start);
+                        },
+                    _ => (),
+                };
+                #return (tree, code, bad binding.span.start);
+            },
+    };
+    #match error {
+        Option::some _ _ =>
+            {
+                #return (tree, code, error);
+            },
+        _ => (),
+    };
+    #let code = #match (pattern.kind, binding.left) {
+        (TermKind::name, Option::some _ index) => bind code index,
+        (TermKind::wildcard, _) => push code (Instruction::discard 1i32),
+        _ =>
+            {
+                #return (tree, code, bad pattern.span.start);
+            },
+    };
+    #let code = #if last { push code (Instruction::constant 0i32) } #else { code };
+    (tree, code, error)
+}
+
+#fn statement : (tree : ParsedTerm) ->
+    (code : Code) ->
+    (binding : TermNode) ->
+    (last : bool) ->
+    (entry : bool) ->
+    (io : bool) ->
+    (ParsedTerm, Code, Option Diagnostic) {
+    #let (tree, pattern, value) = children tree binding;
+    #match (binding.kind, pattern) {
+        (TermKind::expression_statement, Option::some _ expr) =>
+            {
+                #match expr.kind {
+                    TermKind::application =>
+                        {
+                            #if io {
+                                #return (output_call tree code expr last);
+                            };
+                        },
+                    TermKind::conditional =>
+                        {
+                            #if bool_not last {
+                                #return (conditional tree code expr true entry);
+                            };
+                        },
+                    _ => (),
+                };
+            },
+        _ => (),
+    };
+    #let (pattern, value) = #match (pattern, value) {
+        (Option::some _ pattern, Option::some _ value) => (pattern, value),
+        _ =>
+            {
+                #return (tree, code, bad binding.span.start);
+            },
+    };
+    #if io {
+        #match binding.kind {
+            TermKind::effect_binding =>
+                {
+                    #return (output_binding tree code binding pattern value entry last);
+                },
+            _ => (),
+        };
+    };
+    #if last {
+        #return (tree, code, bad binding.span.start);
+    };
+    #match binding.kind {
+        TermKind::let_binding => (),
+        _ =>
+            {
+                #return (tree, code, bad binding.span.start);
+            },
+    };
+    #let (tree, index, annotation) = #match pattern.kind {
+        TermKind::name => (tree, binding.left, Option::none Scalar),
+        TermKind::binder =>
+            {
+                #let (tree, ty) = child tree pattern.right;
+                #let ty = #match ty {
+                    Option::some _ ty => ty,
+                    _ =>
+                        {
+                            #return (tree, code, bad pattern.span.start);
+                        },
+                };
+                #let (tree, annotation) = neco-felis-compiler::functions::scalar tree ty;
+                #match annotation {
+                    Option::none _ =>
+                        {
+                            #return (tree, code, bad ty.span.start);
+                        },
+                    _ => (),
+                };
+                #let (tree, name) = child tree pattern.left;
+                #match name {
+                    Option::some _ name =>
+                        #match name.kind {
+                            TermKind::name => (),
+                            _ =>
+                                {
+                                    #return (tree, code, bad name.span.start);
+                                },
+                        },
+                    _ =>
+                        {
+                            #return (tree, code, bad pattern.span.start);
+                        },
+                };
+                (tree, pattern.left, annotation)
+            },
+        _ =>
+            {
+                #return (tree, code, bad pattern.span.start);
+            },
+    };
+    #let index = #match index {
+        Option::some _ index => index,
+        _ =>
+            {
+                #return (tree, code, bad pattern.span.start);
+            },
+    };
+    // A shadowing initializer still sees the previous binding.
+    #let (tree, code, error) = expression tree code value;
+    #let (code, error) = #match annotation {
+        Option::some _ expected => expect_type code error expected value.span.start,
+        _ => (code, error),
+    };
+    #match error {
+        Option::some _ _ => (tree, code, error),
+        _ => (tree, bind code index, Option::none Diagnostic),
+    }
+}
+
+#pub #type BodyMode : Type[0] {
+    #pub pure : BodyMode,
+    #pub entry : BodyMode,
+    #pub output : BodyMode,
+}
+
+#pub #fn output_body : (tree : ParsedTerm) ->
+    (code : Code) ->
+    (body : TermNode) ->
+    (ParsedTerm, Code, Option Diagnostic) {
+    #let (tree, statements, tail) = children tree body;
+    #match tail {
+        Option::some _ node =>
+            {
+                #match node.kind {
+                    TermKind::unit => (),
+                    _ =>
+                        {
+                            #return (tree, code, bad node.span.start);
+                        },
+                };
+            },
+        _ =>
+            {
+                #return (tree, code, bad body.span.end);
+            },
+    };
+    #let (code, before) = mark code;
+    #let (tree, code, error) = #match statements {
+        Option::some _ list => compile_statements tree code list BodyMode::output,
+        _ => (tree, code, Option::none Diagnostic),
+    };
+    #let (code, after) = mark code;
+    #let code = #if i32_eq before after { code } #else {
+        push (restore code before) (Instruction::discard (i32_sub after before))
+    };
+    (tree, typed (push code (Instruction::constant 0i32)) Scalar::unit, error)
+}
+
+#pub #fn compile_statements : (tree : ParsedTerm) ->
+    (initial : Code) ->
+    (statements : TermNode) ->
+    (mode : BodyMode) ->
+    (ParsedTerm, Code, Option Diagnostic) {
+    #let (entry, io) = #match mode {
+        BodyMode::pure => (false, false),
+        BodyMode::entry => (true, true),
+        BodyMode::output => (false, true),
+    };
+    #let (tree, order) = reverse_list tree statements;
+    #let (order, count) = vec_len i32 order;
+    #let (tree, order, code, error) = #loop
+        (tree : ParsedTerm = tree)
+        (order : Vec i32 = order)
+        (code : Code = initial)
+        (i : i32 = count)
+    {
+        #if i32_eq i 0i32 {
+            #break (tree, order, code, bad statements.span.start);
+        };
+        #let next = i32_sub i 1i32;
+        #let (order, index) = vec_get i32 order next;
+        #let (tree, node) = term_node tree index;
+        #let node = #match node {
+            Option::some _ node => node,
+            _ =>
+                {
+                    #break (tree, order, code, bad statements.span.start);
+                },
+        };
+        #let (tree, code, error) = statement
+            tree
+            code
+            node
+            (bool_and entry (i32_eq next 0i32))
+            entry
+            io;
+        #match error {
+            Option::some _ _ =>
+                {
+                    #break (tree, order, code, error);
+                },
+            _ => (),
+        };
+        #if i32_eq next 0i32 {
+            #break (tree, order, code, error);
+        };
+        #continue tree order code next;
+    };
+    vec_free i32 order;
+    (tree, code, error)
+}
+
+#fn reverse_list : (tree : ParsedTerm) -> (statements : TermNode) -> (ParsedTerm, Vec i32) {
+    #let (tree, order) = #loop
+        (tree : ParsedTerm = tree)
+        (list : TermNode = statements)
+        (order : Vec i32 = vec_new i32 0i32)
+    {
+        #let order = #match list.right {
+            Option::some _ index => vec_push i32 order index,
+            _ =>
+                {
+                    #break (tree, order);
+                },
+        };
+        #let (tree, previous) = child tree list.left;
+        #match previous {
+            Option::some _ previous =>
+                {
+                    #continue tree previous order;
+                },
+            _ =>
+                {
+                    #break (tree, order);
+                },
+        }
+    };
+    (tree, order)
+}
+
+// Evaluate the initializers using anonymous slots. The loop binders only
+// become visible after every initializer has been checked.
+#fn loop_parameters : (tree : ParsedTerm) ->
+    (code : Code) ->
+    (list : TermNode) ->
+    (ParsedTerm, Code, Option Diagnostic) {
+    #let (tree, order) = reverse_list tree list;
+    #let (order, count) = vec_len i32 order;
+    #let (code, base) = mark code;
+    #let (tree, order, names, code, error) = #loop
+        (tree : ParsedTerm = tree)
+        (order : Vec i32 = order)
+        (names : Vec i32 = vec_new i32 count)
+        (code : Code = code)
+        (i : i32 = count)
+    {
+        #if i32_eq i 0i32 {
+            #break (tree, order, names, code, Option::none Diagnostic);
+        };
+        #let next = i32_sub i 1i32;
+        #let (order, index) = vec_get i32 order next;
+        #let (tree, param) = term_node tree index;
+        #let param = #match param {
+            Option::some _ param => param,
+            _ =>
+                {
+                    #break (tree, order, names, code, bad list.span.start);
+                },
+        };
+        #let (tree, binder, initial) = children tree param;
+        #let (binder, initial) = #match (binder, initial) {
+            (Option::some _ binder, Option::some _ initial) => (binder, initial),
+            _ =>
+                {
+                    #break (tree, order, names, code, bad param.span.start);
+                },
+        };
+        #let (tree, name, ty) = children tree binder;
+        #let (name, index, ty) = #match (name, binder.left, ty) {
+            (Option::some _ name, Option::some _ index, Option::some _ ty) => (name, index, ty),
+            _ =>
+                {
+                    #break (tree, order, names, code, bad param.span.start);
+                },
+        };
+        #match name.kind {
+            TermKind::name => (),
+            _ =>
+                {
+                    #break (tree, order, names, code, bad name.span.start);
+                },
+        };
+        #let (tree, ty) = neco-felis-compiler::functions::scalar tree ty;
+        #let kind = #match ty {
+            Option::some _ kind => kind,
+            _ =>
+                {
+                    #break (tree, order, names, code, bad binder.span.start);
+                },
+        };
+        #let (tree, code, error) = expression tree code initial;
+        #let (code, error) = expect_type code error kind initial.span.start;
+        #match error {
+            Option::some _ _ =>
+                {
+                    #break (tree, order, names, code, error);
+                },
+            _ => (),
+        };
+        #let names = vec_push i32 (vec_push i32 names index) (scalar_id kind);
+        #continue tree order names (bind code -1i32) next;
+    };
+    vec_free i32 order;
+    #match error {
+        Option::some _ _ =>
+            {
+                vec_free i32 names;
+                #return (tree, code, error);
+            },
+        _ => (),
+    };
+    #let code = #loop (code : Code = restore code base) (names : Vec i32 = names) (i : i32 = 0i32) {
+        #if i32_eq i count {
+            vec_free i32 names;
+            #break code;
+        };
+        #let pos = i32_mul i 2i32;
+        #let (names, index) = vec_get i32 names pos;
+        #let (names, flag) = vec_get i32 names (i32_add pos 1i32);
+        #continue (bind (typed code (scalar_at flag)) index) names (i32_add i 1i32);
+    };
+    (tree, code, error)
+}
+
+#fn loop_expression : (tree : ParsedTerm) ->
+    (code : Code) ->
+    (node : TermNode) ->
+    (ParsedTerm, Code, Option Diagnostic) {
+    #let (tree, parameters, body) = children tree node;
+    #let body = #match body {
+        Option::some _ body => body,
+        _ =>
+            {
+                #return (tree, code, bad node.span.start);
+            },
+    };
+    #match body.right {
+        Option::some _ _ =>
+            {
+                #return (tree, code, bad body.span.start);
+            },
+        _ => (),
+    };
+    #let (code, base) = mark code;
+    #let (tree, code, error) = #match parameters {
+        Option::some _ list => loop_parameters tree code list,
+        _ => (tree, code, Option::none Diagnostic),
+    };
+    #match error {
+        Option::some _ _ =>
+            {
+                #return (tree, code, error);
+            },
+        _ => (),
+    };
+    #let (code, current) = mark code;
+    #let (code, outer) = iteration code;
+    #let (code, label) = loop_label code;
+    #let info = LoopInfo {
+        label = label,
+        base = base,
+        count = i32_sub current base,
+        result = Option::none Scalar
+    };
+    #let code = push (set_iteration code info) (Instruction::target label);
+    // Reserve a distinct label index even if the next expression is a loop.
+    #let code = push code (Instruction::depth current);
+    #let (tree, code, error) = branch_value tree code body;
+    #match error {
+        Option::some _ _ =>
+            {
+                #return (tree, code, error);
+            },
+        _ => (),
+    };
+    #let (code, info) = iteration code;
+    #let code = restore (set_iteration code outer) base;
+    #let code = push code (Instruction::target (i32_add label 2i32));
+    #let code = push code (Instruction::depth (i32_add base 1i32));
+    #match info.result {
+        Option::some _ ty => (tree, typed code ty, error),
+        _ => (tree, code, bad node.span.start),
+    }
+}
+
+#fn loop_break : (tree : ParsedTerm) ->
+    (code : Code) ->
+    (value : TermNode) ->
+    (ParsedTerm, Code, Option Diagnostic) {
+    #let (tree, code, error) = expression tree code value;
+    #let (code, info) = iteration code;
+    #if i32_eq info.label -1i32 {
+        #return (tree, code, bad value.span.start);
+    };
+    #let (code, error) = #match info.result {
+        Option::some _ ty => expect_type code error ty value.span.start,
+        _ => (code, error),
+    };
+    #let (code, ty) = result_type code;
+    #let code = set_iteration
+        code
+        (
+            LoopInfo {
+                label = info.label,
+                base = info.base,
+                count = info.count,
+                result = Option::some Scalar ty
+            }
+        );
+    #let (code, slots) = mark code;
+    #let code = push code (Instruction::leave (i32_sub slots info.base));
+    #let code = push code (Instruction::jump (i32_add info.label 2i32));
+    (tree, push code (Instruction::depth (i32_add slots 1i32)), error)
+}
+
+#fn loop_continue : (tree : ParsedTerm) ->
+    (code : Code) ->
+    (last : TermNode) ->
+    (ParsedTerm, Code, Option Diagnostic) {
+    #let (code, info) = iteration code;
+    #if i32_eq info.label -1i32 {
+        #return (tree, code, bad last.span.start);
+    };
+    #let (tree, args) = child tree last.left;
+    #let (tree, order) = #match args {
+        Option::some _ args => reverse_list tree args,
+        _ => (tree, vec_new i32 0i32),
+    };
+    #let (order, count) = vec_len i32 order;
+    #if bool_not (i32_eq count info.count) {
+        vec_free i32 order;
+        #return (tree, code, bad last.span.start);
+    };
+    #let (code, slots) = mark code;
+    #let (tree, order, code, error) = #loop
+        (tree : ParsedTerm = tree)
+        (order : Vec i32 = order)
+        (code : Code = code)
+        (i : i32 = 0i32)
+    {
+        #if i32_eq i count {
+            #break (tree, order, code, Option::none Diagnostic);
+        };
+        #let (order, index) = vec_get i32 order (i32_sub (i32_sub count i) 1i32);
+        #let (tree, arg) = term_node tree index;
+        #let arg = #match arg {
+            Option::some _ arg => arg,
+            _ =>
+                {
+                    #break (tree, order, code, bad last.span.start);
+                },
+        };
+        #let (code, ty) = slot_type code (i32_add info.base i);
+        #let (tree, code, error) = expression tree code arg;
+        #let (code, error) = expect_type code error ty arg.span.start;
+        #match error {
+            Option::some _ _ =>
+                {
+                    #break (tree, order, code, error);
+                },
+            _ => (),
+        };
+        #continue tree order (bind code -1i32) (i32_add i 1i32);
+    };
+    vec_free i32 order;
+    #match error {
+        Option::some _ _ =>
+            {
+                #return (tree, code, error);
+            },
+        _ => (),
+    };
+    // Update only after evaluating all arguments, so swapping works.
+    #let code = #loop (code : Code = restore code slots) (n : i32 = count) {
+        #if i32_eq n 0i32 {
+            #break code;
+        };
+        #let next = i32_sub n 1i32;
+        #continue (push code (Instruction::store (i32_add info.base next))) next;
+    };
+    #let code = push code (Instruction::discard (i32_sub slots (i32_add info.base count)));
+    #let code = push code (Instruction::jump info.label);
+    (tree, push code (Instruction::depth (i32_add slots 1i32)), error)
+}

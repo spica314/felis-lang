@@ -58,15 +58,20 @@ impl LeanSubstitutionAbsenceActivity {
         self.root_hits = self.root_hits.saturating_add(other.root_hits);
         self.footprint_hits = self.footprint_hits.saturating_add(other.footprint_hits);
         self.admissions = self.admissions.saturating_add(other.admissions);
-        self.live_displacements = self.live_displacements.saturating_add(other.live_displacements);
+        self.live_displacements = self
+            .live_displacements
+            .saturating_add(other.live_displacements);
         self.traversals = self.traversals.saturating_add(other.traversals);
         self.traversal_visits = self.traversal_visits.saturating_add(other.traversal_visits);
         self.largest_traversal = self.largest_traversal.max(other.largest_traversal);
         self.capture_restarts = self.capture_restarts.saturating_add(other.capture_restarts);
         self.changed_hits = self.changed_hits.saturating_add(other.changed_hits);
-        self.changed_admissions = self.changed_admissions.saturating_add(other.changed_admissions);
-        self.changed_skipped_visits =
-            self.changed_skipped_visits.saturating_add(other.changed_skipped_visits);
+        self.changed_admissions = self
+            .changed_admissions
+            .saturating_add(other.changed_admissions);
+        self.changed_skipped_visits = self
+            .changed_skipped_visits
+            .saturating_add(other.changed_skipped_visits);
     }
 }
 
@@ -229,12 +234,18 @@ impl LeanNormalizationStorage {
     fn add(&mut self, other: Self) {
         self.application_entries = self.application_entries.max(other.application_entries);
         self.application_capacity = self.application_capacity.max(other.application_capacity);
-        self.application_evictions = self.application_evictions.saturating_add(other.application_evictions);
+        self.application_evictions = self
+            .application_evictions
+            .saturating_add(other.application_evictions);
         self.shape_nodes = self.shape_nodes.max(other.shape_nodes);
         self.shape_limit_reached |= other.shape_limit_reached;
         self.shape_results = self.shape_results.max(other.shape_results);
-        self.shape_lookup_rejections = self.shape_lookup_rejections.saturating_add(other.shape_lookup_rejections);
-        self.shape_lookup_misses = self.shape_lookup_misses.saturating_add(other.shape_lookup_misses);
+        self.shape_lookup_rejections = self
+            .shape_lookup_rejections
+            .saturating_add(other.shape_lookup_rejections);
+        self.shape_lookup_misses = self
+            .shape_lookup_misses
+            .saturating_add(other.shape_lookup_misses);
     }
 }
 
@@ -354,8 +365,9 @@ impl LeanConversionDepthStats {
         self.outside_worklist = self.outside_worklist.saturating_add(other.outside_worklist);
         self.first_in_worklist = self.first_in_worklist.or(other.first_in_worklist);
         self.first_outside_worklist = self.first_outside_worklist.or(other.first_outside_worklist);
-        self.last_outside_worklist_trace =
-            other.last_outside_worklist_trace.or(self.last_outside_worklist_trace);
+        self.last_outside_worklist_trace = other
+            .last_outside_worklist_trace
+            .or(self.last_outside_worklist_trace);
     }
 }
 
@@ -417,7 +429,10 @@ pub enum LeanNormalizationCall {
     EliminatorBranch,
     NaturalOperand,
     /// The binder is a kernel variable ID and the argument is zero-based.
-    FixGuard { binder: u64, argument: usize },
+    FixGuard {
+        binder: u64,
+        argument: usize,
+    },
     UnfoldedFix,
 }
 
@@ -510,19 +525,29 @@ pub struct LeanCheckingAdmissionRepeat {
 impl LeanCheckingAdmissionSample {
     fn add(&mut self, other: Self) {
         self.sampled = self.sampled.saturating_add(other.sampled);
-        self.omitted_at_sampling_limit = self.omitted_at_sampling_limit
+        self.omitted_at_sampling_limit = self
+            .omitted_at_sampling_limit
             .saturating_add(other.omitted_at_sampling_limit);
         self.unknown_scope = self.unknown_scope.saturating_add(other.unknown_scope);
-        self.encoding_rejections = self.encoding_rejections.saturating_add(other.encoding_rejections);
+        self.encoding_rejections = self
+            .encoding_rejections
+            .saturating_add(other.encoding_rejections);
         self.encoding_visits = self.encoding_visits.saturating_add(other.encoding_visits);
         self.encoded = self.encoded.saturating_add(other.encoded);
-        self.distinct_judgments = self.distinct_judgments.saturating_add(other.distinct_judgments);
-        self.same_origin_repeats = self.same_origin_repeats.saturating_add(other.same_origin_repeats);
-        self.inclusive_same_origin_repeat_steps = self.inclusive_same_origin_repeat_steps
+        self.distinct_judgments = self
+            .distinct_judgments
+            .saturating_add(other.distinct_judgments);
+        self.same_origin_repeats = self
+            .same_origin_repeats
+            .saturating_add(other.same_origin_repeats);
+        self.inclusive_same_origin_repeat_steps = self
+            .inclusive_same_origin_repeat_steps
             .saturating_add(other.inclusive_same_origin_repeat_steps);
         self.other_origins = self.other_origins.saturating_add(other.other_origins);
         if let Some(candidate) = other.largest_same_origin_repeat
-            && self.largest_same_origin_repeat.is_none_or(|previous| previous.steps < candidate.steps)
+            && self
+                .largest_same_origin_repeat
+                .is_none_or(|previous| previous.steps < candidate.steps)
         {
             self.largest_same_origin_repeat = Some(candidate);
         }
@@ -789,9 +814,8 @@ pub struct LeanHeadWorkSummary {
 
 impl LeanHeadWorkSummary {
     fn retain(&mut self, sample: LeanHeadWorkSample) {
-        let rank = |sample: &LeanHeadWorkSample| {
-            (sample.steps, sample.calls, sample.left, sample.right)
-        };
+        let rank =
+            |sample: &LeanHeadWorkSample| (sample.steps, sample.calls, sample.left, sample.right);
         let index = self.samples.partition_point(|previous| {
             previous.is_some_and(|previous| rank(&previous) >= rank(&sample))
         });
@@ -803,7 +827,9 @@ impl LeanHeadWorkSummary {
 
     fn add(&mut self, other: Self, previous_attempts: usize) {
         self.tracked_steps = self.tracked_steps.saturating_add(other.tracked_steps);
-        self.capacity_omitted_steps = self.capacity_omitted_steps.saturating_add(other.capacity_omitted_steps);
+        self.capacity_omitted_steps = self
+            .capacity_omitted_steps
+            .saturating_add(other.capacity_omitted_steps);
         self.small_call_steps = self.small_call_steps.saturating_add(other.small_call_steps);
         for mut sample in other.samples.into_iter().flatten() {
             sample.attempt += previous_attempts;
@@ -842,10 +868,13 @@ impl LeanHeadWorkStats {
     }
 
     fn add(&mut self, other: Self, previous_attempts: usize) {
-        self.normalization.add(other.normalization, previous_attempts);
+        self.normalization
+            .add(other.normalization, previous_attempts);
         self.conversion.add(other.conversion, previous_attempts);
-        self.conversion_by_type.add(other.conversion_by_type, previous_attempts);
-        self.syntax_success.add(other.syntax_success, previous_attempts);
+        self.conversion_by_type
+            .add(other.conversion_by_type, previous_attempts);
+        self.syntax_success
+            .add(other.syntax_success, previous_attempts);
     }
 }
 
@@ -925,7 +954,9 @@ impl LeanCacheActivity {
         self.inclusive_miss_steps_without_operands = self
             .inclusive_miss_steps_without_operands
             .saturating_add(other.inclusive_miss_steps_without_operands);
-        self.history_evictions = self.history_evictions.saturating_add(other.history_evictions);
+        self.history_evictions = self
+            .history_evictions
+            .saturating_add(other.history_evictions);
         self.successful_history_evictions = self
             .successful_history_evictions
             .saturating_add(other.successful_history_evictions);
@@ -992,35 +1023,51 @@ impl LeanReplayCacheStats {
         self.weak_head_normalization
             .add(other.weak_head_normalization);
         self.normalization_storage.add(other.normalization_storage);
-        self.universe_specialization.add(other.universe_specialization);
-        self.projection_telescope_hits = self.projection_telescope_hits
+        self.universe_specialization
+            .add(other.universe_specialization);
+        self.projection_telescope_hits = self
+            .projection_telescope_hits
             .saturating_add(other.projection_telescope_hits);
-        self.projection_telescope_instantiations = self.projection_telescope_instantiations
+        self.projection_telescope_instantiations = self
+            .projection_telescope_instantiations
             .saturating_add(other.projection_telescope_instantiations);
-        self.projection_field_template_hits = self.projection_field_template_hits
+        self.projection_field_template_hits = self
+            .projection_field_template_hits
             .saturating_add(other.projection_field_template_hits);
-        self.projection_field_substitutions_skipped = self.projection_field_substitutions_skipped
+        self.projection_field_substitutions_skipped = self
+            .projection_field_substitutions_skipped
             .saturating_add(other.projection_field_substitutions_skipped);
         self.natural_comparisons.add(other.natural_comparisons);
         if other.last_checking_fuel_trace.is_some() {
             self.last_checking_fuel_trace = other.last_checking_fuel_trace;
         }
-        self.scoped_normalization_hits = self.scoped_normalization_hits
+        self.scoped_normalization_hits = self
+            .scoped_normalization_hits
             .saturating_add(other.scoped_normalization_hits);
         if let Some(sample) = other.largest_normalization_repeat_after_success {
             LeanRepeatedNormalization::retain_largest(
-                &mut self.largest_normalization_repeat_after_success, sample,
+                &mut self.largest_normalization_repeat_after_success,
+                sample,
             );
         }
         self.conversion_keys.add(other.conversion_keys);
         self.checking_keys.add(other.checking_keys);
-        self.shared_syntax.lookups = self.shared_syntax.lookups.saturating_add(other.shared_syntax.lookups);
-        self.shared_syntax.hits = self.shared_syntax.hits.saturating_add(other.shared_syntax.hits);
+        self.shared_syntax.lookups = self
+            .shared_syntax
+            .lookups
+            .saturating_add(other.shared_syntax.lookups);
+        self.shared_syntax.hits = self
+            .shared_syntax
+            .hits
+            .saturating_add(other.shared_syntax.hits);
         self.shared_syntax.mismatch_hits = self
             .shared_syntax
             .mismatch_hits
             .saturating_add(other.shared_syntax.mismatch_hits);
-        self.shared_syntax.peak_entries = self.shared_syntax.peak_entries.max(other.shared_syntax.peak_entries);
+        self.shared_syntax.peak_entries = self
+            .shared_syntax
+            .peak_entries
+            .max(other.shared_syntax.peak_entries);
         self.shared_syntax.reclaim_sweeps = self
             .shared_syntax
             .reclaim_sweeps
@@ -1029,16 +1076,20 @@ impl LeanReplayCacheStats {
             .shared_syntax
             .reclaimed_pairs
             .saturating_add(other.shared_syntax.reclaimed_pairs);
-        self.checking_admission_sample.add(other.checking_admission_sample);
-        self.recent_checking_admission_sample.add(other.recent_checking_admission_sample);
+        self.checking_admission_sample
+            .add(other.checking_admission_sample);
+        self.recent_checking_admission_sample
+            .add(other.recent_checking_admission_sample);
         self.substitution_absence_hits = self
             .substitution_absence_hits
             .saturating_add(other.substitution_absence_hits);
         self.beta_substitution_absence_hits = self
             .beta_substitution_absence_hits
             .saturating_add(other.beta_substitution_absence_hits);
-        self.substitution_absence_activity.add(other.substitution_absence_activity);
-        self.beta_substitution_absence_activity.add(other.beta_substitution_absence_activity);
+        self.substitution_absence_activity
+            .add(other.substitution_absence_activity);
+        self.beta_substitution_absence_activity
+            .add(other.beta_substitution_absence_activity);
         self.certified_numeral_type_hits = self
             .certified_numeral_type_hits
             .saturating_add(other.certified_numeral_type_hits);
@@ -1050,14 +1101,18 @@ impl LeanReplayCacheStats {
         self.last_normalization_depth_trace = other
             .last_normalization_depth_trace
             .or(self.last_normalization_depth_trace);
-        self.fix_normalization_queries =
-            self.fix_normalization_queries.saturating_add(other.fix_normalization_queries);
-        self.fix_normalization_hits =
-            self.fix_normalization_hits.saturating_add(other.fix_normalization_hits);
-        self.fix_normalization_shapes =
-            self.fix_normalization_shapes.max(other.fix_normalization_shapes);
-        self.fix_normalization_entries =
-            self.fix_normalization_entries.max(other.fix_normalization_entries);
+        self.fix_normalization_queries = self
+            .fix_normalization_queries
+            .saturating_add(other.fix_normalization_queries);
+        self.fix_normalization_hits = self
+            .fix_normalization_hits
+            .saturating_add(other.fix_normalization_hits);
+        self.fix_normalization_shapes = self
+            .fix_normalization_shapes
+            .max(other.fix_normalization_shapes);
+        self.fix_normalization_entries = self
+            .fix_normalization_entries
+            .max(other.fix_normalization_entries);
         self.exact_conversion.add(other.exact_conversion);
         self.conversion_miss_exclusive_steps = self
             .conversion_miss_exclusive_steps
@@ -1079,14 +1134,30 @@ impl LeanReplayCacheStats {
         self.binder_context_terms_scanned = self
             .binder_context_terms_scanned
             .saturating_add(other.binder_context_terms_scanned);
-        self.natural_program_steps = self.natural_program_steps.saturating_add(other.natural_program_steps);
-        self.natural_program_hits = self.natural_program_hits.saturating_add(other.natural_program_hits);
-        self.structural_guard_checks = self.structural_guard_checks.saturating_add(other.structural_guard_checks);
-        self.structural_guard_reuses = self.structural_guard_reuses.saturating_add(other.structural_guard_reuses);
-        self.fix_substitution_hits = self.fix_substitution_hits.saturating_add(other.fix_substitution_hits);
-        self.fix_substitution_skipped_visits = self.fix_substitution_skipped_visits.saturating_add(other.fix_substitution_skipped_visits);
-        self.fix_substitution_admitted = self.fix_substitution_admitted.saturating_add(other.fix_substitution_admitted);
-        self.fix_substitution_oversize = self.fix_substitution_oversize.saturating_add(other.fix_substitution_oversize);
+        self.natural_program_steps = self
+            .natural_program_steps
+            .saturating_add(other.natural_program_steps);
+        self.natural_program_hits = self
+            .natural_program_hits
+            .saturating_add(other.natural_program_hits);
+        self.structural_guard_checks = self
+            .structural_guard_checks
+            .saturating_add(other.structural_guard_checks);
+        self.structural_guard_reuses = self
+            .structural_guard_reuses
+            .saturating_add(other.structural_guard_reuses);
+        self.fix_substitution_hits = self
+            .fix_substitution_hits
+            .saturating_add(other.fix_substitution_hits);
+        self.fix_substitution_skipped_visits = self
+            .fix_substitution_skipped_visits
+            .saturating_add(other.fix_substitution_skipped_visits);
+        self.fix_substitution_admitted = self
+            .fix_substitution_admitted
+            .saturating_add(other.fix_substitution_admitted);
+        self.fix_substitution_oversize = self
+            .fix_substitution_oversize
+            .saturating_add(other.fix_substitution_oversize);
         self.exact_conversion_entries = self
             .exact_conversion_entries
             .max(other.exact_conversion_entries);
@@ -1135,8 +1206,12 @@ impl LeanUniverseSpecializationStats {
         self.hits = self.hits.saturating_add(other.hits);
         self.misses = self.misses.saturating_add(other.misses);
         self.identity_lookups = self.identity_lookups.saturating_add(other.identity_lookups);
-        self.instantiation_steps = self.instantiation_steps.saturating_add(other.instantiation_steps);
-        self.instantiation_failures = self.instantiation_failures.saturating_add(other.instantiation_failures);
+        self.instantiation_steps = self
+            .instantiation_steps
+            .saturating_add(other.instantiation_steps);
+        self.instantiation_failures = self
+            .instantiation_failures
+            .saturating_add(other.instantiation_failures);
         self.observe_cache(other.peak_entries, other.peak_cached_steps);
     }
 }
@@ -1164,7 +1239,9 @@ impl LeanNaturalComparisonStats {
     fn add(&mut self, other: Self) {
         self.extended_probes = self.extended_probes.saturating_add(other.extended_probes);
         self.completed_probes = self.completed_probes.saturating_add(other.completed_probes);
-        self.reused_left_operands = self.reused_left_operands.saturating_add(other.reused_left_operands);
+        self.reused_left_operands = self
+            .reused_left_operands
+            .saturating_add(other.reused_left_operands);
         self.extension_steps = self.extension_steps.saturating_add(other.extension_steps);
     }
 }
@@ -1201,10 +1278,12 @@ impl LeanComposedKeyRejections {
         self.shape_slots = self.shape_slots.saturating_add(other.shape_slots);
         self.fixpoint_shapes = self.fixpoint_shapes.saturating_add(other.fixpoint_shapes);
         self.quotient_types = self.quotient_types.saturating_add(other.quotient_types);
-        self.local_dependency_graphs =
-            self.local_dependency_graphs.saturating_add(other.local_dependency_graphs);
-        self.local_dependency_slots =
-            self.local_dependency_slots.saturating_add(other.local_dependency_slots);
+        self.local_dependency_graphs = self
+            .local_dependency_graphs
+            .saturating_add(other.local_dependency_graphs);
+        self.local_dependency_slots = self
+            .local_dependency_slots
+            .saturating_add(other.local_dependency_slots);
         self.missing_local = self.missing_local.saturating_add(other.missing_local);
     }
 }
@@ -1283,12 +1362,16 @@ impl LeanJudgmentKeyStats {
         self.local_type_exhaustions = self
             .local_type_exhaustions
             .saturating_add(other.local_type_exhaustions);
-        self.reused_exhaustions = self.reused_exhaustions.saturating_add(other.reused_exhaustions);
+        self.reused_exhaustions = self
+            .reused_exhaustions
+            .saturating_add(other.reused_exhaustions);
         self.skipped_visits = self.skipped_visits.saturating_add(other.skipped_visits);
         self.filtered = self.filtered.saturating_add(other.filtered);
         self.candidate_checks = self.candidate_checks.saturating_add(other.candidate_checks);
         self.candidate_visits = self.candidate_visits.saturating_add(other.candidate_visits);
-        self.composed_dependency_hits = self.composed_dependency_hits.saturating_add(other.composed_dependency_hits);
+        self.composed_dependency_hits = self
+            .composed_dependency_hits
+            .saturating_add(other.composed_dependency_hits);
         self.composed_hits_across_scopes = self
             .composed_hits_across_scopes
             .saturating_add(other.composed_hits_across_scopes);
@@ -1299,23 +1382,51 @@ impl LeanJudgmentKeyStats {
             .composed_binder_hits
             .saturating_add(other.composed_binder_hits);
         self.composed_nodes = self.composed_nodes.saturating_add(other.composed_nodes);
-        (self.composed_peak_shape_nodes, self.composed_shape_node_limit_at_peak) =
-            (self.composed_peak_shape_nodes, self.composed_shape_node_limit_at_peak)
-                .max((other.composed_peak_shape_nodes, other.composed_shape_node_limit_at_peak));
-        (self.composed_peak_shape_slots, self.composed_shape_slot_limit_at_peak) =
-            (self.composed_peak_shape_slots, self.composed_shape_slot_limit_at_peak)
-                .max((other.composed_peak_shape_slots, other.composed_shape_slot_limit_at_peak));
-        (self.composed_peak_application_entries, self.composed_application_limit_at_peak) =
-            (self.composed_peak_application_entries, self.composed_application_limit_at_peak)
-                .max((other.composed_peak_application_entries, other.composed_application_limit_at_peak));
+        (
+            self.composed_peak_shape_nodes,
+            self.composed_shape_node_limit_at_peak,
+        ) = (
+            self.composed_peak_shape_nodes,
+            self.composed_shape_node_limit_at_peak,
+        )
+            .max((
+                other.composed_peak_shape_nodes,
+                other.composed_shape_node_limit_at_peak,
+            ));
+        (
+            self.composed_peak_shape_slots,
+            self.composed_shape_slot_limit_at_peak,
+        ) = (
+            self.composed_peak_shape_slots,
+            self.composed_shape_slot_limit_at_peak,
+        )
+            .max((
+                other.composed_peak_shape_slots,
+                other.composed_shape_slot_limit_at_peak,
+            ));
+        (
+            self.composed_peak_application_entries,
+            self.composed_application_limit_at_peak,
+        ) = (
+            self.composed_peak_application_entries,
+            self.composed_application_limit_at_peak,
+        )
+            .max((
+                other.composed_peak_application_entries,
+                other.composed_application_limit_at_peak,
+            ));
         self.composed_application_memo_sweeps = self
             .composed_application_memo_sweeps
             .saturating_add(other.composed_application_memo_sweeps);
         (self.composed_entries, self.composed_entry_limit_at_peak) =
             (self.composed_entries, self.composed_entry_limit_at_peak)
                 .max((other.composed_entries, other.composed_entry_limit_at_peak));
-        self.composed_recent_entries = self.composed_recent_entries.max(other.composed_recent_entries);
-        self.composed_recent_hits = self.composed_recent_hits.saturating_add(other.composed_recent_hits);
+        self.composed_recent_entries = self
+            .composed_recent_entries
+            .max(other.composed_recent_entries);
+        self.composed_recent_hits = self
+            .composed_recent_hits
+            .saturating_add(other.composed_recent_hits);
         self.composed_recent_evictions = self
             .composed_recent_evictions
             .saturating_add(other.composed_recent_evictions);
@@ -1351,7 +1462,8 @@ impl LeanConversionProbeStats {
         } else {
             self.inclusive_inconclusive_steps =
                 self.inclusive_inconclusive_steps.saturating_add(steps);
-            self.exclusive_inconclusive_steps = self.exclusive_inconclusive_steps.saturating_add(exclusive);
+            self.exclusive_inconclusive_steps =
+                self.exclusive_inconclusive_steps.saturating_add(exclusive);
         }
     }
 
@@ -1364,9 +1476,11 @@ impl LeanConversionProbeStats {
         self.inclusive_inconclusive_steps = self
             .inclusive_inconclusive_steps
             .saturating_add(other.inclusive_inconclusive_steps);
-        self.exclusive_success_steps = self.exclusive_success_steps
+        self.exclusive_success_steps = self
+            .exclusive_success_steps
             .saturating_add(other.exclusive_success_steps);
-        self.exclusive_inconclusive_steps = self.exclusive_inconclusive_steps
+        self.exclusive_inconclusive_steps = self
+            .exclusive_inconclusive_steps
             .saturating_add(other.exclusive_inconclusive_steps);
     }
 }
@@ -1396,7 +1510,8 @@ impl LeanConversionProbes {
         self.global_congruence.add(other.global_congruence);
         self.projections.add(other.projections);
         self.projected_recursors.add(other.projected_recursors);
-        self.projected_natural_heads.add(other.projected_natural_heads);
+        self.projected_natural_heads
+            .add(other.projected_natural_heads);
         self.aliases.add(other.aliases);
         self.priority_delta_successes += other.priority_delta_successes;
         self.deep_applications.add(other.deep_applications);
@@ -1522,1015 +1637,7 @@ pub(super) struct CacheTracker {
     exclusive_patterns: Vec<RetainedPattern>,
 }
 
-impl CacheTracker {
-    pub(super) fn record_head_work(
-        &mut self,
-        kind: HeadWorkKind,
-        steps: usize,
-        left: &Expr,
-        right: Option<&Expr>,
-    ) {
-        let summary = self.stats.head_work.get_mut(kind);
-        if steps < 8 {
-            summary.small_call_steps = summary.small_call_steps.saturating_add(steps);
-            return;
-        }
-        let key = HeadWorkKey {
-            kind,
-            left: LeanConversionOperand::of(left).head,
-            right: right.map(|term| LeanConversionOperand::of(term).head),
-        };
-        let at_capacity = self.head_work.len() >= HEAD_WORK_CAPACITY;
-        let total = match self.head_work.entry(key) {
-            Entry::Occupied(entry) => entry.into_mut(),
-            Entry::Vacant(entry) if !at_capacity => entry.insert(HeadWorkTotal::default()),
-            Entry::Vacant(_) => {
-                summary.capacity_omitted_steps = summary.capacity_omitted_steps.saturating_add(steps);
-                return;
-            }
-        };
-        total.steps = total.steps.saturating_add(steps);
-        total.calls += 1;
-        summary.tracked_steps = summary.tracked_steps.saturating_add(steps);
-    }
-
-    pub(super) fn checking_fuel_returned(
-        &mut self,
-        call: LeanCheckingFuelCall,
-        steps: usize,
-        checking_step_limit: usize,
-        context: &KernelContext,
-        operands: &[&Expr],
-    ) {
-        let frame = || {
-            let mut heads = [None; 2];
-            for (head, term) in heads.iter_mut().zip(operands) {
-                *head = Some(LeanConversionOperand::of(term));
-            }
-            LeanCheckingFuelFrame {
-                call,
-                local_bindings: context.len(),
-                operands: heads,
-            }
-        };
-        if let Some(trace) = &mut self.pending_checking_fuel_trace
-            && trace.steps == steps
-            && trace.checking_step_limit == checking_step_limit
-        {
-            trace.propagated_calls += 1;
-            if trace.propagated_calls.is_power_of_two()
-                && let Some(sample) =
-                    trace.callers.get_mut(trace.propagated_calls.trailing_zeros() as usize)
-            {
-                *sample = Some(frame());
-            }
-        } else {
-            self.pending_checking_fuel_trace = Some(LeanCheckingFuelTrace {
-                attempt: 0,
-                steps,
-                checking_step_limit,
-                leaf: frame(),
-                propagated_calls: 0,
-                callers: [None; 9],
-            });
-        }
-    }
-
-    pub(super) fn finish_checking_attempt(&mut self, attempt: usize, exhausted: bool) {
-        let trace = self.pending_checking_fuel_trace.take();
-        if exhausted && let Some(mut trace) = trace {
-            trace.attempt = attempt;
-            self.stats.last_checking_fuel_trace = Some(trace);
-        }
-    }
-
-    pub(super) fn conversion_probe_steps(&self) -> usize {
-        self.exclusive_conversion_probe_steps
-    }
-
-    pub(super) fn conversion_probe_finished(
-        &mut self,
-        started: usize,
-        select: impl FnOnce(&mut LeanConversionProbes) -> &mut LeanConversionProbeStats,
-        steps: usize,
-        success: bool,
-    ) {
-        let nested = self.exclusive_conversion_probe_steps - started;
-        let exclusive = steps.saturating_sub(nested);
-        self.exclusive_conversion_probe_steps =
-            self.exclusive_conversion_probe_steps.saturating_add(exclusive);
-        select(&mut self.stats.conversion_probes).record(steps, exclusive, success);
-    }
-
-    pub(super) fn begin_normalization_miss(&mut self) -> usize {
-        std::mem::take(&mut self.nested_normalization_miss_steps)
-    }
-
-    pub(super) fn normalization_miss<'a>(
-        &mut self,
-        steps: usize,
-        enclosing_nested_steps: usize,
-        succeeded: bool,
-        context: &KernelContext,
-        term: &Expr,
-        operands: impl FnOnce() -> Option<MissOperands<'a>>,
-    ) {
-        let exclusive_steps = steps.saturating_sub(self.nested_normalization_miss_steps);
-        self.nested_normalization_miss_steps = enclosing_nested_steps.saturating_add(steps);
-        self.record_head_work(HeadWorkKind::Normalization, exclusive_steps, term, None);
-        let MissOutcome::Repeated {
-            first_success_steps: Some(first_success_steps),
-            structurally_keyed,
-            ..
-        } = self.miss(
-            CacheKind::Normalization, steps, succeeded, context.judgment_scope.as_ref(), operands,
-        ) else {
-            return;
-        };
-        let retained = &mut self.stats.largest_normalization_repeat_after_success;
-        if retained.is_none_or(|prior| prior.rank() < (exclusive_steps, steps)) {
-            *retained = Some(LeanRepeatedNormalization {
-                steps,
-                exclusive_steps,
-                first_success_steps,
-                local_bindings: context.len(),
-                term: LeanConversionOperand::of(term),
-                structurally_keyed,
-                succeeded,
-            });
-        }
-    }
-
-    pub(super) fn conversion_depth_exhausted(
-        &mut self,
-        in_worklist: bool,
-        steps: usize,
-        context: &KernelContext,
-        operands: [&Expr; 2],
-    ) {
-        self.stats.conversion_depth.record(in_worklist, steps, context, operands);
-        self.next_outside_depth_caller = (!in_worklist).then_some(1);
-    }
-
-    pub(super) fn conversion_depth_propagated(
-        &mut self,
-        depth: usize,
-        steps: usize,
-        context: &KernelContext,
-        operands: [&Expr; 2],
-    ) {
-        if self.next_outside_depth_caller != Some(depth) {
-            return;
-        }
-        let trace = self.stats.conversion_depth.last_outside_worklist_trace.as_mut()
-            .expect("outside-worklist depth exhaustion");
-        trace.propagated_calls = depth;
-        self.next_outside_depth_caller = depth.checked_add(1);
-        if depth.is_power_of_two()
-            && let Some(sample) = trace.callers.get_mut(depth.trailing_zeros() as usize)
-        {
-            *sample = Some(LeanConversionDepthSample::of(steps, context, operands));
-        }
-    }
-
-    pub(super) fn normalization_depth_exhausted(
-        &mut self,
-        steps: usize,
-        context: &KernelContext,
-        term: &Expr,
-        call: LeanNormalizationCall,
-    ) {
-        self.stats.normalization_depth_exhaustions =
-            self.stats.normalization_depth_exhaustions.saturating_add(1);
-        self.stats.last_normalization_depth_trace = Some(LeanNormalizationDepthTrace {
-            steps,
-            leaf: LeanNormalizationDepthFrame::of(context, term, call),
-            propagated_calls: 0,
-            calls_by_kind: LeanNormalizationDepthCalls::default(),
-            callers: [None; 10],
-        });
-        self.next_normalization_depth_caller = Some(1);
-    }
-
-    pub(super) fn normalization_depth_pending(&self, depth: usize) -> bool {
-        self.next_normalization_depth_caller == Some(depth)
-    }
-
-    pub(super) fn normalization_depth_returned(
-        &mut self,
-        depth: usize,
-        steps: usize,
-        failed: bool,
-        context: &KernelContext,
-        term: &Expr,
-        call: LeanNormalizationCall,
-    ) {
-        let trace = self.stats.last_normalization_depth_trace.as_mut()
-            .expect("normalization depth exhaustion");
-        if !failed || trace.steps != steps {
-            self.next_normalization_depth_caller = None;
-            return;
-        }
-        trace.propagated_calls = depth;
-        trace.calls_by_kind.record(call);
-        self.next_normalization_depth_caller = depth.checked_add(1);
-        if depth.is_power_of_two()
-            && let Some(sample) = trace.callers.get_mut(depth.trailing_zeros() as usize)
-        {
-            *sample = Some(LeanNormalizationDepthFrame::of(context, term, call));
-        }
-    }
-
-    pub(super) fn sample_checking_admission(
-        &mut self,
-        admission: CheckingAdmission,
-        signature: u64,
-        term: &Expr,
-        ty: &Expr,
-        context: &KernelContext,
-        steps: usize,
-    ) {
-        const MAX_SAMPLES: usize = 8192;
-        const MAX_SHADOW_NODES: usize = 32_768;
-        const MAX_VISITS: usize = 262_144;
-        const MAX_VISITS_PER_SAMPLE: usize = 768;
-
-        let signature_mask = match admission {
-            CheckingAdmission::Blocked => 31,
-            CheckingAdmission::Recent => 127,
-        };
-        if signature & signature_mask != 0 {
-            return;
-        }
-        let (stats, shadow) = match admission {
-            CheckingAdmission::Blocked => (
-                &mut self.stats.checking_admission_sample,
-                &mut self.checking_admission_shadow,
-            ),
-            CheckingAdmission::Recent => (
-                &mut self.stats.recent_checking_admission_sample,
-                &mut self.recent_checking_admission_shadow,
-            ),
-        };
-        let shadow = shadow.get_or_insert_with(Box::default);
-        let allowance = MAX_VISITS_PER_SAMPLE
-            .min(MAX_VISITS.saturating_sub(stats.encoding_visits))
-            .min(MAX_SHADOW_NODES.saturating_sub(shadow.canonical.shape_nodes().0));
-        if stats.sampled == MAX_SAMPLES || allowance == 0 {
-            stats.omitted_at_sampling_limit += 1;
-            return;
-        }
-
-        stats.sampled += 1;
-        let scope = context.judgment_scope.as_ref();
-        if scope.is_none() && !context.is_empty() {
-            stats.unknown_scope += 1;
-            return;
-        }
-
-        let mut scan = Scan::new(allowance);
-        let mut imports = Vec::new();
-        let key = shadow.canonical.encode_with_imports(term, ty, context, &mut scan, &mut imports);
-        stats.encoding_visits += allowance - scan.remaining;
-        let Some(key) = key else {
-            stats.encoding_rejections += 1;
-            return;
-        };
-
-        stats.encoded += 1;
-        let origins = shadow.seen.entry(key).or_default();
-        let first = origins.is_empty();
-        let origin = CheckingOriginKey {
-            scope: scope.map(Arc::as_ptr),
-            imports,
-        };
-        match origins.entry(origin) {
-            Entry::Occupied(_) => {
-                stats.same_origin_repeats += 1;
-                stats.inclusive_same_origin_repeat_steps =
-                    stats.inclusive_same_origin_repeat_steps.saturating_add(steps);
-                if stats.largest_same_origin_repeat.is_none_or(|previous| previous.steps < steps) {
-                    stats.largest_same_origin_repeat = Some(LeanCheckingAdmissionRepeat {
-                        steps,
-                        local_bindings: context.len(),
-                        term: LeanConversionOperand::of(term),
-                        expected_type: LeanConversionOperand::of(ty),
-                    });
-                }
-            }
-            Entry::Vacant(entry) => {
-                entry.insert(scope.map(Arc::downgrade));
-                stats.distinct_judgments += usize::from(first);
-                stats.other_origins += usize::from(!first);
-            }
-        }
-    }
-
-    pub(super) fn snapshot(&self) -> LeanReplayCacheStats {
-        let mut stats = self.stats;
-        stats.attempts = 1;
-        for (key, total) in &self.head_work {
-            stats.head_work.get_mut(key.kind).retain(LeanHeadWorkSample {
-                left: key.left,
-                right: key.right,
-                attempt: 1,
-                calls: total.calls,
-                steps: total.steps,
-            });
-        }
-        for retained in &self.patterns {
-            stats.retain_pattern(retained.sample, PatternCost::Inclusive);
-        }
-        for retained in &self.exclusive_patterns {
-            stats.retain_pattern(retained.sample, PatternCost::Exclusive);
-        }
-        stats
-    }
-
-    fn sample_slot(
-        patterns: &[RetainedPattern],
-        id: usize,
-        total: usize,
-        cost: PatternCost,
-    ) -> Option<usize> {
-        if total == 0 {
-            return None;
-        }
-        if let Some(index) = patterns.iter().position(|entry| entry.sample.pattern == id) {
-            return Some(index);
-        }
-        if patterns.len() < CONVERSION_PATTERN_CAPACITY {
-            return Some(patterns.len());
-        }
-        let (index, lowest) = patterns
-            .iter()
-            .enumerate()
-            .min_by_key(|(_, entry)| cost.rank(&entry.sample))
-            .expect("full conversion sample list");
-        (total > cost.steps(&lowest.sample)).then_some(index)
-    }
-
-    fn record_pattern(
-        &mut self,
-        key: MissKey,
-        work: ConversionWork,
-        succeeded: bool,
-        previously_succeeded: bool,
-        describe: impl FnOnce() -> (usize, [LeanConversionOperand; 2]),
-    ) {
-        let ConversionWork {
-            steps,
-            exclusive_steps,
-            finished_at,
-            ..
-        } = work;
-        let history = self
-            .misses
-            .get_mut(&key)
-            .expect("observed conversion history");
-        let progress = &mut history.pattern;
-        if progress.repeats == 0 {
-            progress.first_repeat_finished_at = finished_at;
-        }
-        progress.repeats += 1;
-        progress.successful_repeats += usize::from(succeeded);
-        if previously_succeeded {
-            progress.repeats_after_success += 1;
-            progress.inclusive_steps_after_success =
-                progress.inclusive_steps_after_success.saturating_add(steps);
-            progress.exclusive_steps_after_success = progress
-                .exclusive_steps_after_success
-                .saturating_add(exclusive_steps);
-        }
-        progress.inclusive_steps = progress.inclusive_steps.saturating_add(steps);
-        progress.exclusive_steps = progress.exclusive_steps.saturating_add(exclusive_steps);
-        progress.largest_steps = progress.largest_steps.max(steps);
-        let update = |sample: &mut LeanRepeatedConversionPattern| {
-            sample.repeats = progress.repeats;
-            sample.successful_repeats = progress.successful_repeats;
-            sample.repeats_after_success = progress.repeats_after_success;
-            sample.inclusive_steps_after_success = progress.inclusive_steps_after_success;
-            sample.first_success_steps = history.first_success_steps;
-            sample.inclusive_steps = progress.inclusive_steps;
-            sample.exclusive_steps = progress.exclusive_steps;
-            sample.exclusive_steps_after_success = progress.exclusive_steps_after_success;
-            sample.largest_steps = progress.largest_steps;
-            sample.last_repeat_finished_at = finished_at;
-        };
-        let inclusive = Self::sample_slot(
-            &self.patterns,
-            history.id,
-            progress.inclusive_steps,
-            PatternCost::Inclusive,
-        );
-        let exclusive = Self::sample_slot(
-            &self.exclusive_patterns,
-            history.id,
-            progress.exclusive_steps,
-            PatternCost::Exclusive,
-        );
-        if inclusive.is_none() && exclusive.is_none() {
-            return;
-        }
-        let mut retained = self.patterns.iter().chain(&self.exclusive_patterns);
-        let mut sample = if let Some(existing) = retained
-            .clone()
-            .find(|entry| entry.sample.pattern == history.id)
-        {
-            existing.sample
-        } else {
-            let scope = retained
-                .find(|entry| entry.scope_identity.ptr_eq(&history._scope))
-                .map(|entry| entry.sample.scope)
-                .unwrap_or_else(|| {
-                    self.next_scope_id += 1;
-                    self.next_scope_id
-                });
-            let (local_bindings, operands) = describe();
-            LeanRepeatedConversionPattern {
-                attempt: 1,
-                scope,
-                pattern: history.id,
-                repeats: 0,
-                successful_repeats: 0,
-                repeats_after_success: 0,
-                inclusive_steps_after_success: 0,
-                inclusive_steps: 0,
-                exclusive_steps: 0,
-                exclusive_steps_after_success: 0,
-                largest_steps: 0,
-                first_repeat_finished_at: progress.first_repeat_finished_at,
-                last_repeat_finished_at: 0,
-                first_success_steps: None,
-                by_type: key.0 == CacheKind::ConversionByType,
-                structurally_keyed: matches!(key.2, OperandKey::Shapes(_)),
-                local_bindings,
-                operands,
-            }
-        };
-        update(&mut sample);
-        for (patterns, index) in [
-            (&mut self.patterns, inclusive),
-            (&mut self.exclusive_patterns, exclusive),
-        ] {
-            if let Some(index) = index {
-                let retained = RetainedPattern {
-                    sample,
-                    scope_identity: history._scope.clone(),
-                };
-                if index == patterns.len() {
-                    patterns.push(retained);
-                } else {
-                    patterns[index] = retained;
-                }
-            }
-        }
-    }
-
-    pub(super) fn hit(&mut self, kind: CacheKind, structural: bool) {
-        let activity = kind.activity(&mut self.stats);
-        activity.hits += 1;
-        activity.structural_hits += usize::from(structural);
-    }
-
-    pub(super) fn miss<'a>(
-        &mut self,
-        kind: CacheKind,
-        steps: usize,
-        successful: bool,
-        scope: Option<&Arc<u8>>,
-        operands: impl FnOnce() -> Option<MissOperands<'a>>,
-    ) -> MissOutcome {
-        let activity = kind.activity(&mut self.stats);
-        activity.misses += 1;
-        activity.inclusive_miss_steps = activity.inclusive_miss_steps.saturating_add(steps);
-        if steps < MIN_TRACKED_COST {
-            return MissOutcome::Unmatched;
-        }
-        let Some(scope) = scope else {
-            activity.expensive_misses_without_scope += 1;
-            activity.inclusive_miss_steps_without_scope = activity
-                .inclusive_miss_steps_without_scope
-                .saturating_add(steps);
-            return MissOutcome::Unmatched;
-        };
-        let Some(operands) = operands() else {
-            activity.expensive_misses_without_operands += 1;
-            activity.inclusive_miss_steps_without_operands = activity
-                .inclusive_miss_steps_without_operands
-                .saturating_add(steps);
-            return MissOutcome::Unmatched;
-        };
-        let key = (kind, Arc::as_ptr(scope), operands.key());
-        activity.keyed_misses += 1;
-        if let Some(previous) = self.misses.get_mut(&key) {
-            let first_success_steps = previous.first_success_steps;
-            let previously_succeeded = first_success_steps.is_some();
-            if previously_succeeded {
-                activity.misses_after_success += 1;
-                activity.inclusive_miss_steps_after_success = activity
-                    .inclusive_miss_steps_after_success
-                    .saturating_add(steps);
-                activity.largest_miss_after_success =
-                    activity.largest_miss_after_success.max(steps);
-            }
-            if successful {
-                previous.first_success_steps.get_or_insert(steps);
-            }
-            activity.repeated_misses += 1;
-            activity.inclusive_repeated_miss_steps =
-                activity.inclusive_repeated_miss_steps.saturating_add(steps);
-            if successful {
-                activity.successful_repeats += 1;
-                activity.inclusive_successful_repeat_steps = activity
-                    .inclusive_successful_repeat_steps
-                    .saturating_add(steps);
-            }
-            return MissOutcome::Repeated {
-                key,
-                first_success_steps,
-                structurally_keyed: matches!(key.2, OperandKey::Shapes(_)),
-            };
-        }
-        if self.misses.len() == MISS_HISTORY_CAPACITY {
-            let oldest = self
-                .miss_order
-                .pop_front()
-                .expect("full cache miss history");
-            let evicted = self.misses.remove(&oldest).expect("queued miss history entry");
-            let activity = oldest.0.activity(&mut self.stats);
-            activity.history_evictions += 1;
-            activity.successful_history_evictions +=
-                usize::from(evicted.first_success_steps.is_some());
-        }
-        self.miss_order.push_back(key);
-        self.next_history_id += 1;
-        self.misses.insert(
-            key,
-            operands.history(self.next_history_id, scope, successful.then_some(steps)),
-        );
-        MissOutcome::Unmatched
-    }
-
-    pub(super) fn conversion_miss<'a>(
-        &mut self,
-        kind: CacheKind,
-        work: ConversionWork,
-        succeeded: bool,
-        context: &KernelContext,
-        terms: [&Expr; 2],
-        operands: impl FnOnce() -> Option<MissOperands<'a>>,
-    ) {
-        let ConversionWork {
-            steps,
-            exclusive_steps,
-            finished_at,
-            exact_entries,
-        } = work;
-        let work_kind = if matches!(kind, CacheKind::ConversionByType) {
-            HeadWorkKind::ConversionByType
-        } else {
-            HeadWorkKind::Conversion
-        };
-        self.record_head_work(work_kind, exclusive_steps, terms[0], Some(terms[1]));
-        self.stats.conversion_miss_exclusive_steps = self
-            .stats
-            .conversion_miss_exclusive_steps
-            .saturating_add(exclusive_steps);
-        let MissOutcome::Repeated {
-            key,
-            first_success_steps,
-            structurally_keyed,
-        } = self.miss(
-            kind,
-            steps,
-            succeeded,
-            context.judgment_scope.as_ref(),
-            operands,
-        )
-        else {
-            return;
-        };
-        let previously_succeeded = first_success_steps.is_some();
-        self.stats.conversion_repeat_exclusive_steps = self
-            .stats
-            .conversion_repeat_exclusive_steps
-            .saturating_add(exclusive_steps);
-        if previously_succeeded {
-            self.stats.conversion_repeat_after_success_exclusive_steps = self
-                .stats
-                .conversion_repeat_after_success_exclusive_steps
-                .saturating_add(exclusive_steps);
-        }
-        self.record_pattern(key, work, succeeded, previously_succeeded, || {
-            (context.len(), terms.map(LeanConversionOperand::of))
-        });
-        if self
-            .stats
-            .largest_conversion_repeat
-            .is_some_and(|sample| sample.steps >= steps)
-            && (!previously_succeeded
-                || self
-                    .stats
-                    .largest_conversion_repeat_after_success
-                    .is_some_and(|sample| sample.steps >= steps))
-        {
-            return;
-        }
-        let sample = LeanRepeatedConversion {
-            steps,
-            finished_at,
-            previously_succeeded,
-            exact_entries,
-            first_success_steps,
-            structurally_keyed,
-            succeeded,
-            by_type: kind == CacheKind::ConversionByType,
-            local_bindings: context.len(),
-            operands: terms.map(LeanConversionOperand::of),
-        };
-        LeanRepeatedConversion::retain_largest(&mut self.stats.largest_conversion_repeat, sample);
-        if previously_succeeded {
-            LeanRepeatedConversion::retain_largest(
-                &mut self.stats.largest_conversion_repeat_after_success,
-                sample,
-            );
-        }
-    }
-}
+mod tracker;
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn head_work_attributes_cost_and_keeps_attempts_separate() {
-        let mut first = CacheTracker::default();
-        let left = Expr::Var(1);
-        let right = |field| Expr::Project(Box::new(Expr::Var(2)), field);
-        for field in 0..HEAD_WORK_CAPACITY {
-            first.record_head_work(HeadWorkKind::Conversion, 8, &left, Some(&right(field)));
-        }
-        first.record_head_work(HeadWorkKind::Conversion, 9, &left, Some(&right(0)));
-        first.record_head_work(HeadWorkKind::Conversion, 10, &left, Some(&right(HEAD_WORK_CAPACITY)));
-        first.record_head_work(HeadWorkKind::Conversion, 7, &left, Some(&right(0)));
-
-        let mut second = CacheTracker::default();
-        second.record_head_work(HeadWorkKind::Conversion, 21, &left, Some(&right(0)));
-        second.record_head_work(HeadWorkKind::SyntaxSuccess, 24, &left, Some(&right(0)));
-
-        let mut stats = first.snapshot();
-        stats.add(second.snapshot());
-        let conversion = stats.head_work.conversion;
-        assert_eq!(conversion.tracked_steps, HEAD_WORK_CAPACITY * 8 + 9 + 21);
-        assert_eq!(conversion.capacity_omitted_steps, 10);
-        assert_eq!(conversion.small_call_steps, 7);
-        assert_eq!(
-            [conversion.samples[0], conversion.samples[1]].map(|sample| {
-                let sample = sample.unwrap();
-                assert_eq!(sample.left, LeanConversionHead::Local);
-                assert_eq!(sample.right, Some(LeanConversionHead::Projection { field: 0 }));
-                (sample.attempt, sample.calls, sample.steps)
-            }),
-            [(2, 1, 21), (1, 2, 17)],
-        );
-        assert_eq!(stats.head_work.syntax_success.tracked_steps, 24);
-        assert_eq!(stats.head_work.syntax_success.samples[0].unwrap().attempt, 2);
-    }
-
-    #[test]
-    fn conversion_probe_cost_counts_nested_work_only_once() {
-        let mut tracker = CacheTracker::default();
-        let outer = tracker.conversion_probe_steps();
-        let middle = tracker.conversion_probe_steps();
-        let inner = tracker.conversion_probe_steps();
-        tracker.conversion_probe_finished(inner, |probes| &mut probes.by_type, 30, true);
-        tracker.conversion_probe_finished(
-            middle, |probes| &mut probes.global_congruence, 80, false,
-        );
-        tracker.conversion_probe_finished(outer, |probes| &mut probes.paired_beta, 120, true);
-
-        let probes = tracker.stats.conversion_probes;
-        assert_eq!(probes.by_type.inclusive_success_steps, 30);
-        assert_eq!(probes.by_type.exclusive_success_steps, 30);
-        assert_eq!(probes.global_congruence.inclusive_inconclusive_steps, 80);
-        assert_eq!(probes.global_congruence.exclusive_inconclusive_steps, 50);
-        assert_eq!(probes.paired_beta.inclusive_success_steps, 120);
-        assert_eq!(probes.paired_beta.exclusive_success_steps, 40);
-        assert_eq!(tracker.conversion_probe_steps(), 120);
-    }
-
-    #[test]
-    fn miss_history_evictions_are_counted_for_the_evicted_operation() {
-        let mut tracker = CacheTracker::default();
-        let scope = Arc::new(0);
-        let miss = |tracker: &mut CacheTracker, kind, shape, success| {
-            tracker.miss(kind, MIN_TRACKED_COST, success, Some(&scope), || {
-                Some(MissOperands::Shapes([shape, 0]))
-            })
-        };
-        miss(&mut tracker, CacheKind::Conversion, 0, true);
-        miss(&mut tracker, CacheKind::Inference, 0, false);
-        for shape in 0..(MISS_HISTORY_CAPACITY - 2) as u32 {
-            miss(&mut tracker, CacheKind::Checking, shape, true);
-        }
-        assert_eq!(tracker.snapshot().conversion.history_evictions, 0);
-
-        miss(&mut tracker, CacheKind::Normalization, 0, true);
-        assert!(matches!(
-            miss(&mut tracker, CacheKind::Conversion, 0, true),
-            MissOutcome::Unmatched
-        ));
-
-        let mut stats = tracker.snapshot();
-        assert_eq!(stats.conversion.history_evictions, 1);
-        assert_eq!(stats.conversion.successful_history_evictions, 1);
-        assert_eq!(stats.inference.history_evictions, 1);
-        assert_eq!(stats.inference.successful_history_evictions, 0);
-        assert_eq!(stats.weak_head_normalization.history_evictions, 0);
-        stats.add(tracker.snapshot());
-        assert_eq!(stats.conversion.history_evictions, 2);
-        assert_eq!(stats.conversion.successful_history_evictions, 2);
-    }
-
-    #[test]
-    fn normalization_sample_excludes_nested_misses_and_requires_the_same_scope() {
-        use crate::lowering::proofs::kernel::{Sort, apply};
-        let sort = Expr::Sort(Sort::Prop);
-        let term = apply(sort.clone(), sort);
-        let mut tracker = CacheTracker::default();
-        let mut first = KernelContext::new();
-        first.judgment_scope = Some(Arc::new(0));
-        let mut other = KernelContext::new();
-        other.judgment_scope = Some(Arc::new(0));
-        let observe = |tracker: &mut CacheTracker, context, steps, child_steps| {
-            let enclosing = tracker.begin_normalization_miss();
-            if child_steps > 0 {
-                let enclosing = tracker.begin_normalization_miss();
-                tracker.normalization_miss(child_steps, enclosing, false, context, &term, || None);
-            }
-            tracker.normalization_miss(steps, enclosing, true, context, &term,
-                || Some(MissOperands::Shapes([7, 0])));
-        };
-        observe(&mut tracker, &first, 200, 0);
-        observe(&mut tracker, &other, 400, 0);
-        assert!(tracker.snapshot().largest_normalization_repeat_after_success.is_none());
-        observe(&mut tracker, &first, 300, 80);
-        let sample = tracker.snapshot().largest_normalization_repeat_after_success.unwrap();
-        assert_eq!((sample.steps, sample.exclusive_steps, sample.first_success_steps), (300, 220, 200));
-    }
-
-    #[test]
-    fn checking_admission_samples_use_exact_scope_and_original_imports() {
-        use crate::lowering::proofs::kernel::{Level, Sort, apply};
-        let ty = Expr::Sort(Sort::Lean(Level::number(1)));
-        let function = Expr::Global("f".into(), vec![], Arc::new(ty.clone()), None);
-        let term = |id| apply(function.clone(), Expr::Var(id));
-        let mut first = KernelContext::from([(1, ty.clone()), (2, ty.clone())]);
-        let mut second = first.clone();
-        let unknown = first.clone();
-        first.judgment_scope = Some(Arc::new(0));
-        second.judgment_scope = Some(Arc::new(0));
-
-        let mut tracker = CacheTracker::default();
-        tracker.sample_checking_admission(CheckingAdmission::Blocked, 1, &term(1), &ty, &first, 128);
-        tracker.sample_checking_admission(CheckingAdmission::Blocked, 32, &term(1), &ty, &first, 128);
-        tracker.sample_checking_admission(CheckingAdmission::Blocked, 32, &term(1), &ty, &first, 256);
-        tracker.sample_checking_admission(CheckingAdmission::Blocked, 32, &term(2), &ty, &first, 512);
-        tracker.sample_checking_admission(CheckingAdmission::Blocked, 32, &term(1), &ty, &second, 128);
-        tracker.sample_checking_admission(CheckingAdmission::Blocked, 32, &term(1), &ty, &unknown, 128);
-
-        let sample = tracker.snapshot().checking_admission_sample;
-        assert_eq!(sample.sampled, 5);
-        assert_eq!(sample.encoded, 4);
-        assert_eq!(sample.distinct_judgments, 1);
-        assert_eq!(sample.same_origin_repeats, 1);
-        assert_eq!(sample.inclusive_same_origin_repeat_steps, 256);
-        assert_eq!(sample.other_origins, 2);
-        assert_eq!(sample.unknown_scope, 1);
-        tracker.sample_checking_admission(CheckingAdmission::Recent, 128, &term(1), &ty, &first, 128);
-        tracker.sample_checking_admission(CheckingAdmission::Recent, 128, &term(1), &ty, &first, 512);
-        let mut another_let = first.clone();
-        another_let.let_scope = 1;
-        tracker.sample_checking_admission(CheckingAdmission::Recent, 128, &term(1), &ty, &another_let, 256);
-        let snapshot = tracker.snapshot();
-        assert_eq!(snapshot.checking_admission_sample, sample);
-        assert_eq!(snapshot.recent_checking_admission_sample.sampled, 3);
-        assert_eq!(snapshot.recent_checking_admission_sample.same_origin_repeats, 1);
-        assert_eq!(snapshot.recent_checking_admission_sample.distinct_judgments, 2);
-        assert_eq!(snapshot.recent_checking_admission_sample.other_origins, 0);
-        assert_eq!(snapshot.recent_checking_admission_sample.inclusive_same_origin_repeat_steps, 512);
-    }
-
-    #[test]
-    fn repeated_conversion_patterns_keep_scope_history_and_attempts_separate() {
-        let mut tracker = CacheTracker::default();
-        let mut first = KernelContext::new();
-        first.judgment_scope = Some(Arc::new(0));
-        let mut second = KernelContext::new();
-        second.judgment_scope = Some(Arc::new(0));
-        let term = Expr::Var(1);
-        let mut record = |context: &KernelContext, key, steps, finished_at, succeeded| {
-            tracker.conversion_miss(
-                CacheKind::Conversion,
-                ConversionWork {
-                    steps,
-                    exclusive_steps: if key == 1 { 1 } else { steps / 2 },
-                    finished_at,
-                    exact_entries: 2,
-                },
-                succeeded,
-                context,
-                [&term, &term],
-                || Some(MissOperands::Shapes([0, key])),
-            );
-        };
-        record(&first, 1, 300, 300, false);
-        record(&first, 1, 600, 900, true);
-        record(&first, 1, 450, 1350, false);
-        record(&first, 2, 300, 1650, true);
-        record(&first, 2, 800, 2450, true);
-        record(&second, 1, 300, 2750, true);
-        record(&second, 1, 700, 3450, true);
-        let patterns = tracker.snapshot().repeated_conversion_patterns;
-        let [Some(a), Some(b), Some(c), ..] = patterns else {
-            panic!("expected three distinct patterns");
-        };
-        assert_eq!(a.scope, b.scope);
-        assert_ne!(a.scope, c.scope);
-        assert_ne!(a.pattern, b.pattern);
-        assert_eq!(a.repeats, 2);
-        assert_eq!(a.successful_repeats, 1);
-        assert_eq!(a.inclusive_steps, 1050);
-        assert_eq!(a.largest_steps, 600);
-        assert_eq!(a.first_repeat_finished_at, 900);
-        assert_eq!(a.last_repeat_finished_at, 1350);
-        assert_eq!(a.first_success_steps, Some(600));
-        assert_eq!(a.repeats_after_success, 1);
-        assert_eq!(a.inclusive_steps_after_success, 450);
-        assert_eq!(a.exclusive_steps, 2);
-        assert_eq!(a.exclusive_steps_after_success, 1);
-
-        let one = tracker.snapshot();
-        let most_exclusive = one.exclusive_repeated_conversion_patterns[0].unwrap();
-        assert_eq!(most_exclusive.pattern, b.pattern);
-        assert_eq!(most_exclusive.scope, b.scope);
-        assert_eq!(most_exclusive.exclusive_steps, 400);
-        let mut merged = LeanReplayCacheStats::default();
-        merged.add(one);
-        merged.add(one);
-        for patterns in [
-            merged.repeated_conversion_patterns,
-            merged.exclusive_repeated_conversion_patterns,
-        ] {
-            assert_eq!(
-                patterns[..2]
-                    .iter()
-                    .flatten()
-                    .map(|sample| sample.attempt)
-                    .collect::<Vec<_>>(),
-                [1, 2]
-            );
-        }
-    }
-
-    #[test]
-    fn repeated_cache_misses_require_the_same_scope_and_operation() {
-        let mut tracker = CacheTracker::default();
-        let scope = Arc::new(0);
-        let other_scope = Arc::new(0);
-        let operands = || Some(MissOperands::Shapes([42, 57]));
-        for (kind, scope, steps) in [
-            (CacheKind::Conversion, Some(&scope), 512),
-            (CacheKind::Conversion, Some(&scope), 600),
-            (CacheKind::Conversion, Some(&other_scope), 800),
-            (CacheKind::ConversionByType, Some(&scope), 900),
-            (CacheKind::Conversion, None, 1000),
-            (CacheKind::Conversion, Some(&scope), 12),
-        ] {
-            tracker.miss(kind, steps, steps != 600, scope, operands);
-        }
-        tracker.miss(CacheKind::Conversion, 1024, false, Some(&scope), || None);
-        let activity = tracker.stats.conversion;
-        assert_eq!(activity.misses, 7);
-        assert_eq!(activity.keyed_misses, 4);
-        assert_eq!(activity.expensive_misses_without_scope, 1);
-        assert_eq!(activity.inclusive_miss_steps_without_scope, 1000);
-        assert_eq!(activity.expensive_misses_without_operands, 1);
-        assert_eq!(activity.inclusive_miss_steps_without_operands, 1024);
-        assert_eq!(activity.repeated_misses, 1);
-        assert_eq!(activity.inclusive_repeated_miss_steps, 600);
-        assert_eq!(activity.successful_repeats, 0);
-        assert_eq!(activity.misses_after_success, 1);
-        assert_eq!(activity.inclusive_miss_steps_after_success, 600);
-
-        tracker.miss(CacheKind::Conversion, 700, true, Some(&scope), operands);
-        let activity = tracker.stats.conversion;
-        assert_eq!(activity.successful_repeats, 1);
-        assert_eq!(activity.inclusive_successful_repeat_steps, 700);
-        assert_eq!(activity.inclusive_repeated_miss_steps, 1300);
-        assert_eq!(activity.misses_after_success, 2);
-        assert_eq!(activity.inclusive_miss_steps_after_success, 1300);
-        assert_eq!(activity.largest_miss_after_success, 700);
-
-        let mut combined = LeanCacheActivity::default();
-        combined.add(activity);
-        combined.add(activity);
-        assert_eq!(combined.expensive_misses_without_scope, 2);
-        assert_eq!(combined.expensive_misses_without_operands, 2);
-        assert_eq!(combined.inclusive_miss_steps_without_scope, 2000);
-        assert_eq!(combined.inclusive_miss_steps_without_operands, 2048);
-    }
-
-    #[test]
-    fn largest_repeat_keeps_the_operand_signature_and_previous_result() {
-        use std::sync::Arc;
-
-        let mut tracker = CacheTracker::default();
-        let mut context = KernelContext::new();
-        context.judgment_scope = Some(Arc::new(0));
-        let head = Expr::Global("lean:42".into(), Vec::new(), Arc::new(Expr::Var(7)), None);
-        let left = Expr::Apply(Arc::new(head), Arc::new(Expr::Var(7)));
-        let right = Expr::Var(7);
-        let operands = || Some(MissOperands::Shapes([1, 2]));
-
-        for (steps, succeeded) in [(200, false), (750, true), (530, false)] {
-            tracker.conversion_miss(
-                CacheKind::Conversion,
-                ConversionWork {
-                    steps,
-                    exclusive_steps: steps / 2,
-                    finished_at: 1000 + steps,
-                    exact_entries: 7,
-                },
-                succeeded,
-                &context,
-                [&left, &right],
-                operands,
-            );
-        }
-        let highest = tracker.stats.largest_conversion_repeat.unwrap();
-        let after_success = tracker
-            .stats
-            .largest_conversion_repeat_after_success
-            .unwrap();
-        assert_eq!(highest.steps, 750);
-        assert_eq!(highest.finished_at, 1750);
-        assert_eq!(highest.exact_entries, 7);
-        assert!(!highest.previously_succeeded);
-        assert_eq!(highest.first_success_steps, None);
-        assert!(highest.structurally_keyed);
-        assert!(highest.succeeded);
-        assert_eq!(after_success.steps, 530);
-        assert!(after_success.previously_succeeded);
-        assert_eq!(after_success.first_success_steps, Some(750));
-        assert!(!after_success.succeeded);
-        assert_eq!(highest.operands[0].arguments, 1);
-        assert_eq!(
-            highest.operands[0].head,
-            LeanConversionHead::Global {
-                name_id: Some(42),
-                transparent: false
-            },
-        );
-        assert_eq!(highest.operands[1].head, LeanConversionHead::Local);
-        assert_eq!(tracker.stats.conversion_miss_exclusive_steps, 740);
-        assert_eq!(tracker.stats.conversion_repeat_exclusive_steps, 640);
-        assert_eq!(
-            tracker.stats.conversion_repeat_after_success_exclusive_steps,
-            265
-        );
-
-        let mut collected = LeanReplayCacheStats::default();
-        collected.add(tracker.stats);
-        assert_eq!(collected.largest_conversion_repeat, Some(highest));
-        assert_eq!(
-            collected.largest_conversion_repeat_after_success,
-            Some(after_success)
-        );
-        collected.add(tracker.stats);
-        assert_eq!(collected.conversion_miss_exclusive_steps, 1480);
-        assert_eq!(collected.conversion_repeat_exclusive_steps, 1280);
-        assert_eq!(collected.conversion_repeat_after_success_exclusive_steps, 530);
-    }
-
-    #[test]
-    fn retry_after_failure_is_counted_only_after_a_positive_result() {
-        let mut tracker = CacheTracker::default();
-        let scope = Arc::new(0);
-        let operands = || Some(MissOperands::Shapes([1, 2]));
-
-        tracker.miss(CacheKind::Conversion, 300, false, Some(&scope), operands);
-        tracker.miss(CacheKind::Conversion, 500, true, Some(&scope), operands);
-        let before = tracker.stats.conversion;
-        assert_eq!(before.successful_repeats, 1);
-        assert_eq!(before.misses_after_success, 0);
-
-        tracker.miss(CacheKind::Conversion, 400, false, Some(&scope), operands);
-        let after = tracker.stats.conversion;
-        assert_eq!(after.successful_repeats, 1);
-        assert_eq!(after.misses_after_success, 1);
-        assert_eq!(after.inclusive_miss_steps_after_success, 400);
-        assert_eq!(after.largest_miss_after_success, 400);
-    }
-}
+mod tests;

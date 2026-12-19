@@ -9,6 +9,58 @@ can compile a small subset to Linux x86-64.
 Learn to write and run Felis programs in
 [The Felis Programming Language](docs/the-felis-programming-language/src/SUMMARY.md).
 
+## Build with Podman or Docker
+
+From this directory on Linux x86-64, use GNU Make and a local container
+engine. The neco-rs image builds the compiler with Rust and includes the standard library
+under `/felis/std`. Each project compiles its sources inside that image.
+Building needs no GPU, model files, host compiler or Cargo cache.
+
+```sh
+make neco-rs
+make neco-sat
+printf 'p cnf 1 1\n1 0\n' | podman run --rm -i localhost/neco-sat:dev
+# SAT prints SAT and returns status 10.
+make all
+make ENGINE=docker all
+```
+
+Use a Docker builder with access to the local image store. The neco-rs image tag is
+passed as the `NECO_RS_IMAGE` build argument. Override `TAG=dev` to keep builds
+separate. Each project directory name is a Make target and image name
+under `localhost/`, with these entry points:
+
+- `finite-model-checking` runs the default mutex example.
+- `neco-sat` reads DIMACS on stdin.
+- `plamo-3-translate-0.8b` builds [plamo-openai](projects/plamo-3-translate-0.8b/OPENAI.md#run-with-rootless-podman).
+- `ray-tracing-in-one-weekend-using-ptx` and
+  `ray-tracing-the-next-week-using-ptx` write PPM to stdout. Pass the
+  NVIDIA device at runtime, for example
+  `podman run --rm --device nvidia.com/gpu=0 localhost/ray-tracing-the-next-week-using-ptx:dev smoke quick > smoke.ppm`.
+  For scenes using Earth, mount the texture read-only at
+  `/projects/ray-tracing-the-next-week-using-ptx/assets/earth.ppm`.
+
+### Check reproducible builds
+
+```sh
+./x test reproducible
+./x test reproducible -- neco-rs
+./x test reproducible -- --engine docker --runs 3 neco-sat plamo-3-translate-0.8b
+```
+
+By default this builds neco-rs and all five projects twice with Podman.
+Use `ENGINE=docker` or `--engine docker` to switch engines. Project names
+after `--` limit the check to those projects and their compiler. Each round
+runs Make with `--no-cache` and fresh local tags, extracts the installed
+executables from stopped containers, and reports their SHA-256 hashes.
+The check exits nonzero if a build or extraction fails or any hash differs
+from the first round. It never runs the binaries and needs no GPU or model.
+
+Keep sources and base images unchanged during the check. This tests binary
+reproducibility on one host. Image metadata and layer digests are outside
+the comparison. The test removes its temporary containers and tags. The
+engine may retain build layers.
+
 ## Repository Layout
 
 - [`website/`](./website/) contains the single-page HTML/CSS site and its

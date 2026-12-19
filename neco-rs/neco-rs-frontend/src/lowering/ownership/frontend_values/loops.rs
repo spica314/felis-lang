@@ -85,15 +85,18 @@ impl Checker<'_> {
         }
         let values = Values::from_bindings(env);
         let mut evaluation = Evaluation::default();
-        let initial = self.frontend_loop_initial(loop_, &values, &mut evaluation);
-        // Widening Unknown with any backedge value leaves it Unknown. This
-        // query only needs the header state; the ordinary checker still
-        // checks the loop body, and result evidence still evaluates its exits.
-        if initial.iter().all(|value| *value == FrontendValue::Unknown) {
-            return initial;
+        loop {
+            evaluation.begin_pass();
+            let initial = self.frontend_loop_initial(loop_, &values, &mut evaluation);
+            // Unknown cannot become more precise by joining a backedge.
+            if initial.iter().all(|value| *value == FrontendValue::Unknown) {
+                return initial;
+            }
+            let (states, _) = self.solve_frontend_loop(loop_, &values, &mut evaluation, initial);
+            if !evaluation.changed {
+                return states;
+            }
         }
-        self.solve_frontend_loop(loop_, &values, &mut evaluation, initial)
-            .0
     }
     pub(super) fn frontend_loop(
         &self,

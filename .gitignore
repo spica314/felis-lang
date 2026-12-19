@@ -6,6 +6,8 @@ target
 .codex
 *.out
 *.core
+*.pyc
+__pycache__/
 
 *.ppm
 *.png

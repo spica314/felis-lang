@@ -69,7 +69,7 @@ impl Emitter<'_> {
         )
     }
     pub(super) fn validate_dependent_inputs(&mut self, key: &Key, values: &[V]) -> Result<()> {
-        let dependencies = self.prepared_functions[key].dependent_inputs.clone();
+        let dependencies = self.prepared_functions[key].policy.dependent_inputs.clone();
         for DependentInput {
             parameter,
             fields,
@@ -94,7 +94,7 @@ impl Emitter<'_> {
                     "dependent field argument requires concrete frontend evidence",
                 ));
             };
-            if self.metadata[index] != expected {
+            if self.metadata[index.0] != expected {
                 return Err(error(
                     "dependent field argument differs from checked frontend value provenance",
                 ));
@@ -105,7 +105,7 @@ impl Emitter<'_> {
     pub(super) fn evidence_value(&mut self, origin: Origin) -> V {
         let index = self.evidence.len();
         self.evidence.push(origin);
-        V::Evidence(index)
+        V::Evidence(EvidenceId(index))
     }
     fn shape_projection(&self, mut shape: SourceShape, path: &[Field]) -> Result<SourceShape> {
         for field in path {

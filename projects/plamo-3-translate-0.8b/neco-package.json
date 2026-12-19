@@ -3,7 +3,7 @@
     "members": [
       "plamo-math", "plamo-weights", "plamo-tokenizer", "plamo-pfml3",
       "plamo-load-check", "plamo-pfml3-check", "plamo-tokenizer-bin",
-      "plamo-translate", "plamo-openai", "plamo-prepare-tokenizer", "plamo-validate-checkpoint"
+      "plamo-translate", "plamo-openai", "plamo-validate-checkpoint"
     ],
     "default-member": "plamo-translate"
   }

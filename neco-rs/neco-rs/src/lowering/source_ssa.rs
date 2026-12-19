@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 mod builtins;
 mod calls;
+mod control_flow;
 mod loop_equations;
 mod metadata_flow;
 mod metadata_returns;
@@ -24,9 +25,11 @@ mod shape_graph;
 mod shapes;
 mod specialization;
 mod storage_writers;
+mod values;
 use super::return_provenance::StorageEvidence;
 use patterns::product_pattern_slots;
 use shapes::{SourceShape, join_metadata_shapes};
+use values::{AggregateId, DeferredId, Env, EvidenceId, State, V, VariantId};
 
 fn error(message: impl Into<String>) -> Error {
     Error::Unsupported(format!("source SSA: {}", message.into()))
@@ -90,13 +93,20 @@ struct Prepared {
     parameter_names: Vec<String>,
     type_parameter_names: Vec<String>,
     frontend_argument_positions: Vec<usize>,
+    policy: PreparedPolicy,
+    result_evidence: ResultEvidence,
+}
+struct PreparedPolicy {
     strict_result: bool,
     frontend_only: bool,
     runtime_metadata_parameters: bool,
     symbolic_never_inputs: bool,
-    metadata_result_parameters: Option<super::return_provenance::Origin>,
-    metadata_result_shape: Option<SourceShape>,
     dependent_inputs: Vec<DependentInput>,
+}
+#[derive(Clone, Debug, Default)]
+struct ResultEvidence {
+    parameters: Option<super::return_provenance::Origin>,
+    shape: Option<SourceShape>,
 }
 #[derive(Clone)]
 struct DependentInput {
@@ -141,41 +151,10 @@ impl SourceKernel {
     }
 }
 
-// Logical frontend value handles survive CFG edges. Every live linear
-// temporary, including an earlier argument/tuple element, is transferred.
-// Only the mapping to SSA ValueIds changes on entering another block.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-struct RuntimeValueId(usize);
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-enum V {
-    Runtime(RuntimeValueId),
-    Metadata(usize),
-    Evidence(usize),
-    Deferred(usize),
-    Aggregate(usize),
-    Variant(usize),
-}
-impl V {
-    fn runtime(self) -> Result<RuntimeValueId> {
-        match self {
-            V::Runtime(id) => Ok(id),
-            _ => Err(error(
-                "frontend value must be materialized before runtime use",
-            )),
-        }
-    }
-}
-type Env = HashMap<String, V>;
 struct GuardProjection {
     ty: c::TypeId,
     path: Vec<c::VariantProjection>,
     shape: Option<SourceShape>,
-}
-#[derive(Clone)]
-struct State {
-    values: Vec<c::Value>,
-    live: BTreeSet<V>,
 }
 struct Join {
     shape: SourceShape,
@@ -385,7 +364,7 @@ impl<'a> Emitter<'a> {
             return self.struct_field_value(receiver, nominal, index).map(Some);
         }
         if self.deferred_scalar(id) {
-            let value = V::Deferred(self.deferred.len());
+            let value = V::Deferred(DeferredId(self.deferred.len()));
             self.deferred.push((self.prepared, id, env.clone()));
             return Ok(Some(value));
         }
@@ -430,7 +409,8 @@ impl<'a> Emitter<'a> {
         // bodies whose metadata handles cannot cross that ABI; the stack guard
         // preserves an explicit diagnostic for recursive frontend-only graphs.
         (target.signature.target == c::Target::Cpu
-            && (target.signature.result != Some(ConcreteType::Never) || target.frontend_only)
+            && (target.signature.result != Some(ConcreteType::Never)
+                || target.policy.frontend_only)
             && !self.inline_stack.contains(key))
         .then(|| key.clone())
     }
@@ -495,7 +475,7 @@ impl<'a> Emitter<'a> {
                     let V::Aggregate(index) = value(receiver, env, emitter)? else {
                         return None;
                     };
-                    let (ty, fields) = &emitter.aggregates[index];
+                    let (ty, fields) = &emitter.aggregates[index.0];
                     let nominal = emitter.nominals.get(ty)?;
                     let index = emitter
                         .declarations
@@ -535,7 +515,7 @@ impl<'a> Emitter<'a> {
                 let expected = self
                     .declarations
                     .concretize_checked(expected, &substitutions)?;
-                if self.metadata[index] != expected {
+                if self.metadata[index.0] != expected {
                     return Err(error(
                         "captured Type argument differs from checked frontend value provenance",
                     ));
@@ -575,9 +555,9 @@ impl<'a> Emitter<'a> {
         // Keep these bodies modular when incoming snapshots can be passed
         // without forcing a deferred trap or changing an effect phase.
         if !statement_use
-            && !target.frontend_only
+            && !target.policy.frontend_only
             && target.signature.result.is_some()
-            && (target.strict_result
+            && (target.policy.strict_result
                 || (materialize
                     && !matches!(target.signature.result, Some(ConcreteType::Nominal(n, _)) if self.declarations.struct_fields(n).is_ok())))
             && arguments.iter().all(|v| {
@@ -670,80 +650,6 @@ impl<'a> Emitter<'a> {
         self.prepared = before;
         result
     }
-    fn safe_snapshot(&self, value: V) -> bool {
-        let V::Deferred(index) = value else {
-            return matches!(value, V::Runtime(_))
-                && !matches!(
-                    self.module.types[self.value(value).ty.0],
-                    c::Type::ProcessAlias { .. }
-                );
-        };
-        let (prepared, node, env) = &self.deferred[index];
-        fn safe(prepared: &Prepared, id: N, env: &Env, emitter: &Emitter<'_>) -> bool {
-            let node = &prepared.checked.nodes()[id.0];
-            if matches!(node.constant, Some(c::Constant::Bool(_)))
-                && let Some(path) = node.path()
-                && let Some(value) = env.get(&path.segments[0].lexeme)
-            {
-                return emitter.safe_snapshot(*value);
-            }
-            if node.constant.is_some() {
-                return true;
-            }
-            if let Some(path) = node.path() {
-                return path.segments.len() == 1
-                    && env
-                        .get(&path.segments[0].lexeme)
-                        .is_some_and(|v| emitter.safe_snapshot(*v));
-            }
-            matches!(prepared.checked.call(id),Some(ResolvedCall::Builtin(name))
-                if matches!(name.as_str(),"i32_add"|"i32_sub"|"i32_mul"|"i64_add"|"i64_sub"|"i64_mul"|"u32_add"|"u32_sub"|"u32_mul"|"u64_add"|"u64_sub"|"u64_mul"|"u8_add"|"u8_sub"|"u8_mul"))
-                && node
-                    .children
-                    .iter()
-                    .all(|child| safe(prepared, *child, env, emitter))
-        }
-        safe(prepared, *node, env, self)
-    }
-    fn safe_metadata_snapshot(&self, value: V) -> bool {
-        match value {
-            V::Metadata(_) | V::Evidence(_) => true,
-            V::Aggregate(index) => self.aggregates[index]
-                .1
-                .iter()
-                .all(|v| self.safe_metadata_snapshot(*v)),
-            V::Variant(index) => self.variants[index]
-                .2
-                .iter()
-                .all(|value| self.safe_metadata_snapshot(*value)),
-            V::Runtime(_)
-                if matches!(
-                    self.module.types[self.module.process_payload(self.value(value).ty).0],
-                    c::Type::Resource {
-                        kind: c::ResourceKind::Rc { .. }
-                            | c::ResourceKind::Array { .. }
-                            | c::ResourceKind::ArrayVl,
-                        ..
-                    }
-                ) =>
-            {
-                true
-            }
-            _ => self.safe_snapshot(value),
-        }
-    }
-    fn force(&mut self, value: V) -> Result<V> {
-        if let V::Deferred(id) = value {
-            let (prepared, node, mut env) = self.deferred[id].clone();
-            let before = self.prepared;
-            self.prepared = prepared;
-            let result = self.node(node, &mut env);
-            self.prepared = before;
-            result?.ok_or_else(|| error("deferred scalar cannot terminate"))
-        } else {
-            Ok(value)
-        }
-    }
     fn dead_statement_diagnostic(&self, id: N) -> Option<Error> {
         let node = &self.prepared.checked.nodes()[id.0];
         match &node.kind {
@@ -775,101 +681,6 @@ impl<'a> Emitter<'a> {
             // rejecting following syntax that the old source accepts.
             _ => None,
         }
-    }
-    fn metadata_value(&mut self, value: ConcreteType) -> V {
-        let id = self.metadata.len();
-        self.metadata.push(value);
-        V::Metadata(id)
-    }
-    fn restore(&mut self, before: &State) {
-        let mut restored = before.clone();
-        restored
-            .values
-            .extend(self.state.values.iter().skip(before.values.len()).cloned());
-        self.state = restored;
-    }
-    fn value(&self, v: V) -> c::Value {
-        self.ssa_value(v.runtime().expect("expected materialized source value"))
-    }
-    fn ssa_value(&self, id: RuntimeValueId) -> c::Value {
-        self.state.values[id.0].clone()
-    }
-    fn raw_value(&mut self, ty: c::TypeId) -> c::Value {
-        let id = c::ValueId {
-            function: self.function,
-            index: self.next_value,
-        };
-        self.next_value += 1;
-        c::Value { id, ty }
-    }
-    fn logical(&mut self, value: c::Value) -> V {
-        let v = V::Runtime(RuntimeValueId(self.state.values.len()));
-        if self.module.ownership(value.ty) == c::Ownership::Linear {
-            self.state.live.insert(v);
-        }
-        self.state.values.push(value);
-        v
-    }
-    fn block(&mut self, types: &[c::TypeId]) -> (c::BlockId, Vec<V>) {
-        let block = c::BlockId {
-            function: self.function,
-            index: self.module.functions[self.function.0].blocks.len(),
-        };
-        let parameters: Vec<_> = types.iter().map(|t| self.raw_value(*t)).collect();
-        let values = parameters
-            .iter()
-            .cloned()
-            .map(|v| self.logical(v))
-            .collect();
-        self.module.functions[self.function.0]
-            .blocks
-            .push(c::Block {
-                parameters,
-                instructions: vec![],
-                terminator: None,
-                origin: c::Origin::generated("source block"),
-            });
-        self.module
-            .source_origins
-            .insert(c::SourceSubject::Block(block), self.active_origin.clone());
-        (block, values)
-    }
-    fn append_raw(&mut self, ty: c::TypeId, operation: c::Operation) -> Result<V> {
-        let block = self
-            .current
-            .ok_or_else(|| error("instruction after source termination"))?;
-        let result = self.raw_value(ty);
-        let index = self.module.functions[self.function.0].blocks[block.index]
-            .instructions
-            .len();
-        if let Some((context, node)) = self.active_checked_node {
-            self.module.source_node_links.insert(
-                c::SourceSubject::Instruction(block, index),
-                c::SourceSubject::CheckedNode(context, node.0),
-            );
-        }
-        self.module.source_origins.insert(
-            c::SourceSubject::Instruction(block, index),
-            self.active_origin.clone(),
-        );
-        let origin = self
-            .active_origin
-            .legacy(&self.module.source_map, "checked source instruction");
-        self.module.functions[self.function.0].blocks[block.index]
-            .instructions
-            .push(c::Instruction {
-                result: result.clone(),
-                operation,
-                origin,
-            });
-        Ok(self.logical(result))
-    }
-    fn consume(&mut self, v: V) -> Result<c::ValueId> {
-        let value = self.ssa_value(v.runtime()?);
-        if self.module.ownership(value.ty) == c::Ownership::Linear && !self.state.live.remove(&v) {
-            return Err(error("source owner already consumed"));
-        }
-        Ok(value.id)
     }
     fn emit(
         &mut self,
@@ -1070,7 +881,7 @@ impl<'a> Emitter<'a> {
         let target = self.prepared_functions[key];
         self.validate_dependent_inputs(key, values)?;
         let metadata_shape = if let Some(template) =
-            self.prepared_functions[key].metadata_result_shape.clone()
+            self.prepared_functions[key].result_evidence.shape.clone()
         {
             if !values.iter().all(|v| self.safe_metadata_snapshot(*v)) {
                 return Err(error(
@@ -1087,7 +898,7 @@ impl<'a> Emitter<'a> {
                         error("regular metadata result requires compatible input evidence")
                     })?,
             )
-        } else if let Some(indices) = &self.prepared_functions[key].metadata_result_parameters {
+        } else if let Some(indices) = &self.prepared_functions[key].result_evidence.parameters {
             if !values
                 .iter()
                 .all(|value| self.safe_metadata_snapshot(*value))
@@ -1115,7 +926,7 @@ impl<'a> Emitter<'a> {
             None
         };
         let returned_roots = if let Some(super::return_provenance::Origin::Parameters(indices)) =
-            target.metadata_result_parameters.as_ref()
+            target.result_evidence.parameters.as_ref()
         {
             let mut roots = Some(BTreeSet::new());
             for index in indices {
@@ -1249,336 +1060,6 @@ impl<'a> Emitter<'a> {
     fn unit(&mut self) -> Result<V> {
         self.constant(c::Constant::Unit)
     }
-    fn terminate(&mut self, term: c::Terminator) -> Result<()> {
-        let block = self
-            .current
-            .take()
-            .ok_or_else(|| error("duplicate source terminator"))?;
-        if let Some((context, node)) = self.active_checked_node {
-            self.module.source_node_links.insert(
-                c::SourceSubject::Terminator(block),
-                c::SourceSubject::CheckedNode(context, node.0),
-            );
-        }
-        self.module.source_origins.insert(
-            c::SourceSubject::Terminator(block),
-            self.active_origin.clone(),
-        );
-        let edges = match &term {
-            c::Terminator::Br(_) => 1,
-            c::Terminator::CondBr { .. } => 2,
-            _ => 0,
-        };
-        for i in 0..edges {
-            self.module
-                .source_origins
-                .insert(c::SourceSubject::Edge(block, i), self.active_origin.clone());
-        }
-        self.module.functions[self.function.0].blocks[block.index].terminator = Some(term);
-        Ok(())
-    }
-    fn edge(&self, block: c::BlockId, values: &[V]) -> Result<c::Edge> {
-        Ok(c::Edge {
-            block,
-            arguments: values
-                .iter()
-                .map(|v| Ok(self.ssa_value(v.runtime()?).id))
-                .collect::<Result<_>>()?,
-            end_regions: vec![],
-        })
-    }
-    fn split(&mut self, condition: V) -> Result<(c::BlockId, c::BlockId, State)> {
-        let before = self.state.clone();
-        let carried: Vec<_> = before.live.iter().copied().collect();
-        let types: Vec<_> = carried.iter().map(|v| self.value(*v).ty).collect();
-        let (yes, _) = self.block(&types);
-        self.restore(&before);
-        let (no, _) = self.block(&types);
-        self.restore(&before);
-        self.terminate(c::Terminator::CondBr {
-            condition: self.ssa_value(condition.runtime()?).id,
-            yes: self.edge(yes, &carried)?,
-            no: self.edge(no, &carried)?,
-        })?;
-        Ok((yes, no, before))
-    }
-    fn enter(&mut self, block: c::BlockId, before: &State, carried: &[V]) {
-        self.restore(before);
-        self.state.live.clear();
-        let parameters = self.module.functions[self.function.0].blocks[block.index]
-            .parameters
-            .clone();
-        for (v, parameter) in carried.iter().zip(parameters) {
-            self.state.values[v.runtime().expect("carried value is a runtime owner").0] = parameter;
-            if self.module.ownership(self.value(*v).ty) == c::Ownership::Linear {
-                self.state.live.insert(*v);
-            }
-        }
-        self.current = Some(block);
-    }
-    /// Merge descriptors component by component; a fresh sibling remains linear
-    /// unless that same field receives a descriptor on another incoming edge.
-    fn merge_process_types(&mut self, left: c::TypeId, right: c::TypeId) -> Result<c::TypeId> {
-        process_flow::merge_types(self.module, left, right)
-    }
-    fn process_fields(&mut self, ty: c::TypeId) -> Result<Vec<c::TypeId>> {
-        process_flow::fields(self.module, ty)
-    }
-    fn append_at(&mut self, block: usize, ty: c::TypeId, operation: c::Operation) -> c::ValueId {
-        let result = self.raw_value(ty);
-        let id = result.id;
-        self.module.functions[self.function.0].blocks[block]
-            .instructions
-            .push(c::Instruction {
-                result,
-                operation,
-                origin: c::Origin::generated("process graph edge transfer"),
-            });
-        id
-    }
-    fn coerce_process_id(
-        &mut self,
-        block: usize,
-        value: c::ValueId,
-        actual: c::TypeId,
-        expected: c::TypeId,
-    ) -> Result<c::ValueId> {
-        if actual == expected {
-            return Ok(value);
-        }
-        if let (
-            c::Type::RcAlternative { handles: input, .. },
-            c::Type::RcAlternative {
-                handles: output, ..
-            },
-        ) = (&self.module.types[actual.0], &self.module.types[expected.0])
-            && let Some(cases) = input
-                .iter()
-                .map(|h| {
-                    output.iter().position(|candidate| {
-                        self.module.payload_widening(*h, *candidate)
-                            && self.module.payload_widening(*candidate, *h)
-                    })
-                })
-                .collect::<Option<Vec<_>>>()
-        {
-            return Ok(self.append_at(
-                block,
-                expected,
-                c::Operation::RcAlternativeRemap { value, cases },
-            ));
-        }
-        if let c::Type::RcAlternative { handles, .. } = self.module.types[expected.0].clone()
-            && !matches!(self.module.types[actual.0], c::Type::RcAlternative { .. })
-        {
-            let exact = self.module.process_payload(actual);
-            if let Some(handle) = handles
-                .into_iter()
-                .find(|h| process_flow::equivalent_graphs(self.module, exact, *h))
-            {
-                let target = if matches!(self.module.types[actual.0], c::Type::ProcessAlias { .. })
-                {
-                    self.module
-                        .intern_type(c::Type::ProcessAlias { payload: handle })
-                } else {
-                    handle
-                };
-                let value = self.coerce_process_id(block, value, actual, target)?;
-                return Ok(self.append_at(block, expected, c::Operation::RcAlternative(value)));
-            }
-        }
-        if matches!(
-            self.module.types[expected.0],
-            c::Type::OwnedAdt { .. }
-                | c::Type::Resource {
-                    kind: c::ResourceKind::Rc { .. },
-                    ..
-                }
-        ) && self.module.payload_widening(actual, expected)
-        {
-            return Ok(self.append_at(block, expected, c::Operation::WidenPayload(value)));
-        }
-        if let c::Type::ProcessAlias { payload } = self.module.types[expected.0] {
-            if matches!(self.module.types[actual.0], c::Type::ProcessAlias { .. })
-                && self.module.payload_widening(actual, expected)
-            {
-                return Ok(self.append_at(block, expected, c::Operation::WidenPayload(value)));
-            }
-            if self.module.payload_widening(actual, payload) {
-                let value = self.coerce_process_id(block, value, actual, payload)?;
-                return Ok(self.append_at(block, expected, c::Operation::ProcessBind(value)));
-            }
-        }
-        if let c::Type::ProcessShape { fields, .. } = self.module.types[expected.0].clone() {
-            let actual_fields = self.process_fields(actual)?;
-            let process = matches!(
-                self.module.types[actual.0],
-                c::Type::ProcessShape { .. } | c::Type::ProcessAlias { .. }
-            );
-            // Emit the complete projection group before any child transfer.
-            let values = actual_fields
-                .iter()
-                .enumerate()
-                .map(|(field, ty)| {
-                    self.append_at(
-                        block,
-                        *ty,
-                        if process {
-                            c::Operation::ProcessProject {
-                                aggregate: value,
-                                field,
-                            }
-                        } else {
-                            c::Operation::Project {
-                                aggregate: value,
-                                field,
-                            }
-                        },
-                    )
-                })
-                .collect::<Vec<_>>();
-            let values = values
-                .into_iter()
-                .zip(actual_fields)
-                .zip(fields)
-                .map(|((v, a), e)| self.coerce_process_id(block, v, a, e))
-                .collect::<Result<Vec<_>>>()?;
-            return Ok(self.append_at(block, expected, c::Operation::ProcessAggregate(values)));
-        }
-        if matches!(self.module.types[expected.0], c::Type::ProcessAlias { payload } if payload == actual)
-        {
-            return Ok(self.append_at(block, expected, c::Operation::ProcessBind(value)));
-        }
-        Err(error(format!(
-            "cannot convert process value in `{}` from {:?} to {:?}",
-            self.prepared.key.declaration.name,
-            self.module.types[actual.0],
-            self.module.types[expected.0],
-        )))
-    }
-    fn coerce_process_value(&mut self, value: V, expected: c::TypeId) -> Result<V> {
-        let actual = self.value(value).ty;
-        if actual == expected {
-            return Ok(value);
-        }
-        let id = self.consume(value)?;
-        let block = self
-            .current
-            .ok_or_else(|| error("process transfer after termination"))?
-            .index;
-        let id = self.coerce_process_id(block, id, actual, expected)?;
-        Ok(self.logical(c::Value { id, ty: expected }))
-    }
-    fn join_edge(&mut self, join: &mut Option<Join>, result: V) -> Result<()> {
-        let mut shape = self.source_shape(result)?;
-        // Unit carries completion of a Type-only branch, never the Type value.
-        let mut result = if matches!(result, V::Metadata(_) | V::Evidence(_)) {
-            self.unit()?
-        } else {
-            self.runtime_value(result)?
-        };
-        if let Some(join) = join.as_mut() {
-            // Metadata proof and actual owner masks are separate parts of the
-            // same edge. Widen real runtime capabilities even when static
-            // metadata shapes already agree; never replace an alias by an owner.
-            let left = self.value(join.result).ty;
-            let right = self.value(result).ty;
-            if left != right {
-                if self.module.source_identity(left) != self.module.source_identity(right) {
-                    return Err(error(
-                        "runtime source identities differ across control-flow exits",
-                    ));
-                }
-                let merged = self.merge_process_types(left, right)?;
-                if merged != left {
-                    let predecessors = self.module.functions[self.function.0]
-                        .blocks
-                        .iter()
-                        .enumerate()
-                        .filter_map(|(index, block)| match &block.terminator {
-                            Some(c::Terminator::Br(edge)) if edge.block == join.block => {
-                                Some((index, edge.arguments[0]))
-                            }
-                            _ => None,
-                        })
-                        .collect::<Vec<_>>();
-                    for (index, value) in predecessors {
-                        let value = self.coerce_process_id(index, value, left, merged)?;
-                        let Some(c::Terminator::Br(edge)) =
-                            &mut self.module.functions[self.function.0].blocks[index].terminator
-                        else {
-                            unreachable!()
-                        };
-                        edge.arguments[0] = value;
-                    }
-                    self.module.functions[self.function.0].blocks[join.block.index].parameters[0]
-                        .ty = merged;
-                    self.state.values[join.result.runtime()?.0].ty = merged;
-                    if self.module.ownership(merged) == c::Ownership::Copy {
-                        self.state.live.remove(&join.result);
-                    }
-                }
-                result = self.coerce_process_value(result, merged)?;
-            }
-            if join.shape != shape {
-                join.shape = join_metadata_shapes(&join.shape, &shape).ok_or_else(|| {
-                    error(format!("frontend value shapes differ across runtime control-flow exits: {:?} / {:?}", join.shape, shape))
-                })?;
-                shape = join.shape.clone();
-            }
-        }
-        let mut carried: Vec<_> = self
-            .state
-            .live
-            .iter()
-            .copied()
-            .filter(|v| *v != result)
-            .collect();
-        carried.sort();
-        if join.is_none() {
-            let before = self.state.clone();
-            let mut types = vec![self.value(result).ty];
-            types.extend(carried.iter().map(|v| self.value(*v).ty));
-            let (block, parameters) = self.block(&types);
-            let result = parameters[0];
-            self.restore(&before);
-            *join = Some(Join {
-                shape,
-                block,
-                carried: carried.clone(),
-                result,
-            });
-        }
-        let join = join.as_ref().unwrap();
-        if join.carried != carried {
-            return Err(error("branch owner sets disagree"));
-        }
-        let mut values = vec![result];
-        values.extend(carried);
-        self.terminate(c::Terminator::Br(self.edge(join.block, &values)?))
-    }
-    fn enter_join(&mut self, join: Join, before: &State) -> Result<V> {
-        let parameters = self.module.functions[self.function.0].blocks[join.block.index]
-            .parameters
-            .clone();
-        self.restore(before);
-        self.state.live.clear();
-        // New logical IDs must never alias handles allocated in another arm.
-        let result_index = join.result.runtime()?.0;
-        while self.state.values.len() <= result_index {
-            self.state.values.push(parameters[0].clone());
-        }
-        self.state.values[result_index] = parameters[0].clone();
-        if self.module.ownership(parameters[0].ty) == c::Ownership::Linear {
-            self.state.live.insert(join.result);
-        }
-        for (v, parameter) in join.carried.iter().zip(parameters.into_iter().skip(1)) {
-            self.state.values[v.runtime()?.0] = parameter;
-            self.state.live.insert(*v);
-        }
-        self.current = Some(join.block);
-        self.restore_source_value(join.result, &join.shape)
-    }
     fn ty(&self, node: N) -> Result<c::TypeId> {
         self.prepared.types[node.0]
             .ok_or_else(|| error("compile-time or Never node has no runtime value"))
@@ -1594,11 +1075,11 @@ impl<'a> Emitter<'a> {
             return true;
         }
         match value {
-            V::Aggregate(index) => self.aggregates[index]
+            V::Aggregate(index) => self.aggregates[index.0]
                 .1
                 .iter()
                 .any(|v| self.has_shared_storage(*v)),
-            V::Variant(index) => self.variants[index]
+            V::Variant(index) => self.variants[index.0]
                 .2
                 .iter()
                 .any(|v| self.has_shared_storage(*v)),
@@ -1648,8 +1129,8 @@ impl<'a> Emitter<'a> {
             return self.storage_roots[*cell].clone();
         }
         let children = match value {
-            V::Aggregate(i) => Some(self.aggregates[i].1.as_slice()),
-            V::Variant(i) => Some(self.variants[i].2.as_slice()),
+            V::Aggregate(i) => Some(self.aggregates[i.0].1.as_slice()),
+            V::Variant(i) => Some(self.variants[i.0].2.as_slice()),
             _ => None,
         };
         if let Some(children) = children {
@@ -1691,10 +1172,10 @@ impl<'a> Emitter<'a> {
             return Ok(shape.clone());
         }
         Ok(match value {
-            V::Metadata(i) => SourceShape::Metadata(self.metadata[i].clone()),
-            V::Evidence(i) => SourceShape::Evidence(self.evidence[i].clone()),
+            V::Metadata(i) => SourceShape::Metadata(self.metadata[i.0].clone()),
+            V::Evidence(i) => SourceShape::Evidence(self.evidence[i.0].clone()),
             V::Variant(i) => {
-                let (ty, variant, fields) = self.variants[i].clone();
+                let (ty, variant, fields) = self.variants[i.0].clone();
                 SourceShape::Variant(
                     ty,
                     variant,
@@ -1705,7 +1186,7 @@ impl<'a> Emitter<'a> {
                 )
             }
             V::Aggregate(i) => {
-                let (ty, fields) = self.aggregates[i].clone();
+                let (ty, fields) = self.aggregates[i.0].clone();
                 SourceShape::Aggregate(
                     ty,
                     fields
@@ -1730,11 +1211,11 @@ impl<'a> Emitter<'a> {
             }
             V::Metadata(_) | V::Evidence(_) => None,
             V::Deferred(index) => {
-                let (prepared, id, _) = &self.deferred[index];
+                let (prepared, id, _) = &self.deferred[index.0];
                 prepared.types[id.0]
             }
             V::Aggregate(index) => {
-                let (payload, values) = self.aggregates[index].clone();
+                let (payload, values) = self.aggregates[index.0].clone();
                 let fields = values
                     .into_iter()
                     .map(|v| self.flow_type(v))
@@ -1767,7 +1248,7 @@ impl<'a> Emitter<'a> {
             ));
         }
         if let V::Aggregate(index) = value {
-            let (ty, fields) = self.aggregates[index].clone();
+            let (ty, fields) = self.aggregates[index.0].clone();
             let fields = fields
                 .into_iter()
                 .map(|v| self.capture_value(v))
@@ -1789,7 +1270,7 @@ impl<'a> Emitter<'a> {
             ));
         }
         if let V::Aggregate(index) = value {
-            let (ty, fields) = self.aggregates[index].clone();
+            let (ty, fields) = self.aggregates[index.0].clone();
             let fields = fields
                 .into_iter()
                 .map(|v| self.process_binding(v))
@@ -1837,7 +1318,7 @@ impl<'a> Emitter<'a> {
     fn runtime_value(&mut self, value: V) -> Result<V> {
         match value {
             V::Variant(i) => {
-                let (ty, variant, fields) = self.variants[i].clone();
+                let (ty, variant, fields) = self.variants[i.0].clone();
                 let fields = fields
                     .into_iter()
                     .map(|v| self.runtime_value(v))
@@ -1848,7 +1329,7 @@ impl<'a> Emitter<'a> {
                 })
             }
             V::Aggregate(i) => {
-                let (ty, fields) = self.aggregates[i].clone();
+                let (ty, fields) = self.aggregates[i.0].clone();
                 let fields = fields
                     .into_iter()
                     .filter(|v| !matches!(v, V::Metadata(_) | V::Evidence(_)))
@@ -1937,8 +1418,8 @@ impl<'a> Emitter<'a> {
     }
     fn source_value_type(&self, value: V) -> c::TypeId {
         match value {
-            V::Aggregate(i) => self.aggregates[i].0,
-            V::Variant(i) => self.variants[i].0,
+            V::Aggregate(i) => self.aggregates[i.0].0,
+            V::Variant(i) => self.variants[i.0].0,
             _ => self.module.process_payload(self.value(value).ty),
         }
     }
@@ -1954,7 +1435,7 @@ impl<'a> Emitter<'a> {
                         | V::Variant(_)
                 )
         }) {
-            let index = self.aggregates.len();
+            let index = AggregateId(self.aggregates.len());
             self.aggregates.push((ty, fields));
             Ok(V::Aggregate(index))
         } else {
@@ -1962,13 +1443,13 @@ impl<'a> Emitter<'a> {
         }
     }
     fn source_variant(&mut self, ty: c::TypeId, variant: usize, fields: Vec<V>) -> V {
-        let index = self.variants.len();
+        let index = VariantId(self.variants.len());
         self.variants.push((ty, variant, fields));
         V::Variant(index)
     }
     fn unpack(&mut self, value: V) -> Result<Vec<V>> {
         if let V::Aggregate(index) = value {
-            return Ok(self.aggregates[index].1.clone());
+            return Ok(self.aggregates[index.0].1.clone());
         }
         let process = matches!(
             self.module.types[self.value(value).ty.0],

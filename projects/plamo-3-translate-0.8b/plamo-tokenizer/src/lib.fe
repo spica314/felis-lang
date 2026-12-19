@@ -43,6 +43,7 @@
 #use std_core::primitive::i64::i64_lte;
 #use std_core::primitive::i64::i64_from_i32;
 #pub #mod io;
+#pub #mod prepare;
 #use std_core::utf8::utf8_next;
 // An owned immutable compiled vocabulary. Arrays are consumed and returned by APIs.
 #pub #type Tokenizer : Type[0] {
@@ -95,9 +96,14 @@
         #continue data (array_set out i v) (i32_add i 1i32);
     }
 }
-// PLT2, version 1; bounded CSR Unicode trie, explicit little-endian integers.
-#pub #fn tokenizer_load : (path : String) -> Tokenizer #with IO {
-    #let (data, size) <- plamo-tokenizer::io::read_bytes path 33554432i32;
+#pub #fn tokenizer_load_jsonl : (path : String) -> Tokenizer #with IO {
+    #let (data, size) <- plamo-tokenizer::prepare::compile_jsonl path;
+    #let tokenizer <- tokenizer_from_bytes data size;
+    tokenizer
+}
+
+// Internal trie layout shared with the synthetic tokenizer checks.
+#pub #fn tokenizer_from_bytes : (data : ArrayVL u8) -> (size : i32) -> Tokenizer #with IO {
     #let _ <- ensure (i32_gte size 24i32);
     #let (data, magic) = read_i32 data 0i32;
     #let (data, version) = read_i32 data 4i32;

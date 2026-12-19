@@ -1,5 +1,9 @@
 // Pure Felis source tools. Every allocation belongs to a source or syntax owner;
 // no global state or LeakBox.
+#use std_core::collections::hash_map::HashMap;
+#use std_core::collections::hash_map::hash_map_new;
+#use std_core::collections::hash_map::hash_map_insert;
+#use std_core::collections::hash_map::hash_map_free;
 #use std_core::primitive::array::ArrayVL;
 #use std_core::primitive::array::array_get;
 #use std_core::primitive::array::array_free;
@@ -11,6 +15,8 @@
 #use std_core::primitive::vec::vec_free;
 #use std_core::string::String;
 #use std_core::option::Option;
+#use std_core::result::Result;
+#use std_core::integer_text::parse_i32_decimal;
 #use std_core::primitive::bool::bool_and;
 #use std_core::primitive::bool::bool_or;
 #use std_core::primitive::bool::bool_not;
@@ -159,336 +165,158 @@
 }
 #fn keyword_valid : (bytes : ArrayVL u8) -> (start : i32) -> (end : i32) -> (ArrayVL u8, bool) {
     #let (bytes, yes) = matches bytes start end "#as";
-    #if yes { (bytes, true) } #else {
-        #let (bytes, yes) = matches bytes start end "#bind_builtin";
-        #if yes { (bytes, true) } #else {
-            #let (bytes, yes) = matches bytes start end "#return";
-            #if yes { (bytes, true) } #else {
-                #let (bytes, yes) = matches bytes start end "#break";
-                #if yes { (bytes, true) } #else {
-                    #let (bytes, yes) = matches bytes start end "#compile_ptx";
-                    #if yes { (bytes, true) } #else {
-                        #let (bytes, yes) = matches bytes start end "#continue";
-                        #if yes { (bytes, true) } #else {
-                            #let (bytes, yes) = matches bytes start end "#entrypoint";
-                            #if yes { (bytes, true) } #else {
-                                #let (bytes, yes) = matches bytes start end "#else";
-                                #if yes { (bytes, true) } #else {
-                                    #let (bytes, yes) = matches bytes start end "#fn";
-                                    #if yes { (bytes, true) } #else {
-                                        #let (bytes, yes) = matches bytes start end "#struct";
-                                        #if yes { (bytes, true) } #else {
-                                            #let (bytes, yes) = matches bytes start end "#trait";
-                                            #if yes { (bytes, true) } #else {
-                                                #let (bytes, yes) = matches bytes start end "#impl";
-                                                #if yes { (bytes, true) } #else {
-                                                    #let (bytes, yes) = matches
-                                                        bytes
-                                                        start
-                                                        end
-                                                        "#requires";
-                                                    #if yes { (bytes, true) } #else {
-                                                        #let (bytes, yes) = matches
-                                                            bytes
-                                                            start
-                                                            end
-                                                            "#pub";
-                                                        #if yes { (bytes, true) } #else {
-                                                            #let (bytes, yes) = matches
-                                                                bytes
-                                                                start
-                                                                end
-                                                                "#type";
-                                                            #if yes { (bytes, true) } #else {
-                                                                #let (bytes, yes) = matches
-                                                                    bytes
-                                                                    start
-                                                                    end
-                                                                    "#type_alias";
-                                                                #if yes { (bytes, true) } #else {
-                                                                    #let (bytes, yes) = matches
-                                                                        bytes
-                                                                        start
-                                                                        end
-                                                                        "#theorem";
-                                                                    #if yes { (bytes, true) } #else {
-                                                                        #let (bytes, yes) = matches
-                                                                            bytes
-                                                                            start
-                                                                            end
-                                                                            "#to";
-                                                                        #if yes { (bytes, true) }
-                                                                            #else {
-                                                                            #let (bytes, yes) =
-                                                                                matches
-                                                                                    bytes
-                                                                                    start
-                                                                                    end
-                                                                                    "#prop";
-                                                                            #if yes {
-                                                                                (bytes, true)
-                                                                            } #else {
-                                                                                #let (bytes, yes) =
-                                                                                    matches
-                                                                                        bytes
-                                                                                        start
-                                                                                        end
-                                                                                        "#if";
-                                                                                #if yes {
-                                                                                    (bytes, true)
-                                                                                } #else {
-                                                                                    #let
-                                                                                        (bytes, yes)
-                                                                                        = matches
-                                                                                            bytes
-                                                                                            start
-                                                                                            end
-                                                                                            "#match";
-                                                                                    #if yes {
-                                                                                        (
-                                                                                            bytes,
-                                                                                            true
-                                                                                        )
-                                                                                    } #else {
-                                                                                        #let
-                                                                                            (
-                                                                                                bytes,
-                                                                                                yes
-                                                                                            ) =
-                                                                                            matches
-                                                                                                bytes
-                                                                                                start
-                                                                                                end
-                                                                                                "#let";
-                                                                                        #if yes {
-                                                                                            (
-                                                                                                bytes,
-                                                                                                true
-                                                                                            )
-                                                                                        } #else {
-                                                                                            #let
-                                                                                                (
-                                                                                                    bytes,
-                                                                                                    yes
-                                                                                                ) =
-                                                                                                matches
-                                                                                                    bytes
-                                                                                                    start
-                                                                                                    end
-                                                                                                    "#letref";
-                                                                                            #if yes {
-                                                                                                (
-                                                                                                    bytes,
-                                                                                                    true
-                                                                                                )
-                                                                                            } #else {
-                                                                                                #let
-                                                                                                    (
-                                                                                                        bytes,
-                                                                                                        yes
-                                                                                                    )
-                                                                                                    =
-                                                                                                    matches
-                                                                                                        bytes
-                                                                                                        start
-                                                                                                        end
-                                                                                                        "#alloca";
-                                                                                                #if
-                                                                                                    yes {
-                                                                                                    (
-                                                                                                        bytes,
-                                                                                                        true
-                                                                                                    )
-                                                                                                }
-                                                                                                    #else {
-                                                                                                    #let
-                                                                                                        (
-                                                                                                            bytes,
-                                                                                                            yes
-                                                                                                        )
-                                                                                                        =
-                                                                                                        matches
-                                                                                                            bytes
-                                                                                                            start
-                                                                                                            end
-                                                                                                            "#loop";
-                                                                                                    #if
-                                                                                                        yes {
-                                                                                                        (
-                                                                                                            bytes,
-                                                                                                            true
-                                                                                                        )
-                                                                                                    }
-                                                                                                        #else {
-                                                                                                        #let
-                                                                                                            (
-                                                                                                                bytes,
-                                                                                                                yes
-                                                                                                            )
-                                                                                                            =
-                                                                                                            matches
-                                                                                                                bytes
-                                                                                                                start
-                                                                                                                end
-                                                                                                                "#use";
-                                                                                                        #if
-                                                                                                            yes {
-                                                                                                            (
-                                                                                                                bytes,
-                                                                                                                true
-                                                                                                            )
-                                                                                                        }
-                                                                                                            #else {
-                                                                                                            #let
-                                                                                                                (
-                                                                                                                    bytes,
-                                                                                                                    yes
-                                                                                                                )
-                                                                                                                =
-                                                                                                                matches
-                                                                                                                    bytes
-                                                                                                                    start
-                                                                                                                    end
-                                                                                                                    "#mod";
-                                                                                                            #if
-                                                                                                                yes {
-                                                                                                                (
-                                                                                                                    bytes,
-                                                                                                                    true
-                                                                                                                )
-                                                                                                            }
-                                                                                                                #else {
-                                                                                                                #let
-                                                                                                                    (
-                                                                                                                        bytes,
-                                                                                                                        yes
-                                                                                                                    )
-                                                                                                                    =
-                                                                                                                    matches
-                                                                                                                        bytes
-                                                                                                                        start
-                                                                                                                        end
-                                                                                                                        "#with";
-                                                                                                                #if
-                                                                                                                    yes {
-                                                                                                                    (
-                                                                                                                        bytes,
-                                                                                                                        true
-                                                                                                                    )
-                                                                                                                }
-                                                                                                                    #else {
-                                                                                                                    #let
-                                                                                                                        (
-                                                                                                                            bytes,
-                                                                                                                            yes
-                                                                                                                        )
-                                                                                                                        =
-                                                                                                                        matches
-                                                                                                                            bytes
-                                                                                                                            start
-                                                                                                                            end
-                                                                                                                            "#excl";
-                                                                                                                    #if
-                                                                                                                        yes {
-                                                                                                                        (
-                                                                                                                            bytes,
-                                                                                                                            true
-                                                                                                                        )
-                                                                                                                    }
-                                                                                                                        #else {
-                                                                                                                        #let
-                                                                                                                            (
-                                                                                                                                bytes,
-                                                                                                                                yes
-                                                                                                                            )
-                                                                                                                            =
-                                                                                                                            matches
-                                                                                                                                bytes
-                                                                                                                                start
-                                                                                                                                end
-                                                                                                                                "#borrow";
-                                                                                                                        #if
-                                                                                                                            yes {
-                                                                                                                            (
-                                                                                                                                bytes,
-                                                                                                                                true
-                                                                                                                            )
-                                                                                                                        }
-                                                                                                                            #else {
-                                                                                                                            #let
-                                                                                                                                (
-                                                                                                                                    bytes,
-                                                                                                                                    yes
-                                                                                                                                )
-                                                                                                                                =
-                                                                                                                                matches
-                                                                                                                                    bytes
-                                                                                                                                    start
-                                                                                                                                    end
-                                                                                                                                    "#forall";
-                                                                                                                            #if
-                                                                                                                                yes {
-                                                                                                                                (
-                                                                                                                                    bytes,
-                                                                                                                                    true
-                                                                                                                                )
-                                                                                                                            }
-                                                                                                                                #else {
-                                                                                                                                #let
-                                                                                                                                    (
-                                                                                                                                        bytes,
-                                                                                                                                        yes
-                                                                                                                                    )
-                                                                                                                                    =
-                                                                                                                                    matches
-                                                                                                                                        bytes
-                                                                                                                                        start
-                                                                                                                                        end
-                                                                                                                                        "#package";
-                                                                                                                                #if
-                                                                                                                                    yes {
-                                                                                                                                    (
-                                                                                                                                        bytes,
-                                                                                                                                        true
-                                                                                                                                    )
-                                                                                                                                }
-                                                                                                                                    #else {
-                                                                                                                                    (
-                                                                                                                                        bytes,
-                                                                                                                                        false
-                                                                                                                                    )
-                                                                                                                                }
-                                                                                                                            }
-                                                                                                                        }
-                                                                                                                    }
-                                                                                                                }
-                                                                                                            }
-                                                                                                        }
-                                                                                                    }
-                                                                                                }
-                                                                                            }
-                                                                                        }
-                                                                                    }
-                                                                                }
-                                                                            }
-                                                                        }
-                                                                    }
-                                                                }
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
+    #if yes {
+        #return (bytes, true);
+    };
+    #let (bytes, yes) = matches bytes start end "#bind_builtin";
+    #if yes {
+        #return (bytes, true);
+    };
+    #let (bytes, yes) = matches bytes start end "#block_x";
+    #if yes {
+        #return (bytes, true);
+    };
+    #let (bytes, yes) = matches bytes start end "#return";
+    #if yes {
+        #return (bytes, true);
+    };
+    #let (bytes, yes) = matches bytes start end "#break";
+    #if yes {
+        #return (bytes, true);
+    };
+    #let (bytes, yes) = matches bytes start end "#compile_ptx";
+    #if yes {
+        #return (bytes, true);
+    };
+    #let (bytes, yes) = matches bytes start end "#continue";
+    #if yes {
+        #return (bytes, true);
+    };
+    #let (bytes, yes) = matches bytes start end "#entrypoint";
+    #if yes {
+        #return (bytes, true);
+    };
+    #let (bytes, yes) = matches bytes start end "#else";
+    #if yes {
+        #return (bytes, true);
+    };
+    #let (bytes, yes) = matches bytes start end "#fn";
+    #if yes {
+        #return (bytes, true);
+    };
+    #let (bytes, yes) = matches bytes start end "#struct";
+    #if yes {
+        #return (bytes, true);
+    };
+    #let (bytes, yes) = matches bytes start end "#trait";
+    #if yes {
+        #return (bytes, true);
+    };
+    #let (bytes, yes) = matches bytes start end "#impl";
+    #if yes {
+        #return (bytes, true);
+    };
+    #let (bytes, yes) = matches bytes start end "#requires";
+    #if yes {
+        #return (bytes, true);
+    };
+    #let (bytes, yes) = matches bytes start end "#pub";
+    #if yes {
+        #return (bytes, true);
+    };
+    #let (bytes, yes) = matches bytes start end "#type";
+    #if yes {
+        #return (bytes, true);
+    };
+    #let (bytes, yes) = matches bytes start end "#type_alias";
+    #if yes {
+        #return (bytes, true);
+    };
+    #let (bytes, yes) = matches bytes start end "#theorem";
+    #if yes {
+        #return (bytes, true);
+    };
+    #let (bytes, yes) = matches bytes start end "#model";
+    #if yes {
+        #return (bytes, true);
+    };
+    #let (bytes, yes) = matches bytes start end "#init";
+    #if yes {
+        #return (bytes, true);
+    };
+    #let (bytes, yes) = matches bytes start end "#action";
+    #if yes {
+        #return (bytes, true);
+    };
+    #let (bytes, yes) = matches bytes start end "#invariant";
+    #if yes {
+        #return (bytes, true);
+    };
+    #let (bytes, yes) = matches bytes start end "#terminal";
+    #if yes {
+        #return (bytes, true);
+    };
+    #let (bytes, yes) = matches bytes start end "#when";
+    #if yes {
+        #return (bytes, true);
+    };
+    #let (bytes, yes) = matches bytes start end "#to";
+    #if yes {
+        #return (bytes, true);
+    };
+    #let (bytes, yes) = matches bytes start end "#prop";
+    #if yes {
+        #return (bytes, true);
+    };
+    #let (bytes, yes) = matches bytes start end "#if";
+    #if yes {
+        #return (bytes, true);
+    };
+    #let (bytes, yes) = matches bytes start end "#match";
+    #if yes {
+        #return (bytes, true);
+    };
+    #let (bytes, yes) = matches bytes start end "#let";
+    #if yes {
+        #return (bytes, true);
+    };
+    #let (bytes, yes) = matches bytes start end "#letref";
+    #if yes {
+        #return (bytes, true);
+    };
+    #let (bytes, yes) = matches bytes start end "#alloca";
+    #if yes {
+        #return (bytes, true);
+    };
+    #let (bytes, yes) = matches bytes start end "#loop";
+    #if yes {
+        #return (bytes, true);
+    };
+    #let (bytes, yes) = matches bytes start end "#use";
+    #if yes {
+        #return (bytes, true);
+    };
+    #let (bytes, yes) = matches bytes start end "#mod";
+    #if yes {
+        #return (bytes, true);
+    };
+    #let (bytes, yes) = matches bytes start end "#with";
+    #if yes {
+        #return (bytes, true);
+    };
+    #let (bytes, yes) = matches bytes start end "#excl";
+    #if yes {
+        #return (bytes, true);
+    };
+    #let (bytes, yes) = matches bytes start end "#borrow";
+    #if yes {
+        #return (bytes, true);
+    };
+    #let (bytes, yes) = matches bytes start end "#forall";
+    #if yes {
+        #return (bytes, true);
+    };
+    matches bytes start end "#package"
 }
 #fn word_end : (bytes : ArrayVL u8) -> (n : i32) -> (start : i32) -> (ArrayVL u8, i32) {
     #loop (bytes : ArrayVL u8 = bytes) (i : i32 = start) {
@@ -1449,6 +1277,61 @@
     #pub field_access : TermKind,
     #pub method_call : TermKind,
     #pub forall : TermKind,
+    #pub wildcard : TermKind,
+    #pub let_binding : TermKind,
+    #pub effect_binding : TermKind,
+    #pub expression_statement : TermKind,
+    #pub statements : TermKind,
+    #pub block : TermKind,
+    #pub branches : TermKind,
+    #pub conditional : TermKind,
+    #pub return_statement : TermKind,
+    #pub break_statement : TermKind,
+    #pub continue_statement : TermKind,
+    #pub arguments : TermKind,
+    #pub loop_parameter : TermKind,
+    #pub parameters : TermKind,
+    #pub loop_expression : TermKind,
+    #pub constructor_pattern : TermKind,
+    #pub field : TermKind,
+    #pub fields : TermKind,
+    #pub struct_pattern : TermKind,
+    #pub struct_literal : TermKind,
+    #pub guarded_pattern : TermKind,
+    #pub match_arm : TermKind,
+    #pub arms : TermKind,
+    #pub match_expression : TermKind,
+    #pub source_file : TermKind,
+    #pub items : TermKind,
+    #pub public_item : TermKind,
+    #pub use_item : TermKind,
+    #pub module_item : TermKind,
+    #pub entrypoint_item : TermKind,
+    #pub function_item : TermKind,
+    #pub signature : TermKind,
+    #pub struct_item : TermKind,
+    #pub type_item : TermKind,
+    #pub members : TermKind,
+    #pub builtin_item : TermKind,
+    #pub alias_item : TermKind,
+    #pub trait_item : TermKind,
+    #pub impl_item : TermKind,
+    #pub trait_target : TermKind,
+    #pub constrained : TermKind,
+    #pub impl_parameters : TermKind,
+    #pub parameterized : TermKind,
+    #pub ptx_item : TermKind,
+    #pub ptx_names : TermKind,
+    #pub ptx_options : TermKind,
+    #pub prop_item : TermKind,
+    #pub theorem_item : TermKind,
+    #pub model_item : TermKind,
+    #pub model_init : TermKind,
+    #pub model_action : TermKind,
+    #pub model_invariant : TermKind,
+    #pub model_terminal : TermKind,
+    #pub guarded_action : TermKind,
+    #pub partial_arrow : TermKind,
 }
 #pub #struct TermNode : Type[0] {
     #pub kind : TermKind,
@@ -1469,6 +1352,23 @@
     #pub invalid_path_prefix : TermErrorKind,
     #pub expected_colon : TermErrorKind,
     #pub expected_comma : TermErrorKind,
+    #pub expected_assignment : TermErrorKind,
+    #pub expected_semicolon : TermErrorKind,
+    #pub expected_left_brace : TermErrorKind,
+    #pub expected_right_brace : TermErrorKind,
+    #pub expected_else : TermErrorKind,
+    #pub expected_fat_arrow : TermErrorKind,
+    #pub expected_declaration : TermErrorKind,
+    #pub expected_alias : TermErrorKind,
+    #pub invalid_requirement : TermErrorKind,
+    #pub expected_parameter : TermErrorKind,
+    #pub expected_to : TermErrorKind,
+    #pub invalid_ptx_target : TermErrorKind,
+    #pub invalid_block_size : TermErrorKind,
+    #pub expected_model_member : TermErrorKind,
+    #pub duplicate_model_member : TermErrorKind,
+    #pub expected_partial_arrow : TermErrorKind,
+    #pub expected_left_paren : TermErrorKind,
 }
 #pub #struct TermError : Type[0] {
     #pub kind : TermErrorKind,
@@ -1574,21 +1474,272 @@
         TermKind::field_access => 13i32,
         TermKind::method_call => 14i32,
         TermKind::forall => 15i32,
+        TermKind::wildcard => 16i32,
+        TermKind::let_binding => 17i32,
+        TermKind::effect_binding => 18i32,
+        TermKind::expression_statement => 19i32,
+        TermKind::statements => 20i32,
+        TermKind::block => 21i32,
+        TermKind::branches => 22i32,
+        TermKind::conditional => 23i32,
+        TermKind::return_statement => 24i32,
+        TermKind::break_statement => 25i32,
+        TermKind::continue_statement => 26i32,
+        TermKind::arguments => 27i32,
+        TermKind::loop_parameter => 28i32,
+        TermKind::parameters => 29i32,
+        TermKind::loop_expression => 30i32,
+        TermKind::constructor_pattern => 31i32,
+        TermKind::field => 32i32,
+        TermKind::fields => 33i32,
+        TermKind::struct_pattern => 34i32,
+        TermKind::struct_literal => 35i32,
+        TermKind::guarded_pattern => 36i32,
+        TermKind::match_arm => 37i32,
+        TermKind::arms => 38i32,
+        TermKind::match_expression => 39i32,
+        TermKind::source_file => 40i32,
+        TermKind::items => 41i32,
+        TermKind::public_item => 42i32,
+        TermKind::use_item => 43i32,
+        TermKind::module_item => 44i32,
+        TermKind::entrypoint_item => 45i32,
+        TermKind::function_item => 46i32,
+        TermKind::signature => 47i32,
+        TermKind::struct_item => 48i32,
+        TermKind::type_item => 49i32,
+        TermKind::members => 50i32,
+        TermKind::builtin_item => 51i32,
+        TermKind::alias_item => 52i32,
+        TermKind::trait_item => 53i32,
+        TermKind::impl_item => 54i32,
+        TermKind::trait_target => 55i32,
+        TermKind::constrained => 56i32,
+        TermKind::impl_parameters => 57i32,
+        TermKind::parameterized => 58i32,
+        TermKind::ptx_item => 59i32,
+        TermKind::ptx_names => 60i32,
+        TermKind::ptx_options => 61i32,
+        TermKind::prop_item => 62i32,
+        TermKind::theorem_item => 63i32,
+        TermKind::model_item => 64i32,
+        TermKind::model_init => 65i32,
+        TermKind::model_action => 66i32,
+        TermKind::model_invariant => 67i32,
+        TermKind::model_terminal => 68i32,
+        TermKind::guarded_action => 69i32,
+        TermKind::partial_arrow => 70i32,
     }
 }
 #fn term_kind_from_code : (code : i32) -> TermKind {
-    #if i32_eq code 1i32 { TermKind::name } #else #if i32_eq code 2i32 { TermKind::path } #else #if
-        i32_eq code 3i32 { TermKind::number } #else #if i32_eq code 4i32 { TermKind::unit } #else
-        #if i32_eq code 5i32 { TermKind::group } #else #if i32_eq code 6i32 {
-        TermKind::application
-    } #else #if i32_eq code 7i32 { TermKind::arrow } #else #if i32_eq code 8i32 { TermKind::binder }
-        #else #if i32_eq code 9i32 { TermKind::tuple } #else #if i32_eq code 10i32 {
-        TermKind::string_literal
-    } #else #if i32_eq code 11i32 { TermKind::char_literal } #else #if i32_eq code 12i32 {
-        TermKind::package_root
-    } #else #if i32_eq code 13i32 { TermKind::field_access } #else #if i32_eq code 14i32 {
-        TermKind::method_call
-    } #else { TermKind::forall }
+    #if i32_eq code 1i32 {
+        #return TermKind::name;
+    };
+    #if i32_eq code 2i32 {
+        #return TermKind::path;
+    };
+    #if i32_eq code 3i32 {
+        #return TermKind::number;
+    };
+    #if i32_eq code 4i32 {
+        #return TermKind::unit;
+    };
+    #if i32_eq code 5i32 {
+        #return TermKind::group;
+    };
+    #if i32_eq code 6i32 {
+        #return TermKind::application;
+    };
+    #if i32_eq code 7i32 {
+        #return TermKind::arrow;
+    };
+    #if i32_eq code 8i32 {
+        #return TermKind::binder;
+    };
+    #if i32_eq code 9i32 {
+        #return TermKind::tuple;
+    };
+    #if i32_eq code 10i32 {
+        #return TermKind::string_literal;
+    };
+    #if i32_eq code 11i32 {
+        #return TermKind::char_literal;
+    };
+    #if i32_eq code 12i32 {
+        #return TermKind::package_root;
+    };
+    #if i32_eq code 13i32 {
+        #return TermKind::field_access;
+    };
+    #if i32_eq code 14i32 {
+        #return TermKind::method_call;
+    };
+    #if i32_eq code 15i32 {
+        #return TermKind::forall;
+    };
+    #if i32_eq code 16i32 {
+        #return TermKind::wildcard;
+    };
+    #if i32_eq code 17i32 {
+        #return TermKind::let_binding;
+    };
+    #if i32_eq code 18i32 {
+        #return TermKind::effect_binding;
+    };
+    #if i32_eq code 19i32 {
+        #return TermKind::expression_statement;
+    };
+    #if i32_eq code 20i32 {
+        #return TermKind::statements;
+    };
+    #if i32_eq code 21i32 {
+        #return TermKind::block;
+    };
+    #if i32_eq code 22i32 {
+        #return TermKind::branches;
+    };
+    #if i32_eq code 23i32 {
+        #return TermKind::conditional;
+    };
+    #if i32_eq code 24i32 {
+        #return TermKind::return_statement;
+    };
+    #if i32_eq code 25i32 {
+        #return TermKind::break_statement;
+    };
+    #if i32_eq code 26i32 {
+        #return TermKind::continue_statement;
+    };
+    #if i32_eq code 27i32 {
+        #return TermKind::arguments;
+    };
+    #if i32_eq code 28i32 {
+        #return TermKind::loop_parameter;
+    };
+    #if i32_eq code 29i32 {
+        #return TermKind::parameters;
+    };
+    #if i32_eq code 30i32 {
+        #return TermKind::loop_expression;
+    };
+    #if i32_eq code 31i32 {
+        #return TermKind::constructor_pattern;
+    };
+    #if i32_eq code 32i32 {
+        #return TermKind::field;
+    };
+    #if i32_eq code 33i32 {
+        #return TermKind::fields;
+    };
+    #if i32_eq code 34i32 {
+        #return TermKind::struct_pattern;
+    };
+    #if i32_eq code 35i32 {
+        #return TermKind::struct_literal;
+    };
+    #if i32_eq code 36i32 {
+        #return TermKind::guarded_pattern;
+    };
+    #if i32_eq code 37i32 {
+        #return TermKind::match_arm;
+    };
+    #if i32_eq code 38i32 {
+        #return TermKind::arms;
+    };
+    #if i32_eq code 39i32 {
+        #return TermKind::match_expression;
+    };
+    #if i32_eq code 40i32 {
+        #return TermKind::source_file;
+    };
+    #if i32_eq code 41i32 {
+        #return TermKind::items;
+    };
+    #if i32_eq code 42i32 {
+        #return TermKind::public_item;
+    };
+    #if i32_eq code 43i32 {
+        #return TermKind::use_item;
+    };
+    #if i32_eq code 44i32 {
+        #return TermKind::module_item;
+    };
+    #if i32_eq code 45i32 {
+        #return TermKind::entrypoint_item;
+    };
+    #if i32_eq code 46i32 {
+        #return TermKind::function_item;
+    };
+    #if i32_eq code 47i32 {
+        #return TermKind::signature;
+    };
+    #if i32_eq code 48i32 {
+        #return TermKind::struct_item;
+    };
+    #if i32_eq code 49i32 {
+        #return TermKind::type_item;
+    };
+    #if i32_eq code 51i32 {
+        #return TermKind::builtin_item;
+    };
+    #if i32_eq code 52i32 {
+        #return TermKind::alias_item;
+    };
+    #if i32_eq code 53i32 {
+        #return TermKind::trait_item;
+    };
+    #if i32_eq code 54i32 {
+        #return TermKind::impl_item;
+    };
+    #if i32_eq code 55i32 {
+        #return TermKind::trait_target;
+    };
+    #if i32_eq code 56i32 {
+        #return TermKind::constrained;
+    };
+    #if i32_eq code 57i32 {
+        #return TermKind::impl_parameters;
+    };
+    #if i32_eq code 58i32 {
+        #return TermKind::parameterized;
+    };
+    #if i32_eq code 59i32 {
+        #return TermKind::ptx_item;
+    };
+    #if i32_eq code 60i32 {
+        #return TermKind::ptx_names;
+    };
+    #if i32_eq code 61i32 {
+        #return TermKind::ptx_options;
+    };
+    #if i32_eq code 62i32 {
+        #return TermKind::prop_item;
+    };
+    #if i32_eq code 63i32 {
+        #return TermKind::theorem_item;
+    };
+    #if i32_eq code 64i32 {
+        #return TermKind::model_item;
+    };
+    #if i32_eq code 65i32 {
+        #return TermKind::model_init;
+    };
+    #if i32_eq code 66i32 {
+        #return TermKind::model_action;
+    };
+    #if i32_eq code 67i32 {
+        #return TermKind::model_invariant;
+    };
+    #if i32_eq code 68i32 {
+        #return TermKind::model_terminal;
+    };
+    #if i32_eq code 69i32 {
+        #return TermKind::guarded_action;
+    };
+    #if i32_eq code 70i32 {
+        #return TermKind::partial_arrow;
+    };
+    TermKind::members
 }
 #fn term_node_limit : (state : TermState) -> (span : Span) -> TermState {
     #match state {
@@ -1730,37 +1881,41 @@
     }
     = token;
     #match kind {
-        TokenKind::keyword =>
+        TokenKind::keyword => span_matches state span text,
+        _ => (state, false),
+    }
+}
+
+#fn span_matches : (state : TermState) ->
+    (span : Span) ->
+    (text : StaticBytes) ->
+    (TermState, bool) {
+    #let Span {
+        source_id = id,
+        start = start,
+        end = end
+    }
+    = span;
+    #match state {
+        TermState::state value nodes cursor limit depth error =>
             {
-                #let Span {
-                    source_id = id,
-                    start = start,
-                    end = end
-                }
-                = span;
-                #match state {
-                    TermState::state value nodes cursor limit depth error =>
+                #match value {
+                    Lexed::lexed bytes n id pieces lexical_error =>
                         {
-                            #match value {
-                                Lexed::lexed bytes n id pieces lexical_error =>
-                                    {
-                                        #let (bytes, yes) = matches bytes start end text;
-                                        (
-                                            TermState::state
-                                                (Lexed::lexed bytes n id pieces lexical_error)
-                                                nodes
-                                                cursor
-                                                limit
-                                                depth
-                                                error,
-                                            yes
-                                        )
-                                    },
-                            }
+                            #let (bytes, yes) = matches bytes start end text;
+                            (
+                                TermState::state
+                                    (Lexed::lexed bytes n id pieces lexical_error)
+                                    nodes
+                                    cursor
+                                    limit
+                                    depth
+                                    error,
+                                yes
+                            )
                         },
                 }
             },
-        _ => (state, false),
     }
 }
 #fn term_atom_start : (state : TermState) -> (token : Token) -> (TermState, bool) {
@@ -1783,47 +1938,93 @@
         _ => (state, false),
     }
 }
-// One recursive level is charged for an arrow RHS or delimited child. Flat
-// path/application/tuple chains are loops and do not consume recursive depth.
+// Groups and arrow right-hand sides consume one extra level. The
+// remaining operands in one flat arrow chain share that level.
 #fn term_parse_arrow : (state : TermState) -> (depth : i32) -> (TermState, i32) {
+    parse_arrow_until state depth false
+}
+
+#fn arrow_operand : (state : TermState) -> (depth : i32) -> (stop : bool) -> (TermState, i32) {
     #let (state, allowed) = term_enter state depth;
-    #if bool_not allowed { (state, -1i32) } #else {
-        #let (state, next, token) = term_peek state;
-        #let (state, universal) = term_is_keyword state token "#forall";
-        #let (state, left) = #if universal {
-            #let Token {
-                kind = kind,
-                span = start
-            }
-            = token;
-            term_parse_forall (term_cursor state next) start depth
-        } #else { term_parse_application state depth };
-        #let (state, failed) = term_failed state;
-        #if failed { (state, -1i32) } #else {
-            #let (state, next, token) = term_peek state;
-            #let Token {
-                kind = kind,
-                span = span
-            }
-            = token;
-            #match kind {
-                TokenKind::arrow =>
-                    {
-                        #let (state, right) = term_parse_arrow
-                            (term_cursor state next)
-                            (i32_add depth 1i32);
-                        #let (state, failed) = term_failed state;
-                        #if failed { (state, -1i32) } #else {
-                            term_join state TermKind::arrow left right
-                        }
-                    },
-                _ => (state, left),
-            }
-        }
+    #if bool_not allowed {
+        #return (state, -1i32);
+    };
+    #let (state, next, token) = term_peek state;
+    #let (state, universal) = term_is_keyword state token "#forall";
+    #if universal { term_parse_forall (term_cursor state next) token.span depth stop } #else {
+        parse_expression_start state next token depth stop
     }
 }
-#fn term_parse_application : (state : TermState) -> (depth : i32) -> (TermState, i32) {
-    #let (state, first) = term_parse_postfix state depth;
+
+// Keep the single-operand path allocation-free. Fold the left operands
+// backwards so a -> b -> c has the same postorder as a -> (b -> c).
+#fn parse_arrow_until : (state : TermState) -> (depth : i32) -> (stop : bool) -> (TermState, i32) {
+    #let (state, left) = arrow_operand state depth stop;
+    #if i32_lt left 0i32 {
+        #return (state, -1i32);
+    };
+    #let (state, next, token) = term_peek state;
+    #match token.kind {
+        TokenKind::arrow => (),
+        _ =>
+            {
+                #return (state, left);
+            },
+    };
+    #let child = i32_add depth 1i32;
+    #let (state, operands, count, right) = #loop
+        (state : TermState = term_cursor state next)
+        (operands : Vec i32 = vec_push i32 (vec_new i32 4i32) left)
+        (count : i32 = 1i32)
+    {
+        #let (state, node) = arrow_operand state child stop;
+        #if i32_lt node 0i32 {
+            #break (state, operands, 0i32, -1i32);
+        };
+        #let (state, next, token) = term_peek state;
+        #match token.kind {
+            TokenKind::arrow =>
+                {
+                    #continue
+                        (term_cursor state next)
+                        (vec_push i32 operands node)
+                        (i32_add count 1i32);
+                },
+            _ =>
+                {
+                    #break (state, operands, count, node);
+                },
+        }
+    };
+    fold_arrows state operands count right
+}
+
+#fn fold_arrows : (state : TermState) ->
+    (operands : Vec i32) ->
+    (count : i32) ->
+    (right : i32) ->
+    (TermState, i32) {
+    #loop
+        (state : TermState = state)
+        (operands : Vec i32 = operands)
+        (n : i32 = count)
+        (node : i32 = right)
+    {
+        #if bool_or (i32_eq n 0i32) (i32_lt node 0i32) {
+            vec_free i32 operands;
+            #break (state, node);
+        };
+        #let index = i32_sub n 1i32;
+        #let (operands, left) = vec_get i32 operands index;
+        #let (state, joined) = term_join state TermKind::arrow left node;
+        #continue state operands index joined;
+    }
+}
+#fn term_parse_application : (state : TermState) ->
+    (depth : i32) ->
+    (stop : bool) ->
+    (TermState, i32) {
+    #let (state, first) = term_parse_postfix state depth stop;
     #loop (state : TermState = state) (left : i32 = first) {
         #let (state, failed) = term_failed state;
         #if failed {
@@ -1834,7 +2035,7 @@
         #if bool_not starts {
             #break (state, left);
         };
-        #let (state, right) = term_parse_postfix state depth;
+        #let (state, right) = term_parse_postfix state depth stop;
         #let (state, failed) = term_failed state;
         #if failed {
             #break (state, -1i32);
@@ -1843,7 +2044,60 @@
         #continue state node;
     }
 }
-#fn term_parse_postfix : (state : TermState) -> (depth : i32) -> (TermState, i32) {
+#fn parse_bracket : (state : TermState) -> (left : i32) -> (depth : i32) -> (TermState, i32) {
+    #let (state, right) = term_parse_arrow state (i32_add depth 1i32);
+    #if i32_lt right 0i32 {
+        #return (state, -1i32);
+    };
+    #let (state, next, token) = term_peek state;
+    #match token.kind {
+        TokenKind::right_bracket =>
+            {
+                #let (state, open) = term_bounds state left;
+                term_push
+                    (term_cursor state next)
+                    TermKind::application
+                    (span_through open token.span)
+                    left
+                    right
+            },
+        _ => (term_fail_at state TermErrorKind::expected_right_bracket token, -1i32),
+    }
+}
+
+// A plain function name lives in declaration metadata. Materialize it
+// early only if a suffix needs a left child.
+#fn declared_suffixes : (state : TermState) ->
+    (name : Span) ->
+    (first : i32) ->
+    (depth : i32) ->
+    (TermState, i32) {
+    #loop (state : TermState = state) (left : i32 = first) {
+        #let (state, next, token) = term_peek state;
+        #match token.kind {
+            TokenKind::left_bracket =>
+                {
+                    #let (state, left) = #if i32_lt left 0i32 {
+                        term_push state TermKind::name name -1i32 -1i32
+                    } #else { (state, left) };
+                    #if i32_lt left 0i32 {
+                        #break (state, -1i32);
+                    };
+                    #let (state, node) = parse_bracket (term_cursor state next) left depth;
+                    #if i32_lt node 0i32 {
+                        #break (state, -1i32);
+                    };
+                    #continue state node;
+                },
+            _ =>
+                {
+                    #break (state, left);
+                },
+        }
+    }
+}
+
+#fn term_parse_postfix : (state : TermState) -> (depth : i32) -> (stop : bool) -> (TermState, i32) {
     #let (state, next, token) = term_peek state;
     #let Token {
         kind = kind,
@@ -1874,63 +2128,23 @@
         }
         = token;
         #match kind {
+            TokenKind::left_brace =>
+                {
+                    #if bool_or stop (bool_not path_head) {
+                        #break (state, left);
+                    };
+                    #let (state, value) = parse_fields
+                        (term_cursor state next)
+                        left
+                        depth
+                        false
+                        false;
+                    #continue state value false;
+                },
             TokenKind::left_bracket =>
                 {
-                    #let (state, right) = term_parse_arrow
-                        (term_cursor state next)
-                        (i32_add depth 1i32);
-                    #let (state, failed) = term_failed state;
-                    #if failed {
-                        #break (state, -1i32);
-                    };
-                    #let (state, end_cursor, token) = term_peek state;
-                    #let Token {
-                        kind = kind,
-                        span = close
-                    }
-                    = token;
-                    #match kind {
-                        TokenKind::right_bracket =>
-                            {
-                                #let (state, open) = term_bounds state left;
-                                #let Span {
-                                    source_id = id,
-                                    start = start,
-                                    end = ignored
-                                }
-                                = open;
-                                #let Span {
-                                    source_id = other,
-                                    start = ignored_start,
-                                    end = end
-                                }
-                                = close;
-                                #let (state, node) = term_push
-                                    (term_cursor state end_cursor)
-                                    TermKind::application
-                                    (
-                                        Span {
-                                            source_id = id,
-                                            start = start,
-                                            end = end
-                                        }
-                                    )
-                                    left
-                                    right;
-                                #continue state node path_head;
-                            },
-                        _ =>
-                            {
-                                #break
-                                    (
-                                        term_fail_at
-                                            state
-                                            TermErrorKind::expected_right_bracket
-                                            token,
-                                        -1i32
-                                    );
-                            },
-                    }
+                    #let (state, node) = parse_bracket (term_cursor state next) left depth;
+                    #continue state node path_head;
                 },
             TokenKind::double_colon =>
                 {
@@ -2093,7 +2307,11 @@
         }
     }
 }
-#fn term_parse_forall : (state : TermState) -> (start : Span) -> (depth : i32) -> (TermState, i32) {
+#fn term_parse_forall : (state : TermState) ->
+    (start : Span) ->
+    (depth : i32) ->
+    (stop : bool) ->
+    (TermState, i32) {
     #let (state, name, ty) = term_parse_binder_parts state depth;
     #let (state, failed) = term_failed state;
     #if failed { (state, -1i32) } #else {
@@ -2113,7 +2331,7 @@
                         ty;
                     #let (state, failed) = term_failed state;
                     #if failed { (state, -1i32) } #else {
-                        #let (state, body) = term_parse_arrow state (i32_add depth 1i32);
+                        #let (state, body) = parse_arrow_until state (i32_add depth 1i32) stop;
                         #let (state, failed) = term_failed state;
                         #if failed { (state, -1i32) } #else {
                             #let (state, finish) = term_bounds state body;
@@ -2617,6 +2835,7 @@
     #pub ty : i32,
     #pub effect : Option Span,
     #pub body : Span,
+    #pub statements : Option i32,
     #pub tail : Option i32,
 }
 #pub #type Declaration : Type[0] {
@@ -2635,7 +2854,7 @@
     #pub actual : Option TokenKind,
 }
 #type DeclarationOutcome : Type[0] {
-    complete : Declaration -> DeclarationOutcome,
+    complete : Declaration -> i32 -> DeclarationOutcome,
     syntax_error : DeclarationError -> DeclarationOutcome,
     term_failed : DeclarationOutcome,
 }
@@ -2711,7 +2930,9 @@
                             };
                             (
                                 term_cursor state next,
-                                DeclarationOutcome::complete (Declaration::entrypoint entrypoint)
+                                DeclarationOutcome::complete
+                                    (Declaration::entrypoint entrypoint)
+                                    -1i32
                             )
                         },
                     _ =>
@@ -2746,25 +2967,701 @@
         _ => (term_fail_at state TermErrorKind::expected_identifier token, Option::none Span),
     }
 }
-#fn declaration_parse_tail : (state : TermState) -> (TermState, Option i32) {
-    #let (state, next, token) = term_peek state;
-    #let Token {
-        kind = kind,
-        span = span
-    }
-    = token;
-    #match kind {
-        TokenKind::right_brace => (state, Option::none i32),
-        _ =>
-            {
-                #let (state, tail) = term_parse_arrow state 0i32;
-                (state, term_index tail)
-            },
+// A body leaves the closing brace for its caller. Each list link points
+// back to the previous link, so flat statement sequences use constant stack.
+#fn parse_body : (state : TermState) -> (depth : i32) -> (TermState, i32, i32) {
+    #loop (state : TermState = state) (previous : i32 = -1i32) {
+        #let (state, next, token) = term_peek state;
+        #match token.kind {
+            TokenKind::right_brace =>
+                {
+                    #break (state, previous, -1i32);
+                },
+            _ => (),
+        };
+        #let (state, local) = term_is_keyword state token "#fn";
+        #let (state, theorem) = term_is_keyword state token "#theorem";
+        #if bool_or local theorem {
+            #let (state, item) = parse_callable state next token theorem (i32_add depth 1i32);
+            #if i32_lt item 0i32 {
+                #break (state, -1i32, -1i32);
+            };
+            #let (state, link) = append_node state TermKind::statements previous item;
+            #if i32_lt link 0i32 {
+                #break (state, -1i32, -1i32);
+            };
+            #continue state link;
+        };
+        #let (state, binding) = term_is_keyword state token "#let";
+        #let (state, returning) = term_is_keyword state token "#return";
+        #let (state, breaking) = term_is_keyword state token "#break";
+        #let (state, continuing) = term_is_keyword state token "#continue";
+        #let (state, statement) = #if bool_or returning (bool_or breaking continuing) {
+            parse_jump (term_cursor state next) token.span depth returning continuing
+        } #else #if binding { parse_binding (term_cursor state next) token.span depth } #else {
+            #let (state, conditional) = term_is_keyword state token "#if";
+            #let (state, value) = #if conditional {
+                parse_if (term_cursor state next) token.span depth true
+            } #else { term_parse_arrow state depth };
+            #if i32_lt value 0i32 {
+                #break (state, -1i32, -1i32);
+            };
+            #let (state, next, end) = term_peek state;
+            #match end.kind {
+                TokenKind::semicolon =>
+                    term_push
+                        (term_cursor state next)
+                        TermKind::expression_statement
+                        (span_through token.span end.span)
+                        value
+                        -1i32,
+                _ =>
+                    {
+                        #break (state, previous, value);
+                    },
+            }
+        };
+        #if i32_lt statement 0i32 {
+            #break (state, -1i32, -1i32);
+        };
+        #let (state, link) = append_node state TermKind::statements previous statement;
+        #if i32_lt link 0i32 {
+            #break (state, -1i32, -1i32);
+        };
+        #continue state link;
     }
 }
+
+#fn append_node : (state : TermState) ->
+    (kind : TermKind) ->
+    (previous : i32) ->
+    (item : i32) ->
+    (TermState, i32) {
+    #if i32_lt previous 0i32 {
+        #let (state, span) = term_bounds state item;
+        term_push state kind span previous item
+    } #else { term_join state kind previous item }
+}
+
+#fn parse_jump : (state : TermState) ->
+    (start : Span) ->
+    (depth : i32) ->
+    (returning : bool) ->
+    (continuing : bool) ->
+    (TermState, i32) {
+    #let kind = #if returning { TermKind::return_statement } #else #if continuing {
+        TermKind::continue_statement
+    } #else { TermKind::break_statement };
+    #loop (state : TermState = state) (args : i32 = -1i32) {
+        #let (state, next, token) = term_peek state;
+        #match token.kind {
+            TokenKind::semicolon =>
+                {
+                    #if bool_and returning (i32_lt args 0i32) {
+                        #break (term_fail_at state TermErrorKind::expected_term token, -1i32);
+                    };
+                    #break
+                        (
+                            term_push
+                                (term_cursor state next)
+                                kind
+                                (span_through start token.span)
+                                args
+                                -1i32
+                        );
+                },
+            _ => (),
+        };
+        #if continuing {
+            #let (state, arg) = term_parse_postfix state depth false;
+            #if i32_lt arg 0i32 {
+                #break (state, -1i32);
+            };
+            #let (state, link) = append_node state TermKind::arguments args arg;
+            #if i32_lt link 0i32 {
+                #break (state, -1i32);
+            };
+            #continue state link;
+        };
+        #if i32_gte args 0i32 {
+            #break (term_fail_at state TermErrorKind::expected_semicolon token, -1i32);
+        };
+        #let (state, value) = term_parse_arrow state depth;
+        #if i32_lt value 0i32 {
+            #break (state, -1i32);
+        };
+        #continue state value;
+    }
+}
+
+#fn parse_loop : (state : TermState) -> (start : Span) -> (depth : i32) -> (TermState, i32) {
+    #loop (state : TermState = state) (params : i32 = -1i32) {
+        #let (state, next, open) = term_peek state;
+        #match open.kind {
+            TokenKind::left_paren => (),
+            _ =>
+                {
+                    #let (state, body) = parse_block state depth;
+                    #if i32_lt body 0i32 {
+                        #break (state, -1i32);
+                    };
+                    #let (state, span) = term_bounds state body;
+                    #break
+                        (
+                            term_push
+                                state
+                                TermKind::loop_expression
+                                (span_through start span)
+                                params
+                                body
+                        );
+                },
+        };
+        #let (state, name, ty) = term_parse_binder_parts (term_cursor state next) depth;
+        #if i32_lt ty 0i32 {
+            #break (state, -1i32);
+        };
+        #let (state, binder) = term_join state TermKind::binder name ty;
+        #if i32_lt binder 0i32 {
+            #break (state, -1i32);
+        };
+        #let (state, next, equals) = term_peek state;
+        #match equals.kind {
+            TokenKind::equals => (),
+            _ =>
+                {
+                    #break (term_fail_at state TermErrorKind::expected_assignment equals, -1i32);
+                },
+        };
+        #let (state, initial) = term_parse_arrow (term_cursor state next) (i32_add depth 1i32);
+        #if i32_lt initial 0i32 {
+            #break (state, -1i32);
+        };
+        #let (state, next, close) = term_peek state;
+        #match close.kind {
+            TokenKind::right_paren => (),
+            _ =>
+                {
+                    #break (term_fail_at state TermErrorKind::expected_right_paren close, -1i32);
+                },
+        };
+        #let (state, param) = term_push
+            (term_cursor state next)
+            TermKind::loop_parameter
+            (span_through open.span close.span)
+            binder
+            initial;
+        #if i32_lt param 0i32 {
+            #break (state, -1i32);
+        };
+        #let (state, link) = append_node state TermKind::parameters params param;
+        #if i32_lt link 0i32 {
+            #break (state, -1i32);
+        };
+        #continue state link;
+    }
+}
+
+// Binding patterns do not admit constructors. Match patterns also allow
+// qualified constructors with recursively parsed positional arguments.
+#fn parse_pattern : (state : TermState) -> (depth : i32) -> (matching : bool) -> (TermState, i32) {
+    #let (state, allowed) = term_enter state depth;
+    #if bool_not allowed {
+        #return (state, -1i32);
+    };
+    #let (state, next, token) = term_peek state;
+    #match token.kind {
+        TokenKind::underscore =>
+            {
+                #return
+                    (term_push (term_cursor state next) TermKind::wildcard token.span -1i32 -1i32);
+            },
+        TokenKind::left_paren =>
+            {
+                #return (parse_pattern_tuple (term_cursor state next) token.span depth matching);
+            },
+        _ => (),
+    };
+    #let (state, package) = term_is_keyword state token "#package";
+    #let (state, first) = #if bool_and matching package {
+        term_parse_package_path (term_cursor state next) token.span
+    } #else { term_parse_name state next token };
+    #if i32_lt first 0i32 {
+        #return (state, -1i32);
+    };
+    #loop (state : TermState = state) (path : i32 = first) (qualified : bool = package) {
+        #let (state, next, token) = term_peek state;
+        #match token.kind {
+            TokenKind::left_brace =>
+                {
+                    #break (parse_fields (term_cursor state next) path depth true matching);
+                },
+            TokenKind::double_colon =>
+                {
+                    #if bool_not matching {
+                        #break (state, path);
+                    };
+                    #let (state, next, name) = term_peek (term_cursor state next);
+                    #let (state, segment) = term_parse_name state next name;
+                    #if i32_lt segment 0i32 {
+                        #break (state, -1i32);
+                    };
+                    #let (state, node) = term_join state TermKind::path path segment;
+                    #if i32_lt node 0i32 {
+                        #break (state, -1i32);
+                    };
+                    #continue state node true;
+                },
+            _ => (),
+        };
+        #if bool_not qualified {
+            #break (state, path);
+        };
+        #break (parse_constructor state path depth);
+    }
+}
+
+#fn parse_constructor : (state : TermState) -> (path : i32) -> (depth : i32) -> (TermState, i32) {
+    #loop (state : TermState = state) (args : i32 = -1i32) {
+        #let (state, next, token) = term_peek state;
+        #let (state, package) = term_is_keyword state token "#package";
+        #let starts = #match token.kind {
+            TokenKind::identifier => true,
+            TokenKind::underscore => true,
+            TokenKind::left_paren => true,
+            _ => package,
+        };
+        #if bool_not starts {
+            #if i32_lt args 0i32 {
+                #let (state, span) = term_bounds state path;
+                #break (term_push state TermKind::constructor_pattern span path args);
+            };
+            #break (term_join state TermKind::constructor_pattern path args);
+        };
+        #let (state, arg) = parse_pattern state (i32_add depth 1i32) true;
+        #if i32_lt arg 0i32 {
+            #break (state, -1i32);
+        };
+        #let (state, link) = append_node state TermKind::arguments args arg;
+        #if i32_lt link 0i32 {
+            #break (state, -1i32);
+        };
+        #continue state link;
+    }
+}
+
+#fn parse_pattern_tuple : (state : TermState) ->
+    (open : Span) ->
+    (depth : i32) ->
+    (matching : bool) ->
+    (TermState, i32) {
+    #loop (state : TermState = state) (items : i32 = -1i32) {
+        #let (state, next, token) = term_peek state;
+        #match token.kind {
+            TokenKind::right_paren =>
+                {
+                    #if i32_lt items 0i32 {
+                        #if bool_not matching {
+                            #break
+                                (term_fail_at state TermErrorKind::expected_identifier token, -1i32);
+                        };
+                        #break
+                            (
+                                term_push
+                                    (term_cursor state next)
+                                    TermKind::unit
+                                    (span_through open token.span)
+                                    -1i32
+                                    -1i32
+                            );
+                    };
+                    #break
+                        (
+                            term_push
+                                (term_cursor state next)
+                                TermKind::group
+                                (span_through open token.span)
+                                items
+                                -1i32
+                        );
+                },
+            _ => (),
+        };
+        #let (state, item) = parse_pattern state (i32_add depth 1i32) matching;
+        #if i32_lt item 0i32 {
+            #break (state, -1i32);
+        };
+        #let (state, next, separator) = term_peek state;
+        #let comma = #match separator.kind {
+            TokenKind::comma => true,
+            TokenKind::right_paren => false,
+            _ =>
+                {
+                    #break (term_fail_at state TermErrorKind::expected_right_paren separator, -1i32);
+                },
+        };
+        #let (state, link) = #if i32_lt items 0i32 {
+            #if comma {
+                #let (state, span) = term_bounds state item;
+                term_push state TermKind::tuple span item -1i32
+            } #else { (state, item) }
+        } #else { term_join state TermKind::tuple items item };
+        #if i32_lt link 0i32 {
+            #break (state, -1i32);
+        };
+        #let state = #if comma { term_cursor state next } #else { state };
+        #continue state link;
+    }
+}
+
+#fn parse_fields : (state : TermState) ->
+    (path : i32) ->
+    (depth : i32) ->
+    (pattern : bool) ->
+    (matching : bool) ->
+    (TermState, i32) {
+    #loop (state : TermState = state) (fields : i32 = -1i32) {
+        #let (state, next, token) = term_peek state;
+        #match token.kind {
+            TokenKind::right_brace =>
+                {
+                    #let (state, span) = term_bounds state path;
+                    #let kind = #if pattern { TermKind::struct_pattern } #else {
+                        TermKind::struct_literal
+                    };
+                    #break
+                        (
+                            term_push
+                                (term_cursor state next)
+                                kind
+                                (span_through span token.span)
+                                path
+                                fields
+                        );
+                },
+            _ => (),
+        };
+        #let (state, name) = term_parse_name state next token;
+        #if i32_lt name 0i32 {
+            #break (state, -1i32);
+        };
+        #let (state, next, op) = term_peek state;
+        #match op.kind {
+            TokenKind::equals => (),
+            _ =>
+                {
+                    #break (term_fail_at state TermErrorKind::expected_assignment op, -1i32);
+                },
+        };
+        #let state = term_cursor state next;
+        #let child = i32_add depth 1i32;
+        #let (state, value) = #if pattern { parse_pattern state child matching } #else {
+            term_parse_arrow state child
+        };
+        #if i32_lt value 0i32 {
+            #break (state, -1i32);
+        };
+        #let (state, field) = term_join state TermKind::field name value;
+        #if i32_lt field 0i32 {
+            #break (state, -1i32);
+        };
+        #let (state, link) = append_node state TermKind::fields fields field;
+        #if i32_lt link 0i32 {
+            #break (state, -1i32);
+        };
+        #let (state, next, sep) = term_peek state;
+        #match sep.kind {
+            TokenKind::comma =>
+                {
+                    #continue (term_cursor state next) link;
+                },
+            TokenKind::right_brace =>
+                {
+                    #continue state link;
+                },
+            _ =>
+                {
+                    #break (term_fail_at state TermErrorKind::expected_comma sep, -1i32);
+                },
+        }
+    }
+}
+
+#fn parse_match : (state : TermState) -> (start : Span) -> (depth : i32) -> (TermState, i32) {
+    #let child = i32_add depth 1i32;
+    #let (state, value) = parse_arrow_until state child true;
+    #if i32_lt value 0i32 {
+        #return (state, -1i32);
+    };
+    #let (state, next, open) = term_peek state;
+    #match open.kind {
+        TokenKind::left_brace => (),
+        _ =>
+            {
+                #return (term_fail_at state TermErrorKind::expected_left_brace open, -1i32);
+            },
+    };
+    #loop (state : TermState = term_cursor state next) (arms : i32 = -1i32) {
+        #let (state, next, token) = term_peek state;
+        #match token.kind {
+            TokenKind::right_brace =>
+                {
+                    #break
+                        (
+                            term_push
+                                (term_cursor state next)
+                                TermKind::match_expression
+                                (span_through start token.span)
+                                value
+                                arms
+                        );
+                },
+            _ => (),
+        };
+        #let (state, pattern) = parse_pattern state child true;
+        #if i32_lt pattern 0i32 {
+            #break (state, -1i32);
+        };
+        #let (state, next, token) = term_peek state;
+        #let (state, guarded) = term_is_keyword state token "#if";
+        #let (state, pattern) = #if guarded {
+            #let (state, guard) = term_parse_arrow (term_cursor state next) child;
+            #if i32_lt guard 0i32 {
+                #break (state, -1i32);
+            };
+            term_join state TermKind::guarded_pattern pattern guard
+        } #else { (state, pattern) };
+        #if i32_lt pattern 0i32 {
+            #break (state, -1i32);
+        };
+        #let (state, next, arrow) = term_peek state;
+        #match arrow.kind {
+            TokenKind::fat_arrow => (),
+            _ =>
+                {
+                    #break (term_fail_at state TermErrorKind::expected_fat_arrow arrow, -1i32);
+                },
+        };
+        #let state = term_cursor state next;
+        #let (state, ignored, head) = term_peek state;
+        #let (state, result) = term_parse_arrow state child;
+        #if i32_lt result 0i32 {
+            #break (state, -1i32);
+        };
+        #let (state, arm) = term_join state TermKind::match_arm pattern result;
+        #if i32_lt arm 0i32 {
+            #break (state, -1i32);
+        };
+        #let (state, link) = append_node state TermKind::arms arms arm;
+        #if i32_lt link 0i32 {
+            #break (state, -1i32);
+        };
+        #let (state, next, sep) = term_peek state;
+        #match sep.kind {
+            TokenKind::comma =>
+                {
+                    #continue (term_cursor state next) link;
+                },
+            _ =>
+                #match head.kind {
+                    TokenKind::left_brace =>
+                        {
+                            #continue state link;
+                        },
+                    _ =>
+                        {
+                            #break (term_fail_at state TermErrorKind::expected_comma sep, -1i32);
+                        },
+                },
+        }
+    }
+}
+
+#fn parse_binding : (state : TermState) -> (start : Span) -> (depth : i32) -> (TermState, i32) {
+    #let (state, pattern) = parse_pattern state depth false;
+    #if i32_lt pattern 0i32 {
+        #return (state, -1i32);
+    };
+    #let (state, next, colon) = term_peek state;
+    #let (state, pattern) = #match colon.kind {
+        TokenKind::colon =>
+            {
+                #let (state, ty) = term_parse_arrow (term_cursor state next) depth;
+                #if i32_lt ty 0i32 {
+                    #return (state, -1i32);
+                };
+                term_join state TermKind::binder pattern ty
+            },
+        _ => (state, pattern),
+    };
+    #if i32_lt pattern 0i32 {
+        #return (state, -1i32);
+    };
+    #let (state, next, op) = term_peek state;
+    #let kind = #match op.kind {
+        TokenKind::equals => TermKind::let_binding,
+        TokenKind::left_arrow => TermKind::effect_binding,
+        _ =>
+            {
+                #return (term_fail_at state TermErrorKind::expected_assignment op, -1i32);
+            },
+    };
+    #let (state, value) = term_parse_arrow (term_cursor state next) depth;
+    #if i32_lt value 0i32 {
+        #return (state, -1i32);
+    };
+    #let (state, next, end) = term_peek state;
+    #match end.kind {
+        TokenKind::semicolon =>
+            term_push (term_cursor state next) kind (span_through start end.span) pattern value,
+        _ => (term_fail_at state TermErrorKind::expected_semicolon end, -1i32),
+    }
+}
+
+#fn parse_expression_start : (state : TermState) ->
+    (next : i32) ->
+    (token : Token) ->
+    (depth : i32) ->
+    (stop : bool) ->
+    (TermState, i32) {
+    #match token.kind {
+        TokenKind::left_brace =>
+            {
+                #return (parse_block state depth);
+            },
+        _ => (),
+    };
+    #let (state, conditional) = term_is_keyword state token "#if";
+    #let (state, matching) = term_is_keyword state token "#match";
+    #if matching {
+        #return (parse_match (term_cursor state next) token.span depth);
+    };
+    #let (state, looping) = term_is_keyword state token "#loop";
+    #if looping { parse_loop (term_cursor state next) token.span depth } #else #if conditional {
+        parse_if (term_cursor state next) token.span depth false
+    } #else { term_parse_application state depth stop }
+}
+
+#fn parse_block : (state : TermState) -> (depth : i32) -> (TermState, i32) {
+    #let (state, next, open) = term_peek state;
+    #match open.kind {
+        TokenKind::left_brace => (),
+        _ =>
+            {
+                #return (term_fail_at state TermErrorKind::expected_left_brace open, -1i32);
+            },
+    };
+    #let (state, statements, tail) = parse_body (term_cursor state next) (i32_add depth 1i32);
+    #let (state, failed) = term_failed state;
+    #if failed {
+        #return (state, -1i32);
+    };
+    #let (state, next, close) = term_peek state;
+    #match close.kind {
+        TokenKind::right_brace =>
+            term_push
+                (term_cursor state next)
+                TermKind::block
+                (span_through open.span close.span)
+                statements
+                tail,
+        _ => (term_fail_at state TermErrorKind::expected_right_brace close, -1i32),
+    }
+}
+
+#fn parse_if : (state : TermState) ->
+    (start : Span) ->
+    (depth : i32) ->
+    (statement : bool) ->
+    (TermState, i32) {
+    #let (state, allowed) = term_enter state depth;
+    #if bool_not allowed {
+        #return (state, -1i32);
+    };
+    #let child = i32_add depth 1i32;
+    // Defer each conditional until its alternative has been parsed. A flat
+    // else-if chain keeps one grammar depth and retains postorder indices.
+    #let (state, pending, count, tail) = #loop
+        (state : TermState = state)
+        (pending : Vec i32 = vec_new i32 0i32)
+        (count : i32 = 0i32)
+        (offset : i32 = start.start)
+    {
+        #let (state, condition) = parse_arrow_until state child true;
+        #if i32_lt condition 0i32 {
+            #break (state, pending, 0i32, -1i32);
+        };
+        #let (state, yes) = parse_block state child;
+        #if i32_lt yes 0i32 {
+            #break (state, pending, 0i32, -1i32);
+        };
+        #let pending = vec_push i32 (vec_push i32 (vec_push i32 pending offset) condition) yes;
+        #let count = i32_add count 3i32;
+        #let (state, next, token) = term_peek state;
+        #let (state, otherwise) = term_is_keyword state token "#else";
+        #if bool_not otherwise {
+            #let terminated = #match token.kind {
+                TokenKind::semicolon => statement,
+                _ => false,
+            };
+            #if terminated {
+                #break (state, pending, count, -1i32);
+            };
+            #break (term_fail_at state TermErrorKind::expected_else token, pending, 0i32, -1i32);
+        };
+        #let (state, next, token) = term_peek (term_cursor state next);
+        #let (state, nested) = term_is_keyword state token "#if";
+        #if nested {
+            #continue (term_cursor state next) pending count token.span.start;
+        };
+        #let (state, no) = parse_block state child;
+        #if i32_lt no 0i32 {
+            #break (state, pending, 0i32, -1i32);
+        };
+        #break (state, pending, count, no);
+    };
+    #let (state, pending, node) = #loop
+        (state : TermState = state)
+        (pending : Vec i32 = pending)
+        (remaining : i32 = count)
+        (no : i32 = tail)
+    {
+        #if i32_eq remaining 0i32 {
+            #break (state, pending, no);
+        };
+        #let base = i32_sub remaining 3i32;
+        #let (pending, offset) = vec_get i32 pending base;
+        #let (pending, condition) = vec_get i32 pending (i32_add base 1i32);
+        #let (pending, yes) = vec_get i32 pending (i32_add base 2i32);
+        #let (state, branches) = #if i32_lt no 0i32 {
+            #let (state, span) = term_bounds state yes;
+            term_push state TermKind::branches span yes -1i32
+        } #else { term_join state TermKind::branches yes no };
+        #if i32_lt branches 0i32 {
+            #break (state, pending, -1i32);
+        };
+        #let (state, last) = term_bounds state branches;
+        #let span = Span {
+            source_id = start.source_id,
+            start = offset,
+            end = last.end
+        };
+        #let (state, node) = term_push state TermKind::conditional span condition branches;
+        #if i32_lt node 0i32 {
+            #break (state, pending, -1i32);
+        };
+        #continue state pending base node;
+    };
+    vec_free i32 pending;
+    (state, node)
+}
+
 #fn declaration_parse_function : (state : TermState) ->
     (first : Span) ->
     (visibility : Option Span) ->
+    (file : bool) ->
+    (theorem : bool) ->
+    (depth : i32) ->
     (TermState, DeclarationOutcome) {
     #let (state, next, token) = term_peek state;
     #let Token {
@@ -2785,6 +3682,13 @@
                     );
             },
     };
+    #let (state, declared) = #if file { declared_suffixes state name -1i32 depth } #else {
+        (state, -1i32)
+    };
+    #let (state, failed) = term_failed state;
+    #if failed {
+        #return (state, DeclarationOutcome::term_failed);
+    };
     #let (state, next, token) = term_peek state;
     #let Token {
         kind = kind,
@@ -2804,12 +3708,19 @@
                     );
             },
     };
-    #let (state, ty) = term_parse_arrow state 0i32;
+    #let (state, ty) = parse_arrow_until state depth true;
     #let (state, failed) = term_failed state;
     #if failed {
         #return (state, DeclarationOutcome::term_failed);
     };
-    #let (state, effect) = declaration_take_effect state;
+    #let (state, ty) = #if bool_and file (bool_not theorem) { parse_requirements state ty true }
+        #else { (state, ty) };
+    #if i32_lt ty 0i32 {
+        #return (state, DeclarationOutcome::term_failed);
+    };
+    #let (state, effect) = #if theorem { (state, Option::none Span) } #else {
+        declaration_take_effect state
+    };
     #let (state, failed) = term_failed state;
     #if failed {
         #return (state, DeclarationOutcome::term_failed);
@@ -2834,7 +3745,7 @@
                     );
             },
     };
-    #let (state, tail) = declaration_parse_tail state;
+    #let (state, statements, tail) = parse_body state depth;
     #let (state, failed) = term_failed state;
     #if failed {
         #return (state, DeclarationOutcome::term_failed);
@@ -2855,11 +3766,12 @@
                     ty = ty,
                     effect = effect,
                     body = span_through open close,
-                    tail = tail,
+                    statements = term_index statements,
+                    tail = term_index tail,
                 };
                 (
                     term_cursor state next,
-                    DeclarationOutcome::complete (Declaration::function function)
+                    DeclarationOutcome::complete (Declaration::function function) declared
                 )
             },
         _ =>
@@ -2888,7 +3800,9 @@
         (state, next, token, Option::some Span first)
     } #else { (state, next, token, Option::none Span) };
     #let (state, function) = term_is_keyword state token "#fn";
-    #if function { declaration_parse_function (term_cursor state next) first visibility } #else {
+    #if function {
+        declaration_parse_function (term_cursor state next) first visibility false false 0i32
+    } #else {
         #let kind = #if public { DeclarationErrorKind::expected_function } #else {
             DeclarationErrorKind::expected_declaration
         };
@@ -2925,12 +3839,12 @@
     };
     #let (state, outcome) = declaration_parse state;
     #let (state, outcome) = #match outcome {
-        DeclarationOutcome::complete declaration =>
+        DeclarationOutcome::complete declaration _ =>
             {
                 #let (state, complete) = fragment_end state;
                 (
                     state,
-                    #if complete { DeclarationOutcome::complete declaration } #else {
+                    #if complete { DeclarationOutcome::complete declaration -1i32 } #else {
                         DeclarationOutcome::term_failed
                     }
                 )
@@ -2946,7 +3860,7 @@
         ParsedDeclaration::parsed_declaration terms outcome =>
             {
                 #let root = #match outcome {
-                    DeclarationOutcome::complete declaration =>
+                    DeclarationOutcome::complete declaration _ =>
                         Option::some Declaration declaration,
                     _ => Option::none Declaration,
                 };
@@ -2960,7 +3874,7 @@
         ParsedDeclaration::parsed_declaration terms outcome =>
             {
                 #let (terms, error) = #match outcome {
-                    DeclarationOutcome::complete _ => (terms, Option::none DeclarationError),
+                    DeclarationOutcome::complete _ _ => (terms, Option::none DeclarationError),
                     DeclarationOutcome::syntax_error error =>
                         (terms, Option::some DeclarationError error),
                     DeclarationOutcome::term_failed =>
@@ -3032,4 +3946,855 @@
 }
 #pub #fn declaration_free : (owner : ParsedDeclaration) -> () {
     lexed_free (declaration_into_lexed owner)
+}
+
+// File nodes share the term arena, with a single budget across declarations.
+// Names, modifiers and list links are stored explicitly even for an empty body.
+#pub #fn parse_file : (source_id : i32) -> (source : String) -> ParsedTerm {
+    parse_file_tokens (lex source_id source)
+}
+#pub #fn parse_file_tokens : (value : Lexed) -> ParsedTerm {
+    parse_file_tokens_with_limits value (max_term_nodes ()) (max_term_depth ())
+}
+#pub #fn parse_file_tokens_with_limits : (value : Lexed) ->
+    (node_limit : i32) ->
+    (depth_limit : i32) ->
+    ParsedTerm {
+    #let state = fragment_start value node_limit depth_limit;
+    #loop (state : TermState = state) (items : i32 = -1i32) {
+        #let (state, failed) = term_failed state;
+        #if failed {
+            #break (ParsedTerm::parsed_term state -1i32);
+        };
+        #let (state, next, token) = term_peek state;
+        #match token.kind {
+            TokenKind::eof =>
+                {
+                    #let span = Span {
+                        source_id = token.span.source_id,
+                        start = 0i32,
+                        end = token.span.end
+                    };
+                    #let (state, root) = term_push
+                        (term_cursor state next)
+                        TermKind::source_file
+                        span
+                        items
+                        -1i32;
+                    #break (ParsedTerm::parsed_term state root);
+                },
+            _ => (),
+        };
+        #let (state, public) = term_is_keyword state token "#pub";
+        #let state = #if public { term_cursor state next } #else { state };
+        #let (state, item) = parse_item state public;
+        #if i32_lt item 0i32 {
+            #break (ParsedTerm::parsed_term state -1i32);
+        };
+        #let (state, item) = with_visibility state public token.span item;
+        #if i32_lt item 0i32 {
+            #break (ParsedTerm::parsed_term state -1i32);
+        };
+        #let (state, link) = append_node state TermKind::items items item;
+        #continue state link;
+    }
+}
+
+#fn with_visibility : (state : TermState) ->
+    (public : bool) ->
+    (start : Span) ->
+    (item : i32) ->
+    (TermState, i32) {
+    #if public {
+        #let (state, span) = term_bounds state item;
+        term_push state TermKind::public_item (span_through start span) item -1i32
+    } #else { (state, item) }
+}
+
+#fn parse_callable : (state : TermState) ->
+    (next : i32) ->
+    (token : Token) ->
+    (theorem : bool) ->
+    (depth : i32) ->
+    (TermState, i32) {
+    #let (state, outcome) = declaration_parse_function
+        (term_cursor state next)
+        token.span
+        (Option::none Span)
+        true
+        theorem
+        depth;
+    #match outcome {
+        DeclarationOutcome::complete (Declaration::function f) declared =>
+            {
+                #let kind = #if theorem { TermKind::theorem_item } #else {
+                    TermKind::function_item
+                };
+                file_function state f declared kind
+            },
+        DeclarationOutcome::term_failed => (state, -1i32),
+        _ => (term_fail state TermErrorKind::expected_declaration, -1i32),
+    }
+}
+
+#fn parse_item : (state : TermState) -> (public : bool) -> (TermState, i32) {
+    #let (state, next, token) = term_peek state;
+    #let (state, function) = term_is_keyword state token "#fn";
+    #let (state, theorem) = term_is_keyword state token "#theorem";
+    #if bool_or function theorem { parse_callable state next token theorem 0i32 } #else {
+        #let (state, model) = term_is_keyword state token "#model";
+        #if bool_and model (bool_not public) {
+            #return (parse_model (term_cursor state next) token.span);
+        };
+        #let (state, prop) = term_is_keyword state token "#prop";
+        #if prop {
+            #return (parse_data (term_cursor state next) token.span TermKind::prop_item);
+        };
+        #let (state, trait) = term_is_keyword state token "#trait";
+        #if trait {
+            #return (parse_data (term_cursor state next) token.span TermKind::trait_item);
+        };
+        #let (state, implementation) = term_is_keyword state token "#impl";
+        #if bool_and implementation (bool_not public) {
+            #let (state, header) = parse_impl_header (term_cursor state next);
+            #return (parse_members state token.span TermKind::impl_item header);
+        };
+        #let (state, structure) = term_is_keyword state token "#struct";
+        #let (state, data) = term_is_keyword state token "#type";
+        #if bool_or structure data {
+            #let kind = #if structure { TermKind::struct_item } #else { TermKind::type_item };
+            #return (parse_data (term_cursor state next) token.span kind);
+        };
+        #let (state, ptx) = term_is_keyword state token "#compile_ptx";
+        #if bool_and ptx (bool_not public) {
+            #return (parse_ptx (term_cursor state next) token.span);
+        };
+        #let (state, builtin) = term_is_keyword state token "#bind_builtin";
+        #if bool_and builtin (bool_not public) {
+            #return (parse_builtin (term_cursor state next) token.span);
+        };
+        #let (state, alias) = term_is_keyword state token "#type_alias";
+        #if alias {
+            #return (parse_alias (term_cursor state next) token.span);
+        };
+        #let (state, import) = term_is_keyword state token "#use";
+        #let (state, module) = term_is_keyword state token "#mod";
+        #let (state, entry) = term_is_keyword state token "#entrypoint";
+        #let kind = #if import { TermKind::use_item } #else #if module { TermKind::module_item }
+            #else #if bool_and entry (bool_not public) { TermKind::entrypoint_item } #else {
+            #return (term_fail_at state TermErrorKind::expected_declaration token, -1i32);
+        };
+        parse_directive (term_cursor state next) token.span kind import
+    }
+}
+
+#fn parse_directive : (state : TermState) ->
+    (start : Span) ->
+    (kind : TermKind) ->
+    (import : bool) ->
+    (TermState, i32) {
+    #let (state, next, token) = term_peek state;
+    #let (state, package) = term_is_keyword state token "#package";
+    #let (state, first) = #if bool_and import package {
+        term_parse_package_path (term_cursor state next) token.span
+    } #else { term_parse_name state next token };
+    #loop (state : TermState = state) (path : i32 = first) {
+        #if i32_lt path 0i32 {
+            #break (state, -1i32);
+        };
+        #let (state, next, token) = term_peek state;
+        #match token.kind {
+            TokenKind::double_colon =>
+                {
+                    #if import {
+                        #let (state, next, segment) = term_peek (term_cursor state next);
+                        #let (state, node) = term_named_suffix
+                            state
+                            path
+                            TermKind::path
+                            next
+                            segment;
+                        #continue state node;
+                    };
+                },
+            _ => (),
+        };
+        #let (state, alias) = term_is_keyword state token "#as";
+        #let (state, name) = #if bool_and import alias {
+            #let (state, next, token) = term_peek (term_cursor state next);
+            term_parse_name state next token
+        } #else { (state, -1i32) };
+        #break (finish_directive state start kind path name);
+    }
+}
+
+#fn finish_directive : (state : TermState) ->
+    (start : Span) ->
+    (kind : TermKind) ->
+    (left : i32) ->
+    (right : i32) ->
+    (TermState, i32) {
+    #let (state, failed) = term_failed state;
+    #if failed {
+        #return (state, -1i32);
+    };
+    #let (state, next, end) = term_peek state;
+    #match end.kind {
+        TokenKind::semicolon =>
+            term_push (term_cursor state next) kind (span_through start end.span) left right,
+        _ => (term_fail_at state TermErrorKind::expected_semicolon end, -1i32),
+    }
+}
+
+#fn parse_ptx : (state : TermState) -> (start : Span) -> (TermState, i32) {
+    #let (state, next, token) = term_peek state;
+    #let (state, name) = term_parse_name state next token;
+    #if i32_lt name 0i32 {
+        #return (state, -1i32);
+    };
+    #let (state, next, token) = term_peek state;
+    #let (state, to) = term_is_keyword state token "#to";
+    #if bool_not to {
+        #return (term_fail_at state TermErrorKind::expected_to token, -1i32);
+    };
+    #let (state, next, token) = term_peek (term_cursor state next);
+    #let (state, value) = term_parse_name state next token;
+    #if i32_lt value 0i32 {
+        #return (state, -1i32);
+    };
+    #let (state, names) = term_join state TermKind::ptx_names name value;
+    #if i32_lt names 0i32 {
+        #return (state, -1i32);
+    };
+    #let (state, options) = parse_ptx_options state;
+    finish_directive state start TermKind::ptx_item names options
+}
+
+#fn parse_ptx_options : (state : TermState) -> (TermState, i32) {
+    #let (state, next, token) = term_peek state;
+    #let (state, arch) = term_is_keyword state token "#with";
+    #let (state, target) = #if arch {
+        #let (state, next, name) = term_peek (term_cursor state next);
+        #let (state, a) = span_matches state name.span "sm_52";
+        #let (state, b) = span_matches state name.span "sm_80";
+        #if bool_not (bool_or a b) {
+            #return (term_fail_at state TermErrorKind::invalid_ptx_target name, -1i32);
+        };
+        #let (state, node) = term_parse_name state next name;
+        #if i32_lt node 0i32 {
+            #return (state, -1i32);
+        };
+        (state, node)
+    } #else { (state, -1i32) };
+    #let (state, next, option) = term_peek state;
+    #let (state, block) = term_is_keyword state option "#block_x";
+    #if bool_not block {
+        #if bool_not arch {
+            #return (state, -1i32);
+        };
+        #let (state, last) = term_bounds state target;
+        #return (term_push state TermKind::ptx_options (span_through token.span last) target -1i32);
+    };
+    #let (state, next, size) = term_peek (term_cursor state next);
+    #let (state, valid) = #match size.kind {
+        TokenKind::number_literal => decimal_fits state size.span,
+        _ => (state, false),
+    };
+    #if bool_not valid {
+        #return (term_fail_at state TermErrorKind::invalid_block_size size, -1i32);
+    };
+    #let (state, width) = term_push (term_cursor state next) TermKind::number size.span -1i32 -1i32;
+    #if i32_lt width 0i32 {
+        #return (state, -1i32);
+    };
+    term_push state TermKind::ptx_options (span_through token.span size.span) target width
+}
+
+#fn decimal_fits : (state : TermState) -> (span : Span) -> (TermState, bool) {
+    #match state {
+        TermState::state value nodes cursor limit depth error =>
+            {
+                #let (value, text) = lexed_text value span;
+                #let ok = #match text {
+                    Option::some _ text =>
+                        {
+                            #let (text, result) = parse_i32_decimal
+                                text
+                                0i32
+                                (i32_sub span.end span.start);
+                            std_core::string::string_free text;
+                            #match result {
+                                Result::ok _ _ _ => true,
+                                _ => false,
+                            }
+                        },
+                    Option::none _ => false,
+                };
+                (TermState::state value nodes cursor limit depth error, ok)
+            },
+    }
+}
+
+#fn parse_builtin : (state : TermState) -> (start : Span) -> (TermState, i32) {
+    #let (state, next, token) = term_peek state;
+    #let (state, literal) = #match token.kind {
+        TokenKind::string_literal => term_parse_literal state next token false,
+        _ =>
+            {
+                #return (term_fail_at state TermErrorKind::invalid_literal token, -1i32);
+            },
+    };
+    #if i32_lt literal 0i32 {
+        #return (state, -1i32);
+    };
+    #let (state, next, token) = term_peek state;
+    #let (state, alias) = term_is_keyword state token "#as";
+    #if bool_not alias {
+        #return (term_fail_at state TermErrorKind::expected_alias token, -1i32);
+    };
+    #let (state, next, token) = term_peek (term_cursor state next);
+    #let (state, name) = term_parse_name state next token;
+    finish_directive state start TermKind::builtin_item literal name
+}
+
+#fn parse_alias : (state : TermState) -> (start : Span) -> (TermState, i32) {
+    #let (state, next, token) = term_peek state;
+    #let (state, name) = term_parse_name state next token;
+    #if i32_lt name 0i32 {
+        #return (state, -1i32);
+    };
+    #let (state, next, equals) = term_peek state;
+    #match equals.kind {
+        TokenKind::equals => (),
+        _ =>
+            {
+                #return (term_fail_at state TermErrorKind::expected_assignment equals, -1i32);
+            },
+    };
+    #let (state, target) = term_parse_arrow (term_cursor state next) 0i32;
+    finish_directive state start TermKind::alias_item name target
+}
+
+#fn optional_index : (index : Option i32) -> i32 {
+    #match index {
+        Option::some _ value => value,
+        Option::none _ => -1i32,
+    }
+}
+
+#fn file_signature : (state : TermState) ->
+    (binder : i32) ->
+    (effect : Option Span) ->
+    (TermState, i32) {
+    #match effect {
+        Option::some _ span =>
+            {
+                #let (state, effect) = term_push state TermKind::name span -1i32 -1i32;
+                #if i32_lt effect 0i32 {
+                    #return (state, -1i32);
+                };
+                term_join state TermKind::signature binder effect
+            },
+        Option::none _ =>
+            {
+                #let (state, span) = term_bounds state binder;
+                term_push state TermKind::signature span binder -1i32
+            },
+    }
+}
+
+#fn file_function : (state : TermState) ->
+    (f : FunctionDeclaration) ->
+    (declared : i32) ->
+    (kind : TermKind) ->
+    (TermState, i32) {
+    #let (state, name) = #if i32_lt declared 0i32 {
+        term_push state TermKind::name f.name -1i32 -1i32
+    } #else { (state, declared) };
+    #if i32_lt name 0i32 {
+        #return (state, -1i32);
+    };
+    #let (state, binder) = term_join state TermKind::binder name f.ty;
+    #if i32_lt binder 0i32 {
+        #return (state, -1i32);
+    };
+    #let (state, signature) = file_signature state binder f.effect;
+    #if i32_lt signature 0i32 {
+        #return (state, -1i32);
+    };
+    #let (state, body) = term_push
+        state
+        TermKind::block
+        f.body
+        (optional_index f.statements)
+        (optional_index f.tail);
+    #if i32_lt body 0i32 {
+        #return (state, -1i32);
+    };
+    term_push state kind f.span signature body
+}
+
+#fn parse_data : (state : TermState) -> (start : Span) -> (kind : TermKind) -> (TermState, i32) {
+    #let (state, header) = parse_member state true true;
+    parse_members state start kind header
+}
+
+// Only valid node indices reach this helper.
+#fn node_kind : (state : TermState) -> (index : i32) -> (TermState, TermKind) {
+    #match state {
+        TermState::state value nodes cursor limit depth error =>
+            {
+                #let (nodes, code) = vec_get i32 nodes (i32_mul index 5i32);
+                (TermState::state value nodes cursor limit depth error, term_kind_from_code code)
+            },
+    }
+}
+
+#fn parse_impl_header : (state : TermState) -> (TermState, i32) {
+    #loop (state : TermState = state) (parameters : i32 = -1i32) {
+        #let (state, next, token) = term_peek state;
+        #match token.kind {
+            TokenKind::left_paren =>
+                {
+                    #let (state, param) = term_parse_paren (term_cursor state next) token.span 0i32;
+                    #if i32_lt param 0i32 {
+                        #break (state, -1i32);
+                    };
+                    #let (state, kind) = node_kind state param;
+                    #match kind {
+                        TermKind::binder => (),
+                        _ =>
+                            {
+                                #break
+                                    (
+                                        term_fail_at state TermErrorKind::expected_parameter token,
+                                        -1i32
+                                    );
+                            },
+                    };
+                    #let (state, link) = append_node
+                        state
+                        TermKind::impl_parameters
+                        parameters
+                        param;
+                    #if i32_lt link 0i32 {
+                        #break (state, -1i32);
+                    };
+                    #continue state link;
+                },
+            _ => (),
+        };
+        #let generic = i32_gte parameters 0i32;
+        #let state = #if generic {
+            #match token.kind {
+                TokenKind::colon => term_cursor state next,
+                _ =>
+                    {
+                        #break (term_fail_at state TermErrorKind::expected_colon token, -1i32);
+                    },
+            }
+        } #else { state };
+        #let (state, target) = parse_trait_target state false;
+        #if i32_lt target 0i32 {
+            #break (state, -1i32);
+        };
+        #let (state, header) = #if generic {
+            term_join state TermKind::parameterized parameters target
+        } #else { (state, target) };
+        #break (parse_requirements state header false);
+    }
+}
+
+#fn parse_requirements : (state : TermState) ->
+    (base : i32) ->
+    (function : bool) ->
+    (TermState, i32) {
+    #loop (state : TermState = state) (header : i32 = base) {
+        #if i32_lt header 0i32 {
+            #break (state, -1i32);
+        };
+        #let (state, next, token) = term_peek state;
+        #let (state, requires) = term_is_keyword state token "#requires";
+        #if bool_not requires {
+            #break (state, header);
+        };
+        #let (state, target) = parse_trait_target (term_cursor state next) function;
+        #if i32_lt target 0i32 {
+            #break (state, -1i32);
+        };
+        #let (state, link) = term_join state TermKind::constrained header target;
+        #continue state link;
+    }
+}
+
+#fn parse_trait_target : (state : TermState) -> (function : bool) -> (TermState, i32) {
+    #let (state, next, token) = term_peek state;
+    #let (state, package) = term_is_keyword state token "#package";
+    #let (state, first) = #if package {
+        term_parse_package_path (term_cursor state next) token.span
+    } #else { term_parse_name state next token };
+    #loop (state : TermState = state) (path : i32 = first) {
+        #if i32_lt path 0i32 {
+            #break (state, -1i32);
+        };
+        #let (state, next, token) = term_peek state;
+        #match token.kind {
+            TokenKind::double_colon =>
+                {
+                    #let (state, next, segment) = term_peek (term_cursor state next);
+                    #let (state, node) = term_named_suffix state path TermKind::path next segment;
+                    #continue state node;
+                },
+            _ => (),
+        };
+        #let (state, target) = parse_arrow_until state 0i32 true;
+        #if i32_lt target 0i32 {
+            #break (state, -1i32);
+        };
+        #let state = #if function {
+            #let (state, kind) = node_kind state target;
+            #let invalid = #match kind {
+                TermKind::arrow => true,
+                TermKind::binder => true,
+                _ => false,
+            };
+            #if invalid {
+                #break (term_fail_at state TermErrorKind::invalid_requirement token, -1i32);
+            };
+            state
+        } #else { state };
+        #break (term_join state TermKind::trait_target path target);
+    }
+}
+
+#fn parse_members : (state : TermState) ->
+    (start : Span) ->
+    (kind : TermKind) ->
+    (header : i32) ->
+    (TermState, i32) {
+    #if i32_lt header 0i32 {
+        #return (state, -1i32);
+    };
+    #let (state, next, open) = term_peek state;
+    #match open.kind {
+        TokenKind::left_brace => (),
+        _ =>
+            {
+                #return (term_fail_at state TermErrorKind::expected_left_brace open, -1i32);
+            },
+    };
+    #loop (state : TermState = term_cursor state next) (members : i32 = -1i32) {
+        #let (state, next, token) = term_peek state;
+        #match token.kind {
+            TokenKind::right_brace =>
+                {
+                    #break
+                        (
+                            term_push
+                                (term_cursor state next)
+                                kind
+                                (span_through start token.span)
+                                header
+                                members
+                        );
+                },
+            _ => (),
+        };
+        #let implementation = #match kind {
+            TermKind::impl_item => true,
+            _ => false,
+        };
+        #let trait = #match kind {
+            TermKind::trait_item => true,
+            _ => false,
+        };
+        #let (state, public) = term_is_keyword state token "#pub";
+        #let state = #if bool_and public (bool_not trait) { term_cursor state next } #else {
+            state
+        };
+        #let (state, member) = #if implementation {
+            #let (state, next, method) = term_peek state;
+            #let (state, function) = term_is_keyword state method "#fn";
+            #if bool_not function {
+                #break (term_fail_at state TermErrorKind::expected_declaration method, -1i32);
+            };
+            parse_callable state next method false 0i32
+        } #else {
+            #let constructor = #match kind {
+                TermKind::type_item => true,
+                TermKind::prop_item => true,
+                _ => false,
+            };
+            parse_member state false constructor
+        };
+        #if i32_lt member 0i32 {
+            #break (state, -1i32);
+        };
+        #let (state, member) = #if trait {
+            #let (state, effect) = declaration_take_effect state;
+            #let (state, failed) = term_failed state;
+            #if failed {
+                #break (state, -1i32);
+            };
+            file_signature state member effect
+        } #else { with_visibility state public token.span member };
+        #if i32_lt member 0i32 {
+            #break (state, -1i32);
+        };
+        #let (state, link) = append_node state TermKind::members members member;
+        #if i32_lt link 0i32 {
+            #break (state, -1i32);
+        };
+        #if implementation {
+            #continue state link;
+        };
+        #let (state, next, sep) = term_peek state;
+        #match sep.kind {
+            TokenKind::comma =>
+                {
+                    #continue (term_cursor state next) link;
+                },
+            _ =>
+                {
+                    #break (term_fail_at state TermErrorKind::expected_comma sep, -1i32);
+                },
+        }
+    }
+}
+
+#fn parse_member : (state : TermState) -> (header : bool) -> (suffixes : bool) -> (TermState, i32) {
+    #let (state, next, token) = term_peek state;
+    #let (state, name) = term_parse_name state next token;
+    #if i32_lt name 0i32 {
+        #return (state, -1i32);
+    };
+    #let (state, name) = #if suffixes { declared_suffixes state token.span name 0i32 } #else {
+        (state, name)
+    };
+    #if i32_lt name 0i32 {
+        #return (state, -1i32);
+    };
+    #let (state, next, colon) = term_peek state;
+    #match colon.kind {
+        TokenKind::colon => (),
+        _ =>
+            {
+                #return (term_fail_at state TermErrorKind::expected_colon colon, -1i32);
+            },
+    };
+    #let (state, ty) = parse_arrow_until (term_cursor state next) 0i32 header;
+    #if i32_lt ty 0i32 {
+        #return (state, -1i32);
+    };
+    term_join state TermKind::binder name ty
+}
+
+#fn parse_model : (state : TermState) -> (start : Span) -> (TermState, i32) {
+    #let (state, header) = parse_member state true false;
+    #if i32_lt header 0i32 {
+        #return (state, -1i32);
+    };
+    #let (state, next, open) = term_peek state;
+    #match open.kind {
+        TokenKind::left_brace => (),
+        _ =>
+            {
+                #return (term_fail_at state TermErrorKind::expected_left_brace open, -1i32);
+            },
+    };
+    #let (state, names, model) = #loop
+        (state : TermState = term_cursor state next)
+        (names : HashMap String i32 = hash_map_new String i32 ())
+        (members : i32 = -1i32)
+    {
+        #let (state, next, token) = term_peek state;
+        #match token.kind {
+            TokenKind::right_brace =>
+                {
+                    #let (state, model) = term_push
+                        (term_cursor state next)
+                        TermKind::model_item
+                        (span_through start token.span)
+                        header
+                        members;
+                    #break (state, names, model);
+                },
+            _ => (),
+        };
+        #let (state, init) = term_is_keyword state token "#init";
+        #let (state, action) = term_is_keyword state token "#action";
+        #let (state, invariant) = term_is_keyword state token "#invariant";
+        #let (state, terminal) = term_is_keyword state token "#terminal";
+        #let kind = #if init { TermKind::model_init } #else #if action { TermKind::model_action }
+            #else #if invariant { TermKind::model_invariant } #else #if terminal {
+            TermKind::model_terminal
+        } #else {
+            #break (term_fail_at state TermErrorKind::expected_model_member token, names, -1i32);
+        };
+        #let (state, ignored, name) = term_peek (term_cursor state next);
+        #let (state, member) = parse_model_member state token.span kind action;
+        #if i32_lt member 0i32 {
+            #break (state, names, -1i32);
+        };
+        #let (state, names, fresh) = insert_model_name state names name.span;
+        #if bool_not fresh {
+            #break (term_fail_at state TermErrorKind::duplicate_model_member name, names, -1i32);
+        };
+        #let (state, link) = append_node state TermKind::members members member;
+        #if i32_lt link 0i32 {
+            #break (state, names, -1i32);
+        };
+        #continue state names link;
+    };
+    hash_map_free String i32 names;
+    (state, model)
+}
+
+// Member names share a namespace across all four kinds in one model.
+#fn insert_model_name : (state : TermState) ->
+    (names : HashMap String i32) ->
+    (span : Span) ->
+    (TermState, HashMap String i32, bool) {
+    #match state {
+        TermState::state value nodes cursor limit depth error =>
+            {
+                #let (value, text) = lexed_text value span;
+                #let state = TermState::state value nodes cursor limit depth error;
+                #match text {
+                    Option::none _ => (state, names, false),
+                    Option::some _ name =>
+                        {
+                            #let (names, old) = hash_map_insert String i32 names name span.start;
+                            #let fresh = #match old {
+                                Option::some _ (previous, _) =>
+                                    {
+                                        std_core::string::string_free previous;
+                                        false
+                                    },
+                                Option::none _ => true,
+                            };
+                            (state, names, fresh)
+                        },
+                }
+            },
+    }
+}
+
+#fn parse_model_member : (state : TermState) ->
+    (start : Span) ->
+    (kind : TermKind) ->
+    (action : bool) ->
+    (TermState, i32) {
+    #let (state, header) = #if action { parse_action_header state } #else {
+        parse_member state true false
+    };
+    #if i32_lt header 0i32 {
+        #return (state, -1i32);
+    };
+    #let (state, block) = parse_block state 0i32;
+    #if i32_lt block 0i32 {
+        #return (state, -1i32);
+    };
+    #let (state, end) = term_bounds state block;
+    term_push state kind (span_through start end) header block
+}
+
+#fn parse_action_header : (state : TermState) -> (TermState, i32) {
+    #let (state, next, token) = term_peek state;
+    #let (state, name) = term_parse_name state next token;
+    #if i32_lt name 0i32 {
+        #return (state, -1i32);
+    };
+    #let (state, next, colon) = term_peek state;
+    #match colon.kind {
+        TokenKind::colon => (),
+        _ =>
+            {
+                #return (term_fail_at state TermErrorKind::expected_colon colon, -1i32);
+            },
+    };
+    #let (state, ty) = parse_action_type (term_cursor state next);
+    #if i32_lt ty 0i32 {
+        #return (state, -1i32);
+    };
+    #let (state, binder) = term_join state TermKind::binder name ty;
+    #if i32_lt binder 0i32 {
+        #return (state, -1i32);
+    };
+    #let (state, next, token) = term_peek state;
+    #let (state, guard) = term_is_keyword state token "#when";
+    #if bool_not guard {
+        #return (state, binder);
+    };
+    #let (state, next, open) = term_peek (term_cursor state next);
+    #match open.kind {
+        TokenKind::left_paren => (),
+        _ =>
+            {
+                #return (term_fail_at state TermErrorKind::expected_left_paren open, -1i32);
+            },
+    };
+    #let (state, condition) = term_parse_arrow (term_cursor state next) 1i32;
+    #if i32_lt condition 0i32 {
+        #return (state, -1i32);
+    };
+    #let (state, group) = term_close_paren state open.span TermKind::group condition -1i32;
+    #if i32_lt group 0i32 {
+        #return (state, -1i32);
+    };
+    term_join state TermKind::guarded_action binder group
+}
+
+// Ordinary parameters may precede the one mandatory final partial arrow.
+#fn parse_action_type : (state : TermState) -> (TermState, i32) {
+    #let (state, operands, count, tail) = #loop
+        (state : TermState = state)
+        (operands : Vec i32 = vec_new i32 0i32)
+        (count : i32 = 0i32)
+        (depth : i32 = 0i32)
+    {
+        #let (state, allowed) = term_enter state depth;
+        #if bool_not allowed {
+            #break (state, operands, count, -1i32);
+        };
+        #let (state, parameter) = term_parse_application state depth true;
+        #if i32_lt parameter 0i32 {
+            #break (state, operands, count, -1i32);
+        };
+        #let (state, next, arrow) = term_peek state;
+        #match arrow.kind {
+            TokenKind::arrow =>
+                {
+                    #continue
+                        (term_cursor state next)
+                        (vec_push i32 operands parameter)
+                        (i32_add count 1i32)
+                        1i32;
+                },
+            TokenKind::partial_arrow =>
+                {
+                    #let (state, allowed) = term_enter (term_cursor state next) 1i32;
+                    #if bool_not allowed {
+                        #break (state, operands, count, -1i32);
+                    };
+                    #let (state, result) = term_parse_application state 1i32 true;
+                    #if i32_lt result 0i32 {
+                        #break (state, operands, count, -1i32);
+                    };
+                    #let (state, node) = term_join state TermKind::partial_arrow parameter result;
+                    #break (state, operands, count, node);
+                },
+            _ =>
+                {
+                    #break
+                        (
+                            term_fail_at state TermErrorKind::expected_partial_arrow arrow,
+                            operands,
+                            count,
+                            -1i32
+                        );
+                },
+        }
+    };
+    fold_arrows state operands count tail
 }

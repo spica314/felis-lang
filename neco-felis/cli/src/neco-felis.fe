@@ -40,8 +40,12 @@
     #match kind {
         ErrorKind::lexical => print_error "neco-felis: lexical error at byte ",
         ErrorKind::syntax => print_error "neco-felis: unsupported entrypoint syntax at byte ",
+        ErrorKind::lowering_limit => print_error "neco-felis: lowering depth limit at byte ",
         ErrorKind::entrypoint_name =>
             print_error "neco-felis: entrypoint name does not match function at byte ",
+        ErrorKind::type_mismatch => print_error "neco-felis: scalar type mismatch at byte ",
+        ErrorKind::unknown_local => print_error "neco-felis: unknown local at byte ",
+        ErrorKind::byte_literal => print_error "neco-felis: invalid u8 literal at byte ",
         ErrorKind::exit_literal =>
             print_error "neco-felis: expected a signed decimal i32 exit status at byte ",
     };

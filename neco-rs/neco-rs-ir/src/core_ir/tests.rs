@@ -311,6 +311,27 @@ fn dominance_and_edge_signatures() {
         fail(&bad, ErrorKind::Signature);
     }
 }
+
+#[test]
+fn verifier_rejects_unreachable_block_before_dominance_checks() {
+    let (mut m, f, _, value) = identity();
+    m.functions[f.0].blocks.push(Block {
+        parameters: vec![],
+        instructions: vec![],
+        terminator: Some(ret(value)),
+        origin: origin(),
+    });
+    let error = fail(&m, ErrorKind::ControlFlow);
+    assert_eq!(error.message, "unreachable block");
+    assert_eq!(
+        error.block,
+        Some(BlockId {
+            function: f,
+            index: 1
+        })
+    );
+}
+
 #[test]
 fn calls_and_nominal_types_are_checked() {
     let (mut m, f, _, v) = identity();

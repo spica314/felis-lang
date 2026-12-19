@@ -1,1 +1,0 @@
-{"name": "plamo-prepare-tokenizer", "dependencies": {"plamo-tokenizer": {"workspace": true}}, "felis-bin-entrypoints": ["src/main.fe"]}

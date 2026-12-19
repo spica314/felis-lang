@@ -1,6 +1,7 @@
 use crate::core_ir::*;
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::dominators::{compute_dominators, reverse_postorder};
 use super::intrinsics::check_intrinsic_call;
 use super::operations::verify_operation;
 use super::regions::verify_regions;
@@ -14,6 +15,7 @@ pub(super) struct Definition {
     position: Option<usize>,
 }
 pub(super) type Definitions = BTreeMap<ValueId, Definition>;
+
 fn block_index(f: &Function, id: FunctionId, b: BlockId) -> Result<usize> {
     require(
         b.function == id && b.index < f.blocks.len(),
@@ -81,6 +83,7 @@ pub(super) fn verify_function(m: &Module, id: FunctionId, f: &Function) -> Resul
     }
     let mut defs = Definitions::new();
     let mut predecessors = vec![vec![]; f.blocks.len()];
+    let mut successors = vec![vec![]; f.blocks.len()];
     for (b, block) in f.blocks.iter().enumerate() {
         let result = (|| {
             for (v, position) in block.parameters.iter().map(|v| (v, None)).chain(
@@ -134,6 +137,7 @@ pub(super) fn verify_function(m: &Module, id: FunctionId, f: &Function) -> Resul
                 let dest = block_index(f, id, edge.block)?;
                 require(dest != entry, ErrorKind::ControlFlow, "branch to entry")?;
                 predecessors[dest].push(b);
+                successors[b].push(dest);
             }
             Ok(())
         })();
@@ -145,16 +149,8 @@ pub(super) fn verify_function(m: &Module, id: FunctionId, f: &Function) -> Resul
             }
         })?;
     }
-    let mut reachable = BTreeSet::new();
-    let mut pending = vec![entry];
-    while let Some(b) = pending.pop() {
-        if reachable.insert(b) {
-            for edge in f.blocks[b].terminator.as_ref().unwrap().edges() {
-                pending.push(edge.block.index);
-            }
-        }
-    }
-    if let Some(b) = (0..f.blocks.len()).find(|b| !reachable.contains(b)) {
+    let (reachable, reverse_postorder) = reverse_postorder(&successors, entry);
+    if let Some(b) = (0..f.blocks.len()).find(|&b| !reachable[b]) {
         return Err(context(
             Diagnostic::new(ErrorKind::ControlFlow, "unreachable block"),
             id,
@@ -163,35 +159,14 @@ pub(super) fn verify_function(m: &Module, id: FunctionId, f: &Function) -> Resul
             &f.blocks[b].origin,
         ));
     }
-    let mut dom = vec![reachable.clone(); f.blocks.len()];
-    dom[entry] = BTreeSet::from([entry]);
-    loop {
-        let mut changed = false;
-        for b in 0..f.blocks.len() {
-            if b == entry {
-                continue;
-            }
-            let mut set = reachable.clone();
-            for p in &predecessors[b] {
-                set = set.intersection(&dom[*p]).copied().collect();
-            }
-            set.insert(b);
-            if set != dom[b] {
-                dom[b] = set;
-                changed = true;
-            }
-        }
-        if !changed {
-            break;
-        }
-    }
+    let dom = compute_dominators(&predecessors, &reverse_postorder, entry);
     for (b, block) in f.blocks.iter().enumerate() {
         let use_value = |v: ValueId, position: usize| -> Result<()> {
             let def = defs
                 .get(&v)
                 .ok_or_else(|| Diagnostic::new(ErrorKind::Id, "undefined or foreign value"))?;
             require(
-                dom[b].contains(&def.block)
+                dom[b].contains(def.block)
                     && (def.block != b || def.position.is_none_or(|p| p < position)),
                 ErrorKind::Dominance,
                 "value does not dominate use / use before definition",
@@ -268,6 +243,7 @@ pub(super) fn verify_function(m: &Module, id: FunctionId, f: &Function) -> Resul
     }
     verify_regions(id, f)
 }
+
 pub(super) fn check_arguments(
     defs: &Definitions,
     args: &[ValueId],
