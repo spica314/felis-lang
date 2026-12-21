@@ -24,9 +24,6 @@ from threading import Event, Thread
 ROOT = Path(__file__).resolve().parents[1]
 IGNORE = re.compile(r'#\[ignore\s*=\s*"([^"]+)"\]\s*(?:#\[[^\]]+\]\s*)*fn\s+(\w+)')
 RESULT = re.compile(r'test result: (ok|FAILED)\. (\d+) passed; (\d+) failed; (\d+) ignored;')
-# Historical reports retain their old budgets. New measurement is independent
-# of policy; an explicit snapshot can annotate a report.
-BUDGET = {}
 
 
 def listing_groups(text):
@@ -312,7 +309,7 @@ def run_scope(root, directory, round_number, scope, names, threads, standard_nam
     command = ['cargo', 'test', '--offline', '--workspace', '--no-fail-fast']
     env = os.environ.copy()
     env.pop('NECO_RS_TEST_CUDA', None)
-    # Detail instrumentation is intentionally excluded from budget measurements.
+    # Keep detailed instrumentation out of whole-suite measurements.
     env.pop('NECO_RS_TEST_TIMINGS', None)
     if scope == 'cuda':
         env['NECO_RS_TEST_CUDA'] = '1'
@@ -340,7 +337,7 @@ def run_scope(root, directory, round_number, scope, names, threads, standard_nam
                inventory_verified=verified, standard_results=standard_groups,
                seconds=round(seconds, 3), exit_code=exit_code, selection_complete=selection_complete,
                target_results=target_rows,
-               within_budget=(seconds <= BUDGET[scope] if scope in BUDGET else None), command=command, log=str(log), **counts)
+               command=command, log=str(log), **counts)
     print(json.dumps(row), flush=True)
     return row
 
@@ -355,7 +352,6 @@ def main():
     parser.add_argument('--cuda-threads', type=positive_int, default=4,
                         help='positive per-binary test limit; binaries run sequentially (default: 4)')
     parser.add_argument('--output-dir', type=Path)
-    parser.add_argument('--budget-snapshot', type=Path)
     parser.add_argument('--verification-target', help='exact acquired Patch Set identity from verification lane')
     parser.add_argument('--workload-evidence', type=Path,
                         help='version 1 completed load observation, read after functional checks; absent means unknown')
@@ -365,15 +361,6 @@ def main():
     directory.mkdir(parents=True, exist_ok=True)
     if any(directory.iterdir()):
         parser.error('--output-dir must be empty to preserve earlier measurements')
-    global BUDGET
-    budget_snapshot = None
-    BUDGET = {}
-    if args.budget_snapshot:
-        from full_test_budget import load, number, policy
-        budget_snapshot = load(args.budget_snapshot)
-        if budget_snapshot['version'] != 1 or budget_snapshot['policy'] != policy() or not budget_snapshot['epoch']:
-            raise ValueError('invalid budget snapshot')
-        BUDGET = {name: number(value) for name, value in budget_snapshot['budgets'].items()}
     names = []
     standard_names = None
     source = None
@@ -381,10 +368,10 @@ def main():
                   workload=dict(version=1, classification='unknown', reason='No completed load observation supplied'),
                   report_id=str(uuid.uuid4()), boundary_version=4, cache=args.cache,
                   started_at=runner_started_at, standard_inventory=None,
-                  budget_snapshot=budget_snapshot, environment=None, source_sha256=None,
+                  environment=None, source_sha256=None,
                   checkpoint=None, cuda_tests=[], cuda_threads=args.cuda_threads,
                   cuda_binary_workers=1, cuda_preparation_seconds=0,
-                  prepared_model_inputs=None, budgets=BUDGET, inputs_unchanged=None,
+                  prepared_model_inputs=None, inputs_unchanged=None,
                   input_checks=[], scopes_started=[], rows=[])
     report_path = directory / 'report.json'
     scopes = ['standard', 'cuda'] if args.scope == 'all' else [args.scope]
@@ -448,7 +435,7 @@ def main():
                 report['rows'].append(row)
                 if scope == 'standard':
                     # List AFTER Cargo execution so a cold compile stays in the
-                    # standard budget interval. Listing itself is runner overhead.
+                    # standard measurement interval. Listing itself is runner overhead.
                     if standard_names is None:
                         standard_names = standard_inventory(ROOT, directory)
                         report['standard_inventory'] = standard_names
@@ -493,36 +480,21 @@ def main():
         values = [sum(row['seconds'] for row in report['rows'] if row['round'] == number)
                   for number in range(1, args.repeat + 1)]
         stats['total'] = dict(values=values, median=statistics.median(values), minimum=min(values), maximum=max(values))
-    for scope, values in stats.items():
-        values['within_budget'] = ([value <= BUDGET[scope] for value in values['values']]
-                                   if scope in BUDGET else None)
     report['statistics'] = stats
     report['finished_at'] = datetime.now(timezone.utc).isoformat()
     report['runner_wall_seconds'] = round(time.perf_counter() - runner_start, 3)
     if args.workload_evidence:
         # Preserve successful functional checks even if external load evidence
-        # is malformed; the raw unknown-load report remains budget-ineligible.
+        # is malformed; the raw report retains its unknown load classification.
         report_path.write_text(json.dumps(report, indent=2) + '\n')
-        from full_test_budget import load
+        from full_test_report import load
         from workload_conditions import capture, comparison
         report['workload'] = capture(load(args.workload_evidence), report['started_at'], report['finished_at'])
         comparison(report)
-    if budget_snapshot:
-        from full_test_budget import condition
-        measured, expected = condition(report), budget_snapshot['condition']
-        if {k:v for k,v in measured.items() if k != 'workload'} != {k:v for k,v in expected.items() if k != 'workload'}:
-            raise ValueError('budget snapshot conditions differ from measurement')
-        comparable = measured == expected and report['workload']['classification'] != 'unknown'
-        report['budget_comparison'] = 'eligible' if comparable else 'deferred: workload conditions differ or unknown'
-        if not comparable:
-            for values in stats.values():
-                values['within_budget'] = None
-        report['runner_within_budget'] = (report['runner_wall_seconds'] <= BUDGET['runner']
-            if comparable and args.scope == 'all' and args.repeat == 1 and 'runner' in BUDGET else None)
     report_path.write_text(json.dumps(report, indent=2) + '\n')
     print(json.dumps(stats, indent=2))
     print(f'Report: {report_path}')
-    # Wall-time overruns are maintenance findings, never functional test failures.
+    # Timing observations do not change functional test results.
     return 0
 
 

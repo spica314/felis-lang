@@ -4,6 +4,11 @@ Force positive short reads and optionally inject EIO after decoded payload data.
 Track every mmap/munmap and open/close; report the residual JSON LeakBox sizes
 so tests can compare ordinary success with every payload failure.
 """
+
+from pathlib import Path as _Path
+import sys as _sys
+_sys.path.insert(0, str(_Path(__file__).resolve().parents[2]))
+from ptrace_support import Registers, trace
 from collections import Counter
 import ctypes
 import json
@@ -12,19 +17,6 @@ import resource
 import signal
 import sys
 
-libc = ctypes.CDLL(None, use_errno=True)
-libc.ptrace.restype = ctypes.c_long
-
-class Registers(ctypes.Structure):
-    _fields_ = [(n, ctypes.c_ulonglong) for n in (
-        "r15 r14 r13 r12 rbp rbx r11 r10 r9 r8 rax rcx rdx rsi rdi "
-        "orig_rax rip cs eflags rsp ss fs_base gs_base ds es fs gs").split()]
-
-def trace(request, pid, address=0, data=0):
-    result = libc.ptrace(request, pid, ctypes.c_void_p(address), data)
-    if result == -1:
-        raise OSError(ctypes.get_errno(), "ptrace")
-    return result
 
 binary, payload_start, limit, fail_after, expected = sys.argv[1:]
 payload_start, limit, fail_after, expected = map(int, (payload_start, limit, fail_after, expected))

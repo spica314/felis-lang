@@ -1,0 +1,81 @@
+#use #package::protocol::Protocol;
+#use #package::support::write_text;
+#use #package::support::write_number;
+#use #package::support::write_state;
+#use finite_model::Report;
+#use finite_model::Outcome;
+#use finite_model::Violation;
+#use finite_model::Trace;
+#use finite_model::TraceStep;
+#use finite_model::check;
+#use finite_model::trace_len;
+#use finite_model::trace_next;
+#use finite_model::trace_free;
+#use std_core::io::IO;
+#use std_core::option::Option;
+#use std_core::primitive::i32::i32;
+
+#fn run : (mode : i32) -> () #with IO {
+    #let (visited, outcome) = #match check Protocol (Protocol::settings mode) 1024i32 {
+        Report::report _ _ _ visited outcome => (visited, outcome),
+    };
+    #let _ <- write_text "report ";
+    #let _ <- write_number mode;
+    #let _ <- write_text " ";
+    #let _ <- write_number visited;
+    #match outcome {
+        Outcome::complete _ => write_text " complete - 0\n",
+        Outcome::incomplete _ _ =>
+            {
+                #let _ <- write_text " incomplete\n";
+                #let _ <- IO::sys_exit 1i32;
+                ()
+            },
+        Outcome::counterexample _ violation start trace =>
+            {
+                #let _ <- #match violation {
+                    Violation::invariant name =>
+                        {
+                            #let _ <- write_text " invariant ";
+                            write_text name
+                        },
+                    Violation::deadlock => write_text " deadlock -",
+                };
+                #let (trace, count) = trace_len Protocol trace;
+                #let _ <- write_text " ";
+                #let _ <- write_number count;
+                #let _ <- write_text "\nstate ";
+                #let _ <- write_state start;
+                #loop (trace : Trace Protocol = trace) {
+                    #let (trace, step) = trace_next Protocol trace;
+                    #match step {
+                        Option::none _ =>
+                            {
+                                trace_free Protocol trace;
+                                #break ();
+                            },
+                        Option::some _ (TraceStep::step _ action _ state) =>
+                            {
+                                #let _ <- write_text "step ";
+                                #let _ <- write_text action.name;
+                                #let _ <- write_text " ";
+                                #let _ <- #match action.argument {
+                                    Option::some _ n => write_number n,
+                                    Option::none _ => write_number -1i32,
+                                };
+                                #let _ <- write_text " ";
+                                #let _ <- write_state state;
+                                #continue trace;
+                            },
+                    };
+                }
+            },
+    }
+}
+#entrypoint main;
+#fn main : () #with IO {
+    #let _ <- run 0i32;
+    #let _ <- run 1i32;
+    #let _ <- run 2i32;
+    ()
+}

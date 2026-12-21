@@ -70,8 +70,10 @@ class AccountingTests(unittest.TestCase):
         self.assertEqual((s['mmap_calls'], s['successful_mappings'], s['requested_bytes']), (1, 0, 32))
 
     def test_permission_denial_is_an_error(self):
-        with patch.object(observer.LIBC, 'ptrace', return_value=-1):
+        def denied(*args):
             ctypes.set_errno(errno.EPERM)
+            return -1
+        with patch.object(observer.LIBC, 'ptrace', side_effect=denied):
             with self.assertRaises(OSError) as error:
                 observer.trace(0, 0)
             self.assertEqual(error.exception.errno, errno.EPERM)

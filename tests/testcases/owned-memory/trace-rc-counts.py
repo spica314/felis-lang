@@ -6,6 +6,11 @@ private descriptor tail. Same-sized arrays and ADT shells are excluded.
 This is fixture-specific instrumentation,
 not a general allocation classifier. Linux x86-64 only.
 """
+
+from pathlib import Path as _Path
+import sys as _sys
+_sys.path.insert(0, str(_Path(__file__).resolve().parents[2]))
+from ptrace_support import Registers, trace
 import ctypes
 import json
 import os
@@ -39,24 +44,8 @@ program_only = "--program-only" in sys.argv[2:]
 rc_sizes = {int(size) for size in sys.argv[2].split(",")} if len(sys.argv) > 2 else {32}
 assert rc_sizes and all(size >= 24 and size % 8 == 0 for size in rc_sizes)
 
-libc = ctypes.CDLL(None, use_errno=True)
-libc.ptrace.restype = ctypes.c_long
-
-
-class Registers(ctypes.Structure):
-    _fields_ = [(name, ctypes.c_ulonglong) for name in (
-        "r15 r14 r13 r12 rbp rbx r11 r10 r9 r8 rax rcx rdx rsi rdi "
-        "orig_rax rip cs eflags rsp ss fs_base gs_base ds es fs gs").split()]
-
 
 assert ctypes.sizeof(Registers) == 27 * 8
-
-def trace(request, pid, address=0, data=0):
-    ctypes.set_errno(0)
-    result = libc.ptrace(request, pid, ctypes.c_void_p(address), data)
-    if result == -1 and ctypes.get_errno():
-        raise OSError(ctypes.get_errno(), "ptrace")
-    return result
 
 
 pid = os.fork()

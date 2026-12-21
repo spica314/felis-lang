@@ -376,3 +376,119 @@ fn comparisons_keep_cpu_profile_including_unordered_nan() {
         }
     }
 }
+#[test]
+fn frame_memory_arithmetic_preserves_width_order_chains_and_shared_values() {
+    for ty in [Type::I32, Type::U32, Type::I64, Type::U64] {
+        let wide = matches!(ty, Type::I64 | Type::U64);
+        let mask = if wide { u64::MAX } else { u32::MAX as u64 };
+        let signed_top = (mask >> 1) + 1;
+        let constant = |bits: u64| match ty {
+            Type::I32 => Constant::I32(bits as i32),
+            Type::U32 => Constant::U32(bits as u32),
+            Type::I64 => Constant::I64(bits as i64),
+            Type::U64 => Constant::U64(bits),
+            _ => unreachable!(),
+        };
+        for (x, y, z) in [
+            (mask, 3, signed_top),
+            (signed_top, mask, 1),
+            (0, mask, 0),
+            (mask >> 1, 2, mask),
+            (0x1234_5678_9abc_def0 & mask, 17, 31),
+        ] {
+            for op in [BinaryOp::Add, BinaryOp::Sub, BinaryOp::Mul, BinaryOp::Xor] {
+                for producer_on_left in [false, true] {
+                    for shared in [false, true] {
+                        let product = x.wrapping_mul(y) & mask;
+                        let (a, b) = if producer_on_left {
+                            (product, z)
+                        } else {
+                            (z, product)
+                        };
+                        let result = match op {
+                            BinaryOp::Add => a.wrapping_add(b),
+                            BinaryOp::Sub => a.wrapping_sub(b),
+                            BinaryOp::Mul => a.wrapping_mul(b),
+                            BinaryOp::Xor => a ^ b,
+                            _ => unreachable!(),
+                        } & mask;
+                        let expected = if shared { result ^ product } else { result };
+                        let mut m = Module::default();
+                        let value_ty = m.intern_type(ty.clone());
+                        let int = m.intern_type(Type::I32);
+                        let boolean = m.intern_type(Type::Bool);
+                        let constants = [x, y, z, expected].map(|v| m.constant(constant(v)));
+                        let zero = m.constant(Constant::I32(0));
+                        let one = m.constant(Constant::I32(1));
+                        let f = function(&mut m, "frame-arithmetic", vec![], int);
+                        let mut b = FunctionBuilder::new(&mut m, f).unwrap();
+                        let entry = b.block(&[], origin()).unwrap();
+                        let pass = b.block(&[], origin()).unwrap();
+                        let fail = b.block(&[], origin()).unwrap();
+                        let [x, y, z] = [constants[0], constants[1], constants[2]]
+                            .map(|id| append(&mut b, entry, value_ty, Operation::Constant(id)));
+                        let product = append(
+                            &mut b,
+                            entry,
+                            value_ty,
+                            Operation::Binary {
+                                op: BinaryOp::Mul,
+                                lhs: x,
+                                rhs: y,
+                            },
+                        );
+                        let (lhs, rhs) = if producer_on_left {
+                            (product, z)
+                        } else {
+                            (z, product)
+                        };
+                        let mut actual =
+                            append(&mut b, entry, value_ty, Operation::Binary { op, lhs, rhs });
+                        if shared {
+                            actual = append(
+                                &mut b,
+                                entry,
+                                value_ty,
+                                Operation::Binary {
+                                    op: BinaryOp::Xor,
+                                    lhs: actual,
+                                    rhs: product,
+                                },
+                            );
+                        }
+                        let expected =
+                            append(&mut b, entry, value_ty, Operation::Constant(constants[3]));
+                        let ok = append(
+                            &mut b,
+                            entry,
+                            boolean,
+                            Operation::Compare {
+                                op: Comparison::Eq,
+                                lhs: actual,
+                                rhs: expected,
+                            },
+                        );
+                        b.terminate(
+                            entry,
+                            Terminator::CondBr {
+                                condition: ok,
+                                yes: edge(pass, vec![]),
+                                no: edge(fail, vec![]),
+                            },
+                        )
+                        .unwrap();
+                        let zero = append(&mut b, pass, int, Operation::Constant(zero));
+                        let one = append(&mut b, fail, int, Operation::Constant(one));
+                        b.terminate(pass, ret(zero)).unwrap();
+                        b.terminate(fail, ret(one)).unwrap();
+                        assert_eq!(
+                            run(&m, f),
+                            0,
+                            "{ty:?} {op:?}, left={producer_on_left}, shared={shared}, x={x:?}, y={y:?}, z={z:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}

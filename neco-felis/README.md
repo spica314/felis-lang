@@ -12,7 +12,7 @@ On Linux x86-64, run these commands from the public repository root (the
 directory containing `Cargo.toml`, `std/` and `neco-felis/`):
 
 ```sh
-cargo +1.99.1 build --release --offline --locked -p neco-rs
+cargo +1.100.1 build --release --offline --locked -p neco-rs
 work=$(mktemp -d)
 cp target/release/neco-rs "$work/neco-rs-stage0"
 chmod a-w "$work/neco-rs-stage0"
@@ -59,7 +59,7 @@ The explicit exit form can compute its status using local bindings, as in
 }
 ```
 
-Local bindings infer `i32`, `u8`, `bool`, `StaticBytes` or an option of one of these types. Optional type annotations are checked,
+Local bindings infer the type of the initializer. Stage 1 checks explicit annotations,
 as in `#let x : i32 = 10i32;` or `#let ready : bool = i32_gt x 0i32;`.
 Initializers see earlier bindings. A new binding with the same name shadows
 the previous one after its initializer. Expressions support local names,
@@ -98,6 +98,16 @@ low eight bits of a signed value and `i32_from_u8` to zero-extend a byte.
 The `u8_` operations support the five arithmetic operations and five
 comparisons listed above. Arithmetic wraps to eight bits.
 
+Unsigned 64-bit values use decimal or hexadecimal literals such as
+`42u64` and `0x2au64`, up to `18446744073709551615u64`. The `u64_`
+operations provide the five arithmetic and five comparison operations,
+`u64_xor`, `u64_shl` and `u64_shr`. Arithmetic wraps to 64 bits and shift
+counts use the low six bits. Conversion uses `u64_from_i32` for sign
+extension, `i32_from_u64` for the low 32 bits, `u8_from_u64` for the low
+byte and `u64_from_u8` for zero extension. Division or remainder by zero
+exits with status 101 without output, matching the native compiler.
+Optionals, `i64`, and other conversions remain outside this subset.
+
 ## Static bytes
 
 String literals have type `StaticBytes`. The executable stores the byte
@@ -121,6 +131,74 @@ result type. The payload name is local to the matching arm.
     }
 }
 ```
+
+## Enums
+
+A `#type` declaration defines a tag value. Members may be nullary or take
+one scalar argument:
+
+```felis
+#type Color : Type[0] {
+    #pub red : Color,
+    #pub green : Color,
+    #pub custom : i32 -> Color,
+}
+```
+
+`Color::green` and `Color::custom 7i32` construct values, and `#match`
+selects an arm by tag. A payload arm binds its argument:
+`Color::custom n => n`. Arms may appear in any order. Every member must
+appear once when there is no wildcard; a final `_` can replace the
+remaining members. The tag occupies the low 32 bits and the payload the
+high 32 bits of one stack slot, so payload arguments must be scalars that
+fit in a word (not 64-bit values, strings or options). `Option` of an enum
+is supported and stores its presence bit at bit 63.
+
+## Structs
+
+A `#struct` declaration groups fields, which may be scalars, enums or
+other structs:
+
+```felis
+#struct Point : Type[0] {
+    #pub x : i32,
+    #pub y : i32,
+}
+```
+
+`Point { x = 40i32, y = 2i32 }` builds a value and `p.x` reads a field.
+Field order in the literal is free; every field must appear exactly once.
+Values are one stack slot that points into a bump arena reserved at
+startup, so no field is copied and the arena is never reused.
+`Option` of a struct holds the pointer as its payload. A declaration may
+have at most 16 fields. The arena does not reclaim individual values.
+
+A pattern can bind fields in any order, rename them, use `_` to ignore
+a field, or decompose a nested struct. List every field exactly once.
+For example, `#let Point { y = _, x = start } = p;` binds only `start`.
+A name can shadow an earlier binding but cannot occur twice in one pattern.
+
+## Pairs
+
+A pair such as `(42i32, true)` has type `(i32, bool)`. Its two components
+are evaluated from left to right and stored in the same arena as structs.
+Pairs can be passed to helpers, returned, bound to locals and wrapped
+in `Option`. Both `#let` and the payload of `Option::some` accept patterns
+that combine pairs and structs.
+
+```felis
+#fn sum : (input : Option (Point, i32)) -> i32 {
+    #match input {
+        Option::some _ (Point { x = x, y = _ }, offset) => i32_add x offset,
+        Option::none _ => 0i32,
+    }
+}
+```
+
+For example, `#let (n, ok) : (i32, bool) = (42i32, true);` binds both
+components. A pair can contain primitives, enums, structs and supported
+options of these types. A component cannot itself be a pair or an option
+of a pair. Only two-element tuples are supported.
 
 ## File structure
 
@@ -178,7 +256,8 @@ remain outside this subset.
 
 ## Pure helper functions
 
-Each helper takes one or more named, typed scalar parameters and returns a scalar. It can define
+Each helper takes one or more named, typed parameters and returns a single
+value, which may be a pair or struct. It can define
 locals and call other helpers, including itself. For example,
 [recursive.fe](tests/fixtures/recursive.fe) calls this function:
 
@@ -198,7 +277,9 @@ appear inside a conditional expression or a guard statement such as
 
 A [loop expression](tests/fixtures/loop.fe) can carry typed scalar parameters.
 Initializers see the outer scope. The body can use local bindings and guards
-such as `#if done { #break acc; };` and must end in a control transfer.
+such as `#if done { #break acc; };` and must end in a control transfer. That
+transfer may be a final `#match` or `#if` when every arm returns, breaks or
+continues; the statements before it still run first.
 A value-producing `#break` exits the innermost loop. All breaks in that
 loop must agree on the result type. Supply the next values together using
 `#continue`, grouping compound arguments with parentheses. The compiler

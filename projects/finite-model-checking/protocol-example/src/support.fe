@@ -1,0 +1,103 @@
+#use #package::protocol::Protocol;
+#use std_core::file::write_all_standard;
+#use std_core::integer_text::write_i32_decimal_into;
+#use std_core::io::IO;
+#use std_core::option::Option;
+#use std_core::primitive::array::ArrayVL;
+#use std_core::primitive::array::array_free;
+#use std_core::primitive::array::arrayvl_new;
+#use std_core::primitive::bool::bool;
+#use std_core::primitive::bool::false;
+#use std_core::primitive::bool::true;
+#use std_core::primitive::i32::i32;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::static_bytes::StaticBytes;
+#use std_core::primitive::static_bytes::static_bytes_get;
+#use std_core::primitive::static_bytes::static_bytes_len;
+#use std_core::primitive::u8::u8;
+#use std_core::primitive::u8::u8_eq;
+#use std_core::result::Result;
+#use std_core::string::string_as_arrayvl;
+#use std_core::string::string_from_static;
+
+#pub #fn write_buffer : (buffer : ArrayVL u8) -> (len : i32) -> () #with IO {
+    #let stdout <- IO::stdout;
+    #let (buffer, result) <- write_all_standard stdout buffer len;
+    array_free buffer;
+    #match result {
+        Result::ok _ _ _ => (),
+        Result::err _ _ _ =>
+            {
+                #let _ <- IO::sys_exit 1i32;
+                ()
+            },
+    }
+}
+
+#pub #fn write_text : (text : StaticBytes) -> () #with IO {
+    write_buffer (string_as_arrayvl (string_from_static text)) (static_bytes_len text)
+}
+
+#pub #fn write_number : (number : i32) -> () #with IO {
+    #let (buffer, result) = write_i32_decimal_into (arrayvl_new u8 11i32) 0i32 number;
+    #match result {
+        Result::ok _ _ length =>
+            {
+                #let _ <- write_buffer buffer length;
+                ()
+            },
+        Result::err _ _ _ =>
+            {
+                array_free buffer;
+                #let _ <- IO::sys_exit 1i32;
+                ()
+            },
+    }
+}
+
+#pub #fn bytes_equal : (a : StaticBytes) -> (b : StaticBytes) -> bool {
+    #let len = static_bytes_len a;
+    #if i32_eq len (static_bytes_len b) {} #else {
+        #return false;
+    };
+    #loop (index : i32 = 0i32) {
+        #if i32_eq index len {
+            #break true;
+        };
+        #if u8_eq (static_bytes_get a index) (static_bytes_get b index) {} #else {
+            #break false;
+        };
+        #continue (i32_add index 1i32);
+    }
+}
+
+#pub #fn expect : (ok : bool) -> (failure_code : i32) -> () #with IO {
+    #if ok {} #else {
+        #let _ <- IO::sys_exit failure_code;
+    };
+    ()
+}
+
+#pub #fn write_state : (state : Protocol) -> () #with IO {
+    #match state {
+        Protocol::settings _ => write_text "invalid\n",
+        Protocol::state s =>
+            {
+                #let _ <- write_number s.acked;
+                #let _ <- write_text " ";
+                #let _ <- write_number s.delivered;
+                #let _ <- write_text " ";
+                #let _ <- write_number s.first;
+                #let _ <- write_text " ";
+                #let _ <- write_number s.second;
+                #let _ <- write_text " ";
+                #let _ <- write_number s.p0;
+                #let _ <- write_text " ";
+                #let _ <- write_number s.p1;
+                #let _ <- write_text " ";
+                #let _ <- write_number s.acks;
+                write_text "\n"
+            },
+    }
+}

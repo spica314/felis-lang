@@ -3,6 +3,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 import run as bench
@@ -33,6 +34,31 @@ class ReferenceChecks(unittest.TestCase):
             bench.checked([sys.executable, '-c', 'import time; time.sleep(1)'], b'', b'', .02)
         with self.assertRaises(FileNotFoundError):
             bench.execute(['/no/such/cpu-benchmark-tool'])
+
+    def test_inventory_tracks_split_codegen_and_driver_sources(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / 'checkout'
+            samples = root / 'tests/cpu-runtime-benchmarks'
+            samples.mkdir(parents=True)
+            (root / 'Cargo.lock').write_text('locked')
+            compiler = Path(directory) / 'compiler'
+            compiler.write_bytes(b'fixed compiler')
+            sources = ['neco-rs/neco-rs-codegen/src/common_ir.rs',
+                       'neco-rs/neco-rs-codegen/src/common_ir/machine.rs',
+                       'neco-rs/neco-rs/src/lib.rs']
+            for name in sources:
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text('before')
+            with patch.object(bench, 'ROOT', samples):
+                before = bench.inventory(compiler)
+                for name in sources:
+                    self.assertIn(name, before)
+                    path = root / name
+                    path.write_text('changed')
+                    self.assertNotEqual(bench.inventory(compiler)[name], before[name])
+                    path.write_text('before')
+                self.assertEqual(bench.inventory(compiler), before)
 
     def test_non_elf_is_rejected(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -256,6 +256,7 @@ fn compiles_and_runs_finite_model_checking_tests() {
         "mutex-example",
         "queue-example",
         "counter-example",
+        "protocol-example",
     ] {
         let source = root.join(member);
         let destination = temp.join(member);
@@ -277,10 +278,13 @@ fn compiles_and_runs_finite_model_checking_tests() {
     let counter_emitted = temp
         .join("counter-example/.neco/test/counter-test")
         .is_file();
+    let protocol_emitted = temp
+        .join("protocol-example/.neco/test/protocol-test")
+        .is_file();
     fs::remove_dir_all(temp).unwrap();
     assert_eq!(result.expect("run finite-model tests"), 0);
     assert!(
-        mutex_emitted && queue_emitted && counter_emitted,
+        mutex_emitted && queue_emitted && counter_emitted && protocol_emitted,
         "all finite-model examples must be selected"
     );
 }

@@ -41,6 +41,23 @@
     #pub frame : i32 -> Instruction,
     #pub result : i32 -> Instruction,
     #pub leave : i32 -> Instruction,
+    #pub wide_load : Instruction,
+    #pub long_add : Instruction,
+    #pub long_sub : Instruction,
+    #pub long_mul : Instruction,
+    #pub long_div : Instruction,
+    #pub long_rem : Instruction,
+    #pub long_xor : Instruction,
+    #pub long_shl : Instruction,
+    #pub long_shr : Instruction,
+    #pub long_compare : i32 -> Instruction,
+    #pub sign_extend : Instruction,
+    #pub truncate : Instruction,
+    #pub duplicate : Instruction,
+    #pub arena : Instruction,
+    #pub alloc : i32 -> Instruction,
+    #pub store_field : i32 -> Instruction,
+    #pub load_field : i32 -> Instruction,
 }
 
 // Vec currently supports primitive elements. Keep the two-word encoding
@@ -97,6 +114,23 @@
         Instruction::frame n => (19i32, n),
         Instruction::result n => (20i32, n),
         Instruction::leave count => (10i32, count),
+        Instruction::wide_load => (36i32, 0i32),
+        Instruction::long_add => (37i32, 0i32),
+        Instruction::long_sub => (38i32, 0i32),
+        Instruction::long_mul => (39i32, 0i32),
+        Instruction::long_div => (40i32, 0i32),
+        Instruction::long_rem => (41i32, 0i32),
+        Instruction::long_xor => (42i32, 0i32),
+        Instruction::long_shl => (43i32, 0i32),
+        Instruction::long_shr => (44i32, 0i32),
+        Instruction::long_compare cc => (45i32, cc),
+        Instruction::sign_extend => (46i32, 0i32),
+        Instruction::truncate => (47i32, 0i32),
+        Instruction::duplicate => (48i32, 0i32),
+        Instruction::arena => (49i32, 0i32),
+        Instruction::alloc n => (50i32, n),
+        Instruction::store_field n => (51i32, n),
+        Instruction::load_field n => (52i32, n),
     };
     #match program {
         Program::program words data =>
@@ -241,11 +275,85 @@
     #if i32_eq tag 35i32 {
         #return Instruction::write;
     };
+    #if i32_eq tag 34i32 {
+        #return Instruction::byte_get;
+    };
+    #if i32_eq tag 36i32 {
+        #return Instruction::wide_load;
+    };
+    #if i32_eq tag 37i32 {
+        #return Instruction::long_add;
+    };
+    #if i32_eq tag 38i32 {
+        #return Instruction::long_sub;
+    };
+    #if i32_eq tag 39i32 {
+        #return Instruction::long_mul;
+    };
+    #if i32_eq tag 40i32 {
+        #return Instruction::long_div;
+    };
+    #if i32_eq tag 41i32 {
+        #return Instruction::long_rem;
+    };
+    #if i32_eq tag 42i32 {
+        #return Instruction::long_xor;
+    };
+    #if i32_eq tag 43i32 {
+        #return Instruction::long_shl;
+    };
+    #if i32_eq tag 44i32 {
+        #return Instruction::long_shr;
+    };
+    #if i32_eq tag 45i32 {
+        #return (Instruction::long_compare value);
+    };
+    #if i32_eq tag 46i32 {
+        #return Instruction::sign_extend;
+    };
+    #if i32_eq tag 47i32 {
+        #return Instruction::truncate;
+    };
+    #if i32_eq tag 48i32 {
+        #return Instruction::duplicate;
+    };
+    #if i32_eq tag 49i32 {
+        #return Instruction::arena;
+    };
+    #if i32_eq tag 50i32 {
+        #return (Instruction::alloc value);
+    };
+    #if i32_eq tag 51i32 {
+        #return (Instruction::store_field value);
+    };
+    #if i32_eq tag 52i32 {
+        #return (Instruction::load_field value);
+    };
     Instruction::byte_get
 }
 
 #use std_core::primitive::u8::u8_from_i32;
 #use std_core::primitive::i32::i32_shr;
+#use std_core::primitive::u64::u64;
+#use std_core::primitive::u64::u64_shr;
+#use std_core::primitive::u8::u8_from_u64;
+
+// Store eight little-endian bytes and push their address.
+#pub #fn wide : (program : Program) -> (value : u64) -> Program {
+    #let (words, data) = #match program {
+        Program::program words data => (words, data),
+    };
+    #let (data, offset) = vec_len u8 data;
+    #let data = vec_push u8 data (u8_from_u64 value);
+    #let data = vec_push u8 data (u8_from_u64 (u64_shr value 8u64));
+    #let data = vec_push u8 data (u8_from_u64 (u64_shr value 16u64));
+    #let data = vec_push u8 data (u8_from_u64 (u64_shr value 24u64));
+    #let data = vec_push u8 data (u8_from_u64 (u64_shr value 32u64));
+    #let data = vec_push u8 data (u8_from_u64 (u64_shr value 40u64));
+    #let data = vec_push u8 data (u8_from_u64 (u64_shr value 48u64));
+    #let data = vec_push u8 data (u8_from_u64 (u64_shr value 56u64));
+    append (Program::program words data) (Instruction::address offset)
+}
 
 // Store a little-endian length followed by the exact bytes, including NULs.
 #pub #fn literal : (program : Program) -> (bytes : Vec u8) -> Program {

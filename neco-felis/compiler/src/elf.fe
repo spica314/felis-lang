@@ -10,6 +10,7 @@
 #use std_core::primitive::array::arrayvl_new;
 #use std_core::primitive::i32::i32_add;
 #use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::u8::u8_from_i32;
 #use std_core::primitive::u8::u8_from_u64;
 #use std_core::primitive::u64::u64_add;
 #use std_core::primitive::u64::u64_from_i32;
@@ -80,9 +81,9 @@
         Instruction::load _ => 7i32,
         Instruction::exit => 8i32,
         Instruction::narrow => 5i32,
-        Instruction::wrap_some => 9i32,
+        Instruction::wrap_some => 7i32,
         Instruction::present => 6i32,
-        Instruction::unwrap => 4i32,
+        Instruction::unwrap => 7i32,
         Instruction::address _ => 8i32,
         Instruction::byte_length => 4i32,
         Instruction::byte_get => 16i32,
@@ -104,6 +105,23 @@
         Instruction::otherwise => 5i32,
         Instruction::join => 0i32,
         Instruction::leave _ => 9i32,
+        Instruction::wide_load => 5i32,
+        Instruction::long_add => 6i32,
+        Instruction::long_sub => 6i32,
+        Instruction::long_mul => 7i32,
+        Instruction::long_xor => 6i32,
+        Instruction::long_shl => 6i32,
+        Instruction::long_shr => 6i32,
+        Instruction::long_div => 25i32,
+        Instruction::long_rem => 28i32,
+        Instruction::long_compare _ => 12i32,
+        Instruction::sign_extend => 5i32,
+        Instruction::truncate => 4i32,
+        Instruction::duplicate => 3i32,
+        Instruction::arena => 38i32,
+        Instruction::alloc _ => 11i32,
+        Instruction::store_field _ => 9i32,
+        Instruction::load_field _ => 6i32,
         _ =>
             {
                 #let (size, bits) = binary op;
@@ -133,15 +151,93 @@
             },
         Instruction::exit => (finish (array_set image pos 0x5fu8) (i32_add pos 1i32), 0i32),
         Instruction::label _ => (image, 0i32),
-        // Option occupies one stack slot. Bit 32 is the tag. Clear the
-        // upper half first because push imm32 sign-extends negative values.
-        Instruction::wrap_some =>
+        // Option occupies one stack slot. Bit 63 is the tag, so payload
+        // bits 0..62 (including enum payloads) survive wrapping.
+        Instruction::wrap_some => (put_le image pos 7i32 0x503fe8ba0f4858u64, depth),
+        Instruction::present => (put_le image pos 6i32 0x503fe8c14858u64, depth),
+        Instruction::unwrap => (put_le image pos 7i32 0x503ff0ba0f4858u64, depth),
+        // pop rax; mov rax, [rax]; push rax
+        Instruction::wide_load => (put_le image pos 5i32 0x50008b4858u64, depth),
+        // pop rcx; pop rax; op rax, rcx; push rax
+        Instruction::long_add => (put_le image pos 6i32 0x50c801485859u64, i32_sub depth 1i32),
+        Instruction::long_sub => (put_le image pos 6i32 0x50c829485859u64, i32_sub depth 1i32),
+        Instruction::long_xor => (put_le image pos 6i32 0x50c831485859u64, i32_sub depth 1i32),
+        Instruction::long_mul => (put_le image pos 7i32 0x50c1af0f485859u64, i32_sub depth 1i32),
+        Instruction::long_shl => (put_le image pos 6i32 0x50e0d3485859u64, i32_sub depth 1i32),
+        Instruction::long_shr => (put_le image pos 6i32 0x50e8d3485859u64, i32_sub depth 1i32),
+        // pop rcx; pop rax; test rcx, rcx; jne +12; exit 101; xor edx, edx;
+        // div rcx; push rax. Unsigned division by zero panics in the
+        // reference implementation, so both builds exit with status 101.
+        Instruction::long_div =>
             {
-                #let image = put_le image pos 8i32 0x20e8ba0f48c08958u64;
-                (array_set image (i32_add pos 8i32) 0x50u8, depth)
+                #let image = put_le image pos 7i32 0x0c75c985485859u64;
+                #let image = put_le image (i32_add pos 7i32) 5i32 0x0000003cb8u64;
+                #let image = put_le image (i32_add pos 12i32) 5i32 0x00000065bfu64;
+                #let image = put_le image (i32_add pos 17i32) 3i32 0x31050fu64;
+                #let image = put_le image (i32_add pos 20i32) 5i32 0x50f1f748d2u64;
+                (image, i32_sub depth 1i32)
             },
-        Instruction::present => (put_le image pos 6i32 0x5020e8c14858u64, depth),
-        Instruction::unwrap => (put_le image pos 4i32 0x50c08958u64, depth),
+        Instruction::long_rem =>
+            {
+                #let image = put_le image pos 7i32 0x0c75c985485859u64;
+                #let image = put_le image (i32_add pos 7i32) 5i32 0x0000003cb8u64;
+                #let image = put_le image (i32_add pos 12i32) 5i32 0x00000065bfu64;
+                #let image = put_le image (i32_add pos 17i32) 3i32 0x31050fu64;
+                #let image = put_le image (i32_add pos 20i32) 8i32 0x50d08948f1f748d2u64;
+                (image, i32_sub depth 1i32)
+            },
+        // pop rcx; pop rax; cmp rax, rcx; setcc al; movzx eax, al; push rax
+        Instruction::long_compare cc =>
+            {
+                #let image = put_le image pos 6i32 0x0fc839485859u64;
+                #let image = array_set image (i32_add pos 6i32) (u8_from_i32 cc);
+                #let image = put_le image (i32_add pos 7i32) 5i32 0x50c0b60fc0u64;
+                (image, i32_sub depth 1i32)
+            },
+        // pop rax; movsxd rax, eax; push rax
+        Instruction::sign_extend => (put_le image pos 5i32 0x50c0634858u64, depth),
+        // pop rax; mov eax, eax; push rax
+        Instruction::truncate => (put_le image pos 4i32 0x50c08958u64, depth),
+        // push qword [rsp]
+        Instruction::duplicate => (put_le image pos 3i32 0x2434ffu64, i32_add depth 1i32),
+        // mmap(0, 64 MiB, RW, PRIVATE|ANON, -1, 0); keep the bump pointer in r15
+        Instruction::arena =>
+            {
+                #let image = put_le image pos 2i32 0xff31u64;
+                #let image = put_le image (i32_add pos 2i32) 5i32 0x04000000beu64;
+                #let image = put_le image (i32_add pos 7i32) 5i32 0x00000003bau64;
+                #let image = put_le image (i32_add pos 12i32) 6i32 0x000022ba41u64;
+                #let image = put_le image (i32_add pos 18i32) 7i32 0xffffffffc0c749u64;
+                #let image = put_le image (i32_add pos 25i32) 3i32 0xc93145u64;
+                #let image = put_le image (i32_add pos 28i32) 5i32 0x00000009b8u64;
+                #let image = put_le image (i32_add pos 33i32) 2i32 0x050fu64;
+                (put_le image (i32_add pos 35i32) 3i32 0xc78949u64, depth)
+            },
+        // mov rax, r15; add r15, 8 * fields; push rax
+        Instruction::alloc fields =>
+            {
+                #let image = put_le image pos 3i32 0xf8894cu64;
+                #let image = put_le image (i32_add pos 3i32) 3i32 0x00c78149u64;
+                #let bytes = u64_add (u64_from_i32 (i32_mul fields 8i32)) 0x5000000000u64;
+                (put_le image (i32_add pos 6i32) 5i32 bytes, i32_add depth 1i32)
+            },
+        // pop rax; mov rcx, [rsp]; mov [rcx + 8 * index], rax
+        Instruction::store_field index =>
+            {
+                #let image = put_le image pos 5i32 0x240c8b4858u64;
+                #let disp = u64_shl (u64_from_i32 (i32_mul index 8i32)) 24u64;
+                (
+                    put_le image (i32_add pos 5i32) 4i32 (u64_add 0x418948u64 disp),
+                    i32_sub depth 1i32
+                )
+            },
+        // pop rax; mov rax, [rax + 8 * index]; push rax
+        Instruction::load_field index =>
+            {
+                #let image = put_le image pos 2i32 0x8b4858u64;
+                #let disp = u64_shl (u64_from_i32 (i32_mul index 8i32)) 16u64;
+                (put_le image (i32_add pos 2i32) 4i32 (u64_add 0x5000408bu64 disp), depth)
+            },
         // pop rax; movzx eax, al; push rax
         Instruction::narrow => (put_le image pos 5i32 0x50c0b60f58u64, depth),
         // pop rax; mov eax, [rax]; push rax
@@ -238,7 +334,46 @@
     put_le image pos 7i32 0x050f0000003cb8u64
 }
 
+#fn needs_arena : (program : Program) -> (Program, bool) {
+    #loop (program : Program = program) (needs : bool = false) (i : i32 = 0i32) {
+        #let (program, count) = neco-felis-compiler::ir::count program;
+        #if i32_eq i count {
+            #break (program, needs);
+        };
+        #let (program, op) = neco-felis-compiler::ir::instruction program i;
+        #let needs = #match op {
+            Instruction::alloc _ => true,
+            Instruction::store_field _ => true,
+            Instruction::load_field _ => true,
+            _ => needs,
+        };
+        #continue program needs (i32_add i 1i32);
+    }
+}
+
+#fn with_arena : (program : Program) -> Program {
+    #let (program, count) = neco-felis-compiler::ir::count program;
+    #loop
+        (program : Program = program)
+        (
+            next : Program = neco-felis-compiler::ir::append
+                (neco-felis-compiler::ir::empty ())
+                Instruction::arena
+        )
+        (i : i32 = 0i32)
+    {
+        #if i32_eq i count {
+            neco-felis-compiler::ir::free program;
+            #break next;
+        };
+        #let (program, op) = neco-felis-compiler::ir::instruction program i;
+        #continue program (neco-felis-compiler::ir::append next op) (i32_add i 1i32);
+    }
+}
+
 #pub #fn emit : (program : Program) -> ArrayVL u8 {
+    #let (program, needs) = needs_arena program;
+    #let program = #if needs { with_arena program } #else { program };
     #let (ops, count) = neco-felis-compiler::ir::count program;
     #let code = 176i32;
     // Preserve the original 12-byte exit sequence for an immediate status.

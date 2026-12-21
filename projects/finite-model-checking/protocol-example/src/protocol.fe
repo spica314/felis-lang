@@ -1,0 +1,308 @@
+#use finite_model::Action;
+#use finite_model::Model;
+#use std_core::option::Option;
+#use std_core::result::Result;
+#use std_core::primitive::bool::bool;
+#use std_core::primitive::bool::bool_and;
+#use std_core::primitive::bool::bool_or;
+#use std_core::primitive::bool::bool_not;
+#use std_core::primitive::bool::true;
+#use std_core::primitive::bool::false;
+#use std_core::primitive::i32::i32;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_sub;
+#use std_core::primitive::i32::i32_mul;
+#use std_core::primitive::i32::i32_div;
+#use std_core::primitive::i32::i32_mod;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_lt;
+#use std_core::primitive::i32::i32_gt;
+#use std_core::primitive::i32::i32_gte;
+#use std_core::primitive::static_bytes::StaticBytes;
+#use std_core::primitive::u64::u64;
+#use std_core::primitive::u64::u64_eq;
+#use std_core::primitive::u64::u64_sub;
+
+// Message IDs 0 and 1 never wrap. -1 denotes an empty data slot.
+#pub #struct Snapshot : Type[0] {
+    #pub acked : i32,
+    #pub delivered : i32,
+    #pub first : i32,
+    #pub second : i32,
+    #pub p0 : i32,
+    #pub p1 : i32,
+    #pub acks : i32,
+}
+
+// 0: ordered/idempotent receiver; 1: accepts duplicates; 2: accepts future IDs.
+#pub #type Protocol : Type[0] {
+    #pub settings : i32 -> Protocol,
+    #pub state : Snapshot -> Protocol,
+}
+
+#pub #fn initial : Snapshot {
+    Snapshot {
+        acked = 0i32,
+        delivered = 0i32,
+        first = -1i32,
+        second = -1i32,
+        p0 = -1i32,
+        p1 = -1i32,
+        acks = 0i32
+    }
+}
+
+#fn mode : (settings : Protocol) -> i32 {
+    #match settings {
+        Protocol::settings n => n,
+        _ => -1i32,
+    }
+}
+#fn valid_mode : (n : i32) -> bool { bool_and (i32_gte n 0i32) (i32_lt n 3i32) }
+#fn bit : (id : i32) -> i32 { #if i32_eq id 0i32 { 1i32 } #else { 2i32 } }
+#fn has : (mask : i32) -> (id : i32) -> bool { i32_eq (i32_mod (i32_div mask (bit id)) 2i32) 1i32 }
+#fn mark : (mask : i32) -> (id : i32) -> i32 {
+    #if has mask id { mask } #else { i32_add mask (bit id) }
+}
+#fn clear : (mask : i32) -> (id : i32) -> i32 {
+    #if has mask id { i32_sub mask (bit id) } #else { mask }
+}
+#fn packet : (s : Snapshot) -> (slot : i32) -> i32 { #if i32_eq slot 0i32 { s.p0 } #else { s.p1 } }
+#fn packets : (s : Snapshot) -> (a : i32) -> (b : i32) -> Snapshot {
+    Snapshot {
+        acked = s.acked,
+        delivered = s.delivered,
+        first = s.first,
+        second = s.second,
+        p0 = a,
+        p1 = b,
+        acks = s.acks
+    }
+}
+#fn put : (s : Snapshot) -> (slot : i32) -> (id : i32) -> Snapshot {
+    #if i32_eq slot 0i32 { packets s id s.p1 } #else { packets s s.p0 id }
+}
+#fn receive : (m : i32) -> (s : Snapshot) -> (slot : i32) -> Snapshot {
+    #let id = packet s slot;
+    #let accept = bool_or
+        (i32_eq id s.delivered)
+        (bool_or (bool_and (i32_eq m 1i32) (i32_lt id s.delivered)) (i32_eq m 2i32));
+    #let reply = bool_or accept (i32_lt id s.delivered);
+    Snapshot {
+        acked = s.acked,
+        delivered = #if accept { i32_add s.delivered 1i32 } #else { s.delivered },
+        first = #if bool_and accept (i32_eq s.delivered 0i32) { id } #else { s.first },
+        second = #if bool_and accept (i32_eq s.delivered 1i32) { id } #else { s.second },
+        p0 = #if i32_eq slot 0i32 { -1i32 } #else { s.p0 },
+        p1 = #if i32_eq slot 1i32 { -1i32 } #else { s.p1 },
+        acks = #if reply { mark s.acks id } #else { s.acks },
+    }
+}
+
+#fn transition : (m : i32) -> (s : Snapshot) -> (raw : i32) -> Option Snapshot {
+    #if i32_lt raw 4i32 {
+        #let id = i32_div raw 2i32;
+        #let slot = i32_mod raw 2i32;
+        #if bool_and (i32_eq (packet s slot) -1i32) (bool_not (has s.acked id)) {
+            Option::some Snapshot (put s slot id)
+        } #else { Option::none Snapshot }
+    } #else #if i32_lt raw 6i32 {
+        #let slot = i32_sub raw 4i32;
+        #if i32_gte (packet s slot) 0i32 { Option::some Snapshot (receive m s slot) } #else {
+            Option::none Snapshot
+        }
+    } #else #if i32_lt raw 8i32 {
+        #let source = i32_sub raw 6i32;
+        #let dest = i32_sub 1i32 source;
+        #if bool_and (i32_gte (packet s source) 0i32) (i32_eq (packet s dest) -1i32) {
+            Option::some Snapshot (put s dest (packet s source))
+        } #else { Option::none Snapshot }
+    } #else #if i32_lt raw 10i32 {
+        #let slot = i32_sub raw 8i32;
+        #if i32_gte (packet s slot) 0i32 { Option::some Snapshot (put s slot -1i32) } #else {
+            Option::none Snapshot
+        }
+    } #else {
+        #let id = i32_mod (i32_sub raw 10i32) 2i32;
+        #if has s.acks id {
+            Option::some
+                Snapshot
+                (
+                    Snapshot {
+                        acked = #if i32_lt raw 12i32 { mark s.acked id } #else { s.acked },
+                        delivered = s.delivered,
+                        first = s.first,
+                        second = s.second,
+                        p0 = s.p0,
+                        p1 = s.p1,
+                        acks = clear s.acks id,
+                    }
+                )
+        } #else { Option::none Snapshot }
+    }
+}
+
+#fn action : (raw : i32) -> Action {
+    #let (name, arg) = #if i32_lt raw 4i32 { ("send", raw) } #else #if i32_lt raw 6i32 {
+        ("receive", i32_sub raw 4i32)
+    } #else #if i32_lt raw 8i32 { ("duplicate", i32_sub raw 6i32) } #else #if i32_lt raw 10i32 {
+        ("drop", i32_sub raw 8i32)
+    } #else #if i32_lt raw 12i32 { ("ack", i32_sub raw 10i32) } #else {
+        ("drop_ack", i32_sub raw 12i32)
+    };
+    Action {
+        name = name,
+        argument = Option::some i32 arg
+    }
+}
+#fn bounded : (n : i32) -> (low : i32) -> (high : i32) -> bool {
+    bool_and (i32_gte n low) (i32_lt n high)
+}
+#fn bounds : (s : Snapshot) -> bool {
+    bool_and
+        (bounded s.acked 0i32 4i32)
+        (
+            bool_and
+                (bounded s.delivered 0i32 3i32)
+                (
+                    bool_and
+                        (bounded s.first -1i32 2i32)
+                        (
+                            bool_and
+                                (bounded s.second -1i32 2i32)
+                                (
+                                    bool_and
+                                        (bounded s.p0 -1i32 2i32)
+                                        (
+                                            bool_and
+                                                (bounded s.p1 -1i32 2i32)
+                                                (bounded s.acks 0i32 4i32)
+                                        )
+                                )
+                        )
+                )
+        )
+}
+
+#impl Model Protocol {
+    #fn initial_at : (settings : Protocol) ->
+        (ordinal : u64) ->
+        Result (Option Protocol) StaticBytes {
+        #if valid_mode (mode settings) {
+            Result::ok
+                (Option Protocol)
+                StaticBytes
+                (
+                    #if u64_eq ordinal 0u64 { Option::some Protocol (Protocol::state initial) }
+                        #else { Option::none Protocol }
+                )
+        } #else { Result::err (Option Protocol) StaticBytes "invalid protocol mode" }
+    }
+    #fn next_at : (settings : Protocol) ->
+        (state : Protocol) ->
+        (ordinal : u64) ->
+        Result (Option (Action, Protocol)) StaticBytes {
+        #if valid_mode (mode settings) {} #else {
+            #return Result::err (Option (Action, Protocol)) StaticBytes "invalid protocol mode";
+        };
+        #match state {
+            Protocol::settings _ =>
+                Result::err (Option (Action, Protocol)) StaticBytes "expected protocol state",
+            Protocol::state s =>
+                {
+                    #let next = #loop (raw : i32 = 0i32) (remaining : u64 = ordinal) {
+                        #if i32_eq raw 14i32 {
+                            #break Option::none (Action, Protocol);
+                        };
+                        #match transition (mode settings) s raw {
+                            Option::none _ => (),
+                            Option::some _ next =>
+                                {
+                                    #if u64_eq remaining 0u64 {
+                                        #break Option::some
+                                            (Action, Protocol)
+                                            (action raw, Protocol::state next);
+                                    };
+                                    #continue (i32_add raw 1i32) (u64_sub remaining 1u64);
+                                },
+                        };
+                        #continue (i32_add raw 1i32) remaining;
+                    };
+                    Result::ok (Option (Action, Protocol)) StaticBytes next
+                },
+        }
+    }
+    #fn same_state : (a : Protocol) -> (b : Protocol) -> bool {
+        #match (a, b) {
+            (Protocol::state a, Protocol::state b) =>
+                bool_and
+                    (i32_eq a.acked b.acked)
+                    (
+                        bool_and
+                            (i32_eq a.delivered b.delivered)
+                            (
+                                bool_and
+                                    (i32_eq a.first b.first)
+                                    (
+                                        bool_and
+                                            (i32_eq a.second b.second)
+                                            (
+                                                bool_and
+                                                    (i32_eq a.p0 b.p0)
+                                                    (
+                                                        bool_and
+                                                            (i32_eq a.p1 b.p1)
+                                                            (i32_eq a.acks b.acks)
+                                                    )
+                                            )
+                                    )
+                            )
+                    ),
+            _ => false,
+        }
+    }
+    #fn invariant_failure : (settings : Protocol) ->
+        (state : Protocol) ->
+        Result (Option StaticBytes) StaticBytes {
+        #match state {
+            Protocol::settings _ =>
+                Result::err (Option StaticBytes) StaticBytes "expected protocol state",
+            Protocol::state s =>
+                {
+                    #let failure = #if bool_or
+                        (i32_gt s.delivered 2i32)
+                        (bool_and (i32_gte s.delivered 2i32) (i32_eq s.first s.second)) {
+                        Option::some StaticBytes "at_most_once"
+                    } #else #if bool_not (bounds s) { Option::some StaticBytes "model_bounds" }
+                        #else #if bool_or
+                            (bool_and (i32_gte s.delivered 1i32) (bool_not (i32_eq s.first 0i32)))
+                            (bool_and (i32_gte s.delivered 2i32) (bool_not (i32_eq s.second 1i32))) {
+                        Option::some StaticBytes "in_order"
+                    } #else { Option::none StaticBytes };
+                    Result::ok (Option StaticBytes) StaticBytes failure
+                },
+        }
+    }
+    #fn terminal : (settings : Protocol) -> (state : Protocol) -> Result bool StaticBytes {
+        #match state {
+            Protocol::settings _ => Result::err bool StaticBytes "expected protocol state",
+            Protocol::state s =>
+                Result::ok
+                    bool
+                    StaticBytes
+                    (
+                        bool_and
+                            (i32_eq s.delivered 2i32)
+                            (
+                                bool_and
+                                    (i32_eq s.acked 3i32)
+                                    (
+                                        bool_and
+                                            (i32_eq s.p0 -1i32)
+                                            (bool_and (i32_eq s.p1 -1i32) (i32_eq s.acks 0i32))
+                                    )
+                            )
+                    ),
+        }
+    }
+}

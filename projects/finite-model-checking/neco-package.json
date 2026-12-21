@@ -1,6 +1,12 @@
 {
     "workspace": {
-        "members": ["finite-model", "mutex-example", "queue-example", "counter-example"],
+        "members": [
+            "finite-model",
+            "mutex-example",
+            "queue-example",
+            "counter-example",
+            "protocol-example"
+        ],
         "default-member": "mutex-example"
     }
 }

@@ -2,6 +2,7 @@
 #use std_core::primitive::i32::i32_mul;
 #use std_core::primitive::i32::i32_div;
 #use std_core::primitive::i32::i32_mod;
+#use std_core::primitive::u64::u64;
 #use std_core::primitive::vec::vec_arrayvl;
 #use std_core::primitive::vec::vec_from_arrayvl;
 #use neco-felis-compiler::ir::Instruction;
@@ -16,6 +17,7 @@
 #use std_core::primitive::i32::i32_add;
 #use std_core::primitive::i32::i32_eq;
 #use std_core::primitive::i32::i32_sub;
+#use std_core::primitive::i32::i32_gte;
 #use std_felis_parser::ParsedTerm;
 #use std_felis_parser::Span;
 #use std_felis_parser::term_node;
@@ -30,6 +32,13 @@
     #pub optional_bytes : Scalar,
     #pub descriptor : Scalar,
     #pub unit : Scalar,
+    #pub long : Scalar,
+    #pub enumeration : i32 -> Scalar,
+    #pub optional_enumeration : i32 -> Scalar,
+    #pub record : i32 -> Scalar,
+    #pub optional_record : i32 -> Scalar,
+    #pub pair : i32 -> Scalar,
+    #pub optional_pair : i32 -> Scalar,
 }
 
 #pub #fn scalar_id : (kind : Scalar) -> i32 {
@@ -44,6 +53,13 @@
         Scalar::optional_bytes => 7i32,
         Scalar::descriptor => 8i32,
         Scalar::unit => 9i32,
+        Scalar::long => 10i32,
+        Scalar::enumeration id => i32_add 32i32 (i32_mul id 2i32),
+        Scalar::optional_enumeration id => i32_add 33i32 (i32_mul id 2i32),
+        Scalar::pair layout => i32_add 4096i32 (i32_mul layout 2i32),
+        Scalar::optional_pair layout => i32_add 4097i32 (i32_mul layout 2i32),
+        Scalar::record id => i32_add 2048i32 (i32_mul id 2i32),
+        Scalar::optional_record id => i32_add 2049i32 (i32_mul id 2i32),
     }
 }
 
@@ -75,15 +91,45 @@
     #if i32_eq tag 9i32 {
         #return Scalar::unit;
     };
+    #if i32_eq tag 10i32 {
+        #return Scalar::long;
+    };
+    #if i32_gte tag 4096i32 {
+        #let layout = i32_div (i32_sub tag 4096i32) 2i32;
+        #if i32_eq (i32_mod tag 2i32) 1i32 {
+            #return (Scalar::optional_pair layout);
+        };
+        #return (Scalar::pair layout);
+    };
+    #if i32_gte tag 2048i32 {
+        #let offset = i32_sub tag 2048i32;
+        #let id = i32_div offset 2i32;
+        #if i32_eq (i32_mod offset 2i32) 1i32 {
+            #return (Scalar::optional_record id);
+        };
+        #return (Scalar::record id);
+    };
+    #if i32_gte tag 32i32 {
+        #let offset = i32_sub tag 32i32;
+        #let id = i32_div offset 2i32;
+        #if i32_eq (i32_mod offset 2i32) 1i32 {
+            #return (Scalar::optional_enumeration id);
+        };
+        #return (Scalar::enumeration id);
+    };
     Scalar::optional_bytes
 }
 
-#pub #fn optional : (ty : Scalar) -> Scalar {
+#pub #fn optional : (ty : Scalar) -> Option Scalar {
     #match ty {
-        Scalar::signed => Scalar::optional_signed,
-        Scalar::truth => Scalar::optional_truth,
-        Scalar::bytes => Scalar::optional_bytes,
-        _ => Scalar::optional_byte,
+        Scalar::signed => Option::some Scalar Scalar::optional_signed,
+        Scalar::truth => Option::some Scalar Scalar::optional_truth,
+        Scalar::byte => Option::some Scalar Scalar::optional_byte,
+        Scalar::bytes => Option::some Scalar Scalar::optional_bytes,
+        Scalar::enumeration id => Option::some Scalar (Scalar::optional_enumeration id),
+        Scalar::pair layout => Option::some Scalar (Scalar::optional_pair layout),
+        Scalar::record id => Option::some Scalar (Scalar::optional_record id),
+        _ => Option::none Scalar,
     }
 }
 
@@ -93,6 +139,9 @@
         Scalar::optional_truth => Option::some Scalar Scalar::truth,
         Scalar::optional_bytes => Option::some Scalar Scalar::bytes,
         Scalar::optional_byte => Option::some Scalar Scalar::byte,
+        Scalar::optional_enumeration id => Option::some Scalar (Scalar::enumeration id),
+        Scalar::optional_pair layout => Option::some Scalar (Scalar::pair layout),
+        Scalar::optional_record id => Option::some Scalar (Scalar::record id),
         _ => Option::none Scalar,
     }
 }
@@ -106,14 +155,13 @@
     #pub exit_literal : ErrorKind,
     #pub unknown_local : ErrorKind,
     #pub type_mismatch : ErrorKind,
+    #pub long_literal : ErrorKind,
 }
 #pub #struct Diagnostic : Type[0] {
     #pub kind : ErrorKind,
     #pub byte_offset : i32,
 }
 
-// Every completed binding corresponds to exactly one stack slot. Keep
-// declaration node indices so names can be compared against the same source.
 #pub #struct LoopInfo : Type[0] {
     #pub label : i32,
     #pub base : i32,
@@ -217,6 +265,21 @@
         program = append program op
     }
 }
+#pub #fn constant_wide : (code : Code) -> (value : u64) -> Code {
+    #let Code {
+        frame = frame,
+        kind = _,
+        names = names,
+        program = program
+    }
+    = code;
+    Code {
+        frame = frame,
+        kind = Scalar::long,
+        names = names,
+        program = append (neco-felis-compiler::ir::wide program value) Instruction::wide_load
+    }
+}
 #pub #fn bind : (code : Code) -> (index : i32) -> Code {
     #let Code {
         frame = frame,
@@ -225,15 +288,13 @@
         program = program
     }
     = code;
-    // The low four bits of each nonnegative entry store the scalar type.
-    // -1 denotes an anonymous temporary.
-    #let entry = #if i32_eq index -1i32 { index } #else {
-        i32_add (i32_mul index 16i32) (scalar_id kind)
-    };
+    // Store the AST index and type separately. Pair tags need more than
+    // the twelve bits used by a single component. A temporary has index -1.
+    #let names = vec_push i32 names index;
     Code {
         frame = frame,
         kind = kind,
-        names = vec_push i32 names entry,
+        names = vec_push i32 names (scalar_id kind),
         program = program
     }
 }
@@ -253,7 +314,7 @@
             names = names,
             program = program
         },
-        slots
+        i32_div slots 2i32
     )
 }
 
@@ -268,7 +329,7 @@
     Code {
         frame = frame,
         kind = kind,
-        names = vec_from_arrayvl i32 (vec_arrayvl i32 names) slots,
+        names = vec_from_arrayvl i32 (vec_arrayvl i32 names) (i32_mul slots 2i32),
         program = program
     }
 }
@@ -285,17 +346,17 @@
     #let (tree, names, slot, kind) = #loop
         (tree : ParsedTerm = tree)
         (names : Vec i32 = names)
-        (i : i32 = count)
+        (i : i32 = i32_div count 2i32)
     {
         #if i32_eq i 0i32 {
             #break (tree, names, -1i32, Scalar::signed);
         };
         #let slot = i32_sub i 1i32;
-        #let (names, index) = vec_get i32 names slot;
+        #let (names, index) = vec_get i32 names (i32_mul slot 2i32);
         #if i32_eq index -1i32 {
             #continue tree names slot;
         };
-        #let (tree, node) = term_node tree (i32_div index 16i32);
+        #let (tree, node) = term_node tree index;
         #let span = #match node {
             Option::some _ node => node.span,
             _ =>
@@ -305,7 +366,8 @@
         };
         #let (tree, equal) = names_equal tree span name;
         #if equal {
-            #break (tree, names, slot, scalar_at (i32_mod index 16i32));
+            #let (names, tag) = vec_get i32 names (i32_add (i32_mul slot 2i32) 1i32);
+            #break (tree, names, slot, scalar_at tag);
         };
         #continue tree names slot;
     };
@@ -387,7 +449,7 @@
         program = program
     }
     = code;
-    #let (names, entry) = vec_get i32 names index;
+    #let (names, entry) = vec_get i32 names (i32_add (i32_mul index 2i32) 1i32);
     (
         Code {
             frame = frame,
@@ -395,6 +457,20 @@
             names = names,
             program = program
         },
-        scalar_at (i32_mod entry 16i32)
+        scalar_at entry
     )
+}
+
+// A pair occupies one arena pointer. Its layout records two ordered
+// non-pair type tags, each in the range 0..4095.
+#pub #fn pair_type : (first : Scalar) -> (second : Scalar) -> Option Scalar {
+    #let a = scalar_id first;
+    #let b = scalar_id second;
+    #if i32_gte a 4096i32 {
+        #return (Option::none Scalar);
+    };
+    #if i32_gte b 4096i32 {
+        #return (Option::none Scalar);
+    };
+    Option::some Scalar (Scalar::pair (i32_add (i32_mul a 4096i32) b))
 }

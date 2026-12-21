@@ -112,6 +112,8 @@
                 };
                 #match arg.kind {
                     TermKind::name => (tree, true, args.right),
+                    TermKind::group => (tree, true, args.right),
+                    TermKind::struct_pattern => (tree, true, args.right),
                     TermKind::wildcard => (tree, true, Option::none i32),
                     _ =>
                         {
@@ -173,4 +175,298 @@
     } #else #if last.present { (tree, Option::some (Arm, Arm) (last, first)) } #else {
         (tree, invalid)
     }
+}
+
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_sub;
+#use std_core::primitive::vec::Vec;
+#use std_core::primitive::vec::vec_free;
+#use std_core::primitive::vec::vec_get;
+#use std_core::primitive::vec::vec_len;
+#use std_core::primitive::vec::vec_new;
+#use std_core::primitive::vec::vec_push;
+#use std_felis_parser::term_node;
+#use neco-felis-compiler::ast::unwrapped;
+#use neco-felis-compiler::ast::names_equal;
+
+// Arms of a nullary enum match in written order. The wildcard, if any,
+// has no tag and must come last.
+#pub #struct EnumArms : Type[0] {
+    #pub arms : Vec i32,
+    #pub tags : Vec i32,
+    #pub bindings : Vec i32,
+    #pub wildcard : Option i32,
+    #pub count : i32,
+}
+
+#fn collect_arms : (tree : ParsedTerm) -> (link : TermNode) -> (ParsedTerm, Vec i32) {
+    #loop (tree : ParsedTerm = tree) (list : TermNode = link) (acc : Vec i32 = vec_new i32 0i32) {
+        #let acc = #match list.right {
+            Option::some _ item => vec_push i32 acc item,
+            _ => acc,
+        };
+        #let (tree, previous) = child tree list.left;
+        #match previous {
+            Option::some _ previous =>
+                {
+                    #continue tree previous acc;
+                },
+            _ =>
+                {
+                    #break (tree, acc);
+                },
+        }
+    }
+}
+
+#fn option_present : (value : Option i32) -> bool {
+    #match value {
+        Option::some _ _ => true,
+        Option::none _ => false,
+    }
+}
+
+#pub #fn enum_arms : (tree : ParsedTerm) ->
+    (declaration : TermNode) ->
+    (list : TermNode) ->
+    (ParsedTerm, Option EnumArms) {
+    #let (tree, type_name) = neco-felis-compiler::enums::header_of tree declaration;
+    #let type_name = #match type_name {
+        Option::some _ type_name => type_name,
+        Option::none _ =>
+            {
+                #return (tree, Option::none EnumArms);
+            },
+    };
+    #let (tree, reversed) = collect_arms tree list;
+    #let (reversed, count) = vec_len i32 reversed;
+    #if i32_eq count 0i32 {
+        vec_free i32 reversed;
+        #return (tree, Option::none EnumArms);
+    };
+    #let (tree, reversed, arms, tags, bindings, wildcard) = #loop
+        (tree : ParsedTerm = tree)
+        (reversed : Vec i32 = reversed)
+        (arms : Vec i32 = vec_new i32 count)
+        (tags : Vec i32 = vec_new i32 count)
+        (bindings : Vec i32 = vec_new i32 count)
+        (wildcard : Option i32 = Option::none i32)
+        (i : i32 = 0i32)
+    {
+        #if i32_eq i count {
+            #break (tree, reversed, arms, tags, bindings, wildcard);
+        };
+        #let (reversed, index) = vec_get i32 reversed (i32_sub (i32_sub count i) 1i32);
+        #let (tree, arm) = term_node tree index;
+        #let arm = #match arm {
+            Option::some _ arm => arm,
+            Option::none _ =>
+                {
+                    #break (tree, reversed, arms, tags, bindings, Option::some i32 -1i32);
+                },
+        };
+        #let (tree, pattern, body) = children tree arm;
+        #let pattern = #match pattern {
+            Option::some _ pattern => pattern,
+            Option::none _ =>
+                {
+                    #break (tree, reversed, arms, tags, bindings, Option::some i32 -1i32);
+                },
+        };
+        #let (tree, wild) = #match pattern.kind {
+            TermKind::wildcard => (tree, true),
+            _ => (tree, false),
+        };
+        #if wild {
+            #if bool_not (i32_eq i (i32_sub count 1i32)) {
+                #break (tree, reversed, arms, tags, bindings, Option::some i32 -1i32);
+            };
+            #continue
+                tree
+                reversed
+                arms
+                tags
+                (vec_push i32 bindings -1i32)
+                (Option::some i32 index)
+                (i32_add i 1i32);
+        };
+        #match pattern.kind {
+            TermKind::constructor_pattern => (),
+            _ =>
+                {
+                    #break (tree, reversed, arms, tags, bindings, Option::some i32 -1i32);
+                },
+        };
+        #let (tree, path, args) = children tree pattern;
+        #let path = #match path {
+            Option::some _ path => path,
+            Option::none _ =>
+                {
+                    #break (tree, reversed, arms, tags, bindings, Option::some i32 -1i32);
+                },
+        };
+        #match path.kind {
+            TermKind::path => (),
+            _ =>
+                {
+                    #break (tree, reversed, arms, tags, bindings, Option::some i32 -1i32);
+                },
+        };
+        #let (tree, declared, variant) = children tree path;
+        #let (declared, variant) = #match (declared, variant) {
+            (Option::some _ declared, Option::some _ variant) => (declared, variant),
+            _ =>
+                {
+                    #break (tree, reversed, arms, tags, bindings, Option::some i32 -1i32);
+                },
+        };
+        #let (tree, same) = names_equal tree type_name.span declared.span;
+        #if bool_not same {
+            #break (tree, reversed, arms, tags, bindings, Option::some i32 -1i32);
+        };
+        #let (tree, tag) = neco-felis-compiler::enums::variant tree declaration variant;
+        #let tag = #match tag {
+            Option::some _ tag => tag,
+            Option::none _ =>
+                {
+                    #break (tree, reversed, arms, tags, bindings, Option::some i32 -1i32);
+                },
+        };
+        #let (tree, payload) = neco-felis-compiler::enums::payload_type tree declaration tag;
+        #let (tree, binding) = #match args {
+            Option::some _ args =>
+                {
+                    #match payload {
+                        Option::some _ _ => (),
+                        Option::none _ =>
+                            {
+                                #break
+                                    (tree, reversed, arms, tags, bindings, Option::some i32 -1i32);
+                            },
+                    };
+                    #let single = #match args.kind {
+                        TermKind::arguments => true,
+                        _ => false,
+                    };
+                    #if bool_not single {
+                        #break (tree, reversed, arms, tags, bindings, Option::some i32 -1i32);
+                    };
+                    #let (tree, prefix) = child tree args.left;
+                    #match prefix {
+                        Option::none _ => (),
+                        Option::some _ _ =>
+                            {
+                                #break
+                                    (tree, reversed, arms, tags, bindings, Option::some i32 -1i32);
+                            },
+                    };
+                    #let arg_index = #match args.right {
+                        Option::some _ index => index,
+                        Option::none _ =>
+                            {
+                                #break
+                                    (tree, reversed, arms, tags, bindings, Option::some i32 -1i32);
+                            },
+                    };
+                    #let (tree, arg) = term_node tree arg_index;
+                    #let arg = #match arg {
+                        Option::some _ arg => arg,
+                        Option::none _ =>
+                            {
+                                #break
+                                    (tree, reversed, arms, tags, bindings, Option::some i32 -1i32);
+                            },
+                    };
+                    #match arg.kind {
+                        TermKind::name => (tree, Option::some i32 arg_index),
+                        TermKind::wildcard => (tree, Option::some i32 -1i32),
+                        _ =>
+                            {
+                                #break
+                                    (tree, reversed, arms, tags, bindings, Option::some i32 -1i32);
+                            },
+                    }
+                },
+            Option::none _ =>
+                {
+                    #match payload {
+                        Option::some _ _ =>
+                            {
+                                #break
+                                    (tree, reversed, arms, tags, bindings, Option::some i32 -1i32);
+                            },
+                        Option::none _ => (),
+                    };
+                    (tree, Option::some i32 -1i32)
+                },
+        };
+        #let binding = #match binding {
+            Option::some _ binding => binding,
+            Option::none _ =>
+                {
+                    #break (tree, reversed, arms, tags, bindings, Option::some i32 -1i32);
+                },
+        };
+        #let (tags, before) = vec_len i32 tags;
+        #let (tags, duplicate) = #loop (tags : Vec i32 = tags) (j : i32 = 0i32) {
+            #if i32_eq j before {
+                #break (tags, false);
+            };
+            #let (tags, other) = vec_get i32 tags j;
+            #if i32_eq other tag {
+                #break (tags, true);
+            };
+            #continue tags (i32_add j 1i32);
+        };
+        #if duplicate {
+            #break (tree, reversed, arms, tags, bindings, Option::some i32 -1i32);
+        };
+        #continue
+            tree
+            reversed
+            (vec_push i32 arms index)
+            (vec_push i32 tags tag)
+            (vec_push i32 bindings binding)
+            wildcard
+            (i32_add i 1i32);
+    };
+    vec_free i32 reversed;
+    #match wildcard {
+        Option::some _ invalid_arm =>
+            {
+                #if i32_eq invalid_arm -1i32 {
+                    vec_free i32 arms;
+                    vec_free i32 tags;
+                    vec_free i32 bindings;
+                    #return (tree, Option::none EnumArms);
+                };
+            },
+        Option::none _ => (),
+    };
+    #let (arms, count) = vec_len i32 arms;
+    #let (tags, tag_count) = vec_len i32 tags;
+    #let (tree, total) = neco-felis-compiler::enums::count tree declaration;
+    #if bool_not (option_present wildcard) {
+        #if bool_not (i32_eq total tag_count) {
+            vec_free i32 arms;
+            vec_free i32 tags;
+            vec_free i32 bindings;
+            #return (tree, Option::none EnumArms);
+        };
+    };
+    (
+        tree,
+        Option::some
+            EnumArms
+            (
+                EnumArms {
+                    arms = arms,
+                    tags = tags,
+                    bindings = bindings,
+                    wildcard = wildcard,
+                    count = count
+                }
+            )
+    )
 }

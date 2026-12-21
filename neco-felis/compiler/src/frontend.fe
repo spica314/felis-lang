@@ -419,6 +419,14 @@
                     };
                     #continue tree node.left (Option::some TermNode inner) main explicit error;
                 },
+            TermKind::type_item =>
+                {
+                    #continue tree node.left entry main explicit error;
+                },
+            TermKind::struct_item =>
+                {
+                    #continue tree node.left entry main explicit error;
+                },
             TermKind::function_item =>
                 {
                     #let (tree, info) = inspect tree inner 0i32;

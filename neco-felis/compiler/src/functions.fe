@@ -36,11 +36,41 @@
         #return (tree, Option::some Scalar Scalar::byte);
     };
     #let (tree, boolean) = is_name tree ty "bool";
-    #if boolean { (tree, Option::some Scalar Scalar::truth) } #else { (tree, Option::none Scalar) }
+    #if boolean {
+        #return (tree, Option::some Scalar Scalar::truth);
+    };
+    #let (tree, wide) = is_name tree ty "u64";
+    #if wide {
+        #return (tree, Option::some Scalar Scalar::long);
+    };
+    #match ty.kind {
+        TermKind::name => (),
+        _ =>
+            {
+                #return (tree, Option::none Scalar);
+            },
+    };
+    #let (tree, found) = neco-felis-compiler::enums::find tree ty;
+    #match found {
+        Option::some _ info =>
+            {
+                #return (tree, Option::some Scalar (Scalar::enumeration info.id));
+            },
+        Option::none _ => (),
+    };
+    #let (tree, record) = neco-felis-compiler::records::find tree ty;
+    #match record {
+        Option::some _ info => (tree, Option::some Scalar (Scalar::record info.id)),
+        Option::none _ => (tree, Option::none Scalar),
+    }
 }
 
 #pub #fn scalar : (tree : ParsedTerm) -> (ty : TermNode) -> (ParsedTerm, Option Scalar) {
     #match ty.kind {
+        TermKind::group =>
+            {
+                #return (pair_signature tree ty);
+            },
         TermKind::application => (),
         _ =>
             {
@@ -57,10 +87,13 @@
     };
     #let (tree, ok) = is_name tree name "Option";
     #if ok {
-        #let (tree, inner) = primitive tree arg;
+        #let (tree, inner) = scalar tree arg;
         #match inner {
             Option::some _ inner =>
-                (tree, Option::some Scalar (neco-felis-compiler::state::optional inner)),
+                {
+                    #let wrapped = neco-felis-compiler::state::optional inner;
+                    (tree, wrapped)
+                },
             _ => (tree, Option::none Scalar),
         }
     } #else { (tree, Option::none Scalar) }
@@ -246,5 +279,51 @@
             #break (tree, Option::some Function info);
         };
         #continue tree node.left (i32_add id 1i32);
+    }
+}
+
+#fn pair_signature : (tree : ParsedTerm) -> (group : TermNode) -> (ParsedTerm, Option Scalar) {
+    #let (tree, tuple) = child tree group.left;
+    #let tuple = #match tuple {
+        Option::some _ tuple => tuple,
+        _ =>
+            {
+                #return (tree, Option::none Scalar);
+            },
+    };
+    #let (tree, nodes) = neco-felis-compiler::ast::pair_nodes tree tuple;
+    #let nodes = #match nodes {
+        Option::some _ nodes => nodes,
+        _ =>
+            {
+                #return (tree, Option::none Scalar);
+            },
+    };
+    #let (tree, first) = std_felis_parser::term_node tree nodes.first;
+    #let (tree, second) = std_felis_parser::term_node tree nodes.second;
+    #match (first, second) {
+        (Option::some _ a, Option::some _ b) =>
+            {
+                #let (tree, left) = scalar tree a;
+                #let (tree, right) = scalar tree b;
+                #match (left, right) {
+                    (Option::some _ x, Option::some _ y) =>
+                        (tree, neco-felis-compiler::state::pair_type x y),
+                    _ => (tree, Option::none Scalar),
+                }
+            },
+        _ => (tree, Option::none Scalar),
+    }
+}
+
+// The enum representation dedicates only the high 32 bits to its argument.
+// In particular, an arena pointer must never be truncated to fit there.
+#pub #fn enum_payload : (tree : ParsedTerm) -> (ty : TermNode) -> (ParsedTerm, Option Scalar) {
+    #let (tree, value) = primitive tree ty;
+    #match value {
+        Option::some _ Scalar::signed => (tree, value),
+        Option::some _ Scalar::byte => (tree, value),
+        Option::some _ Scalar::truth => (tree, value),
+        _ => (tree, Option::none Scalar),
     }
 }

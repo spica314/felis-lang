@@ -1,0 +1,15 @@
+{
+    "name": "protocol_example",
+    "dependencies": {
+        "finite_model": {
+            "workspace": true
+        }
+    },
+    "felis-lib-entrypoint": "src/lib.fe",
+    "felis-bin-entrypoints": [
+        "src/main.fe"
+    ],
+    "felis-test-entrypoints": [
+        "src/protocol-test.fe"
+    ]
+}

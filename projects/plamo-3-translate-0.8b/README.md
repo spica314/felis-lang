@@ -86,7 +86,9 @@ oversized requests. The server has [different limits](OPENAI.md#request-format-a
 
 ## Offline checks
 
-Run the contract tests without a model, GPU or network connection.
+Run the contract tests without a model, GPU or network connection. They require
+Python 3.11+, Bash 4+, GNU coreutils and jq. Acquisition tests exercise
+`tools/model.sh` with synthetic files and a fake curl, not a second downloader.
 
 ```sh
 python3 -B projects/plamo-3-translate-0.8b/tests/test_contract.py

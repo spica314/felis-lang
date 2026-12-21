@@ -75,7 +75,8 @@ def executable_load_bytes(path):
 def inventory(neco):
     files = sorted(p for p in ROOT.rglob('*') if p.suffix in ('.fe', '.c', '.json', '.py', '.md'))
     files += sorted((ROOT.parents[1] / 'std/std_core').rglob('*.fe'))
-    files += [ROOT.parents[1] / 'neco-rs/neco-rs/src/codegen/common_ir.rs', ROOT.parents[1] / 'Cargo.lock']
+    files += sorted((ROOT.parents[1] / 'neco-rs').rglob('*.rs'))
+    files += [ROOT.parents[1] / 'Cargo.lock']
     result = {str(p.relative_to(ROOT.parents[1])): sha(p) for p in files}
     result['supplied-compiler'] = sha(neco)
     return result

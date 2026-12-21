@@ -1,4 +1,9 @@
 """Observe new 512-byte header string buffers under kernel-start (Linux x86-64)."""
+
+from pathlib import Path as _Path
+import sys as _sys
+_sys.path.insert(0, str(_Path(__file__).resolve().parents[0]))
+from ptrace_support import Registers, trace
 import ctypes
 import json
 import os
@@ -6,17 +11,6 @@ import resource
 import signal
 import sys
 
-libc = ctypes.CDLL(None, use_errno=True)
-libc.ptrace.restype = ctypes.c_long
-class Registers(ctypes.Structure):
-    _fields_ = [(name, ctypes.c_ulonglong) for name in (
-        'r15 r14 r13 r12 rbp rbx r11 r10 r9 r8 rax rcx rdx rsi rdi '
-        'orig_rax rip cs eflags rsp ss fs_base gs_base ds es fs gs').split()]
-def trace(request, pid, address=0, data=0):
-    result = libc.ptrace(request, pid, ctypes.c_void_p(address), data)
-    if result == -1:
-        raise OSError(ctypes.get_errno(), 'ptrace')
-    return result
 
 def deadline(signum, frame):
     raise TimeoutError('header buffer observer exceeded 30 seconds')

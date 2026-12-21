@@ -6,9 +6,9 @@ from pathlib import Path
 import tempfile
 import unittest
 
-import full_test_budget as budget
+import full_test_report as reports
 import workload_conditions as load
-from test_full_test_budget import report, state, NOW
+from test_full_test_report import report
 
 
 class Workload(unittest.TestCase):
@@ -32,31 +32,11 @@ class Workload(unittest.TestCase):
         r.update(verification_target='exact-patch-set', started_at='2026-10-20T00:00:01+00:00', finished_at='2026-10-20T00:04:59+00:00', workload=self.evidence(kind))
         return r
 
-    def test_functional_results_independent_unknown_budget_never_mutates(self):
-        r = report(); r['workload'] = dict(version=1, classification='unknown',reason='missing monitor')
-        self.assertEqual(budget.report_values(r)['standard'], [250])
-        s = state(); before = copy.deepcopy(s)
-        with self.assertRaisesRegex(ValueError, 'unknown workload'): budget.review(s,[r],NOW)
-        self.assertEqual(s, before)
-
-    def test_conditions_migration_dedup_and_old_findings_retained(self):
-        s = state(); budget.review(s,[report()],NOW)
-        old = copy.deepcopy(s['epochs'])
-        r = self.report()
-        later = datetime(2026,10,21,tzinfo=timezone.utc)
-        with self.assertRaisesRegex(ValueError,'migration'): budget.review(s,[r],later)
-        self.assertEqual(s['epochs'],old)
-        result = budget.review(s,[r],later,migration_reason='explicit load schema migration')
-        self.assertEqual(len(s['epochs']),2)
-        for key,value in old.items(): self.assertEqual(s['epochs'][key],value)
-        again=budget.review(s,[r],later)
-        self.assertEqual(again['status'],'unchanged')
-        concurrent=self.report('concurrent','concurrent-main-local')
-        self.assertNotEqual(budget.condition(r),budget.condition(concurrent))
-        before=copy.deepcopy(s)
-        with self.assertRaisesRegex(ValueError,'different comparison'): budget.review(s,[r,concurrent],later)
-        self.assertEqual(s,before)
-        self.assertNotIn('workload',budget.condition(report()))  # legacy keys preserved
+    def test_unknown_load_preserves_functional_results(self):
+        r = report()
+        r['workload'] = dict(version=1, classification='unknown', reason='missing monitor')
+        self.assertEqual(reports.report_values(r)['standard'], [250])
+        self.assertEqual(load.comparison(r)['classification'], 'unknown')
 
     def test_intervals_window_hash_and_schema_refusals(self):
         r=self.report();load.capture(r['workload'],r['started_at'],r['finished_at'])
@@ -76,11 +56,11 @@ class Workload(unittest.TestCase):
     def test_concurrent_profile_is_exact_and_unknown_not_isolated(self):
         a=self.report('a','concurrent-main-local'); b=copy.deepcopy(a)
         b['workload']['profile']='different-approved-profile'
-        self.assertNotEqual(budget.condition(a),budget.condition(b))
+        self.assertNotEqual(load.comparison(a),load.comparison(b))
         wrong=copy.deepcopy(a);wrong['verification_target']='other'
-        with self.assertRaises(ValueError):budget.condition(wrong)
+        with self.assertRaises(ValueError):load.comparison(wrong)
         b['workload']['intervals']=[]
-        with self.assertRaises(ValueError):budget.condition(b)
+        with self.assertRaises(ValueError):load.comparison(b)
 
     def test_attachment_preserves_raw_and_prevents_duplicate_measurement(self):
         import subprocess
@@ -93,13 +73,12 @@ class Workload(unittest.TestCase):
         self.assertEqual(first.returncode,0,first.stderr)
         self.assertEqual(raw.read_bytes(),before)
         attached=json.loads(out.read_text());self.assertNotEqual(attached['report_id'],r['report_id'])
-        self.assertEqual(attached['workload_parent']['sha256'],budget.digest(r))
+        self.assertEqual(attached['workload_parent']['sha256'],reports.digest(r))
         self.assertNotEqual(subprocess.run(command,capture_output=True).returncode,0)
-        s=state();later=datetime(2026,10,21,tzinfo=timezone.utc)
-        budget.review(s,[attached],later)
-        self.assertEqual(budget.review(s,[attached],later)['status'],'unchanged')
-        sibling=copy.deepcopy(attached);sibling['report_id']='different-annotation'
-        old=copy.deepcopy(s)
-        with self.assertRaisesRegex(ValueError,'physical measurement'):budget.review(s,[sibling],later)
-        self.assertEqual(s,old)
-        with self.assertRaisesRegex(ValueError,'physical measurement'):budget.review(state(),[attached,sibling],later)
+        # Failed reports cannot acquire finalized observation evidence.
+        failed = copy.deepcopy(r)
+        failed['rows'][0]['exit_code'] = 1
+        raw.write_text(json.dumps(failed))
+        out.unlink()
+        self.assertNotEqual(subprocess.run(command, capture_output=True).returncode, 0)
+        self.assertFalse(out.exists())

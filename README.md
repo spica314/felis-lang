@@ -40,6 +40,10 @@ under `localhost/`, with these entry points:
   For scenes using Earth, mount the texture read-only at
   `/projects/ray-tracing-the-next-week-using-ptx/assets/earth.ppm`.
 
+For the PLaMo server, use `./x plamo build` and then `./x plamo run`
+after [preparing the model](projects/plamo-3-translate-0.8b/README.md#prepare-the-model).
+See `./x plamo run --help` for language, port, GPU and image options.
+
 ### Check reproducible builds
 
 ```sh
@@ -84,13 +88,14 @@ cargo build --offline --workspace
 cargo test --offline --workspace
 ```
 
-With Python 3, `./x` provides shortcuts for common development commands:
+`./x` uses a POSIX shell and provides shortcuts for common development commands:
 
 ```sh
 ./x build
 ./x check
 ./x lint
 ./x test
+./x test quick
 ./x test frontend -- --nocapture
 ./x test diagnostics
 ./x fmt --check
@@ -99,17 +104,20 @@ With Python 3, `./x` provides shortcuts for common development commands:
 
 Use `./x --help` to list commands. `./x lint` runs Clippy on all Rust workspace
 targets. Paths for Felis formatting are relative to this directory. Remove
-`--check` to write formatting changes.
+`--check` to write formatting changes. `./x test quick` runs the short CPU
+regression selection described in the [test guide](tests/README.md#quick-cpu-regression).
+It and `./x test reproducible` require Python 3; individual test suites may also
+require Python and other prerequisites described in the test guide.
 
-The workspace requires Rust **1.99.1** or later. The public root
-[`rust-toolchain.toml`](rust-toolchain.toml) pins **1.99.1**, including rustfmt
+The workspace requires Rust **1.100.1** or later. The public root
+[`rust-toolchain.toml`](rust-toolchain.toml) pins **1.100.1**, including rustfmt
 and Clippy, for commands here and in every member directory. Explicit
 `cargo +VERSION`, `RUSTUP_TOOLCHAIN`, or rustup directory overrides can select
 another toolchain; record the actual version when reproducing checks:
 
 ```sh
-rustup toolchain install 1.99.1 --profile minimal --component rustfmt --component clippy
-cargo +1.99.1 check --offline --workspace --all-targets
+rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy
+cargo +1.100.1 check --offline --workspace --all-targets
 ```
 
 This checks compilation; run the workspace tests above for runtime validation.

@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import os
+import random
 import signal
 from pathlib import Path
 import struct
@@ -381,6 +382,70 @@ class StageOneTests(unittest.TestCase):
                 result = self.compile_felis(template.replace(b"37i32", b"(" + expr + b")"))
                 self.assertEqual((result.returncode, result.stdout), (1, b""))
 
+    def test_terminating_branches(self):
+        # A loop body may end with a match or conditional when every arm
+        # transfers control. The prefix runs before the branch.
+        def program(body):
+            return (
+                b"#use std_core::io::IO;\n"
+                b"#use std_core::option::Option;\n"
+                b"#entrypoint main;\n"
+                b"#fn f : (x : i32) -> i32 {\n"
+                b"    #loop (i : i32 = 0i32) {\n"
+                + body
+                + b"\n    }\n}\n"
+                b"#fn main : () #with IO {\n"
+                b"    #let _ <- IO::sys_exit (f 42i32);\n"
+                b"    ()\n}\n"
+            )
+
+        cases = [
+            ("match-break", program(b"""        #match Option::some i32 x {
+            Option::some _ n => { #break n; },
+            Option::none _ => { #break 7i32; },
+        };"""), 42),
+            ("match-continue", program(b"""        #let next = i32_add i 1i32;
+        #match Option::some i32 x {
+            Option::some _ n => {
+                #if i32_eq next n { #break n; };
+                #continue next;
+            },
+            Option::none _ => { #break 3i32; },
+        };"""), 42),
+            ("conditional", program(b"""        #if i32_lt i x {
+            #let next = i32_add i 1i32;
+            #continue next;
+        } #else {
+            #break i;
+        };"""), 42),
+            ("return-in-match", program(b"""        #if i32_eq i x {
+            #match Option::some i32 x {
+                Option::some _ n => { #return n; },
+                Option::none _ => { #break 1i32; },
+            };
+        } #else {
+            #continue (i32_add i 1i32);
+        };"""), 42),
+        ]
+        self.compare_programs(cases, standard_library=True)
+        # The same branch forms still require a transfer in every arm.
+        for name, body in [
+            ("match-value", b"""        #match Option::some i32 x {
+            Option::some _ n => { #break n; },
+            Option::none _ => 7i32,
+        };"""),
+            ("conditional-else-missing", b"""        #if i32_eq i x {
+            #break i;
+        };"""),
+            ("match-arm-type", b"""        #match Option::some i32 x {
+            Option::some _ _ => { #break true; },
+            Option::none _ => { #break 7i32; },
+        };"""),
+        ]:
+            with self.subTest(name=name):
+                result = self.compile_felis(program(body))
+                self.assertEqual((result.returncode, result.stdout), (1, b""))
+
     def test_bytes(self):
         template = (FIXTURES / "exit-37.fe").read_bytes()
         cases = []
@@ -409,6 +474,838 @@ class StageOneTests(unittest.TestCase):
             with self.subTest(expr=expr):
                 result = self.compile_felis(template.replace(b"#let _", b"#let x = " + expr + b"; #let _"))
                 self.assertEqual((result.returncode, result.stdout), (1, b""))
+
+    def test_long_values(self):
+        imports = b"""
+#use std_core::io::IO;
+#use std_core::primitive::u64::u64;
+#use std_core::primitive::u64::u64_add;
+#use std_core::primitive::u64::u64_sub;
+#use std_core::primitive::u64::u64_mul;
+#use std_core::primitive::u64::u64_div;
+#use std_core::primitive::u64::u64_mod;
+#use std_core::primitive::u64::u64_xor;
+#use std_core::primitive::u64::u64_shl;
+#use std_core::primitive::u64::u64_shr;
+#use std_core::primitive::u64::u64_eq;
+#use std_core::primitive::u64::u64_lt;
+#use std_core::primitive::u64::u64_lte;
+#use std_core::primitive::u64::u64_gt;
+#use std_core::primitive::u64::u64_gte;
+#use std_core::primitive::u64::u64_from_i32;
+#use std_core::primitive::u64::u64_from_u8;
+#use std_core::primitive::u8::u8_from_u64;
+#use std_core::primitive::u8::u8_from_i32;
+#use std_core::primitive::i32::i32_from_u64;
+#use std_core::primitive::i32::i32_from_u8;
+"""
+        template = imports + b"""
+#entrypoint main;
+#fn main : () #with IO {
+    #let _ <- IO::sys_exit (EXPR);
+    ()
+}
+"""
+        cases = []
+        for expr, status in [
+            (b"i32_from_u64 42u64", 42),
+            (b"i32_from_u64 0x2au64", 42),
+            (b"i32_from_u64 (u64_shr 0x2a0000000000u64 40u64)", 42),
+            (b"i32_from_u64 18446744073709551615u64", 255),
+            (b"i32_from_u64 (u64_add 40u64 2u64)", 42),
+            (b"i32_from_u64 (u64_sub 44u64 2u64)", 42),
+            (b"i32_from_u64 (u64_mul 21u64 2u64)", 42),
+            (b"i32_from_u64 (u64_div 84u64 2u64)", 42),
+            (b"i32_from_u64 (u64_mod 85u64 43u64)", 42),
+            (b"i32_from_u64 (u64_xor 40u64 2u64)", 42),
+            (b"i32_from_u64 (u64_shl 21u64 1u64)", 42),
+            (b"i32_from_u64 (u64_shr 84u64 1u64)", 42),
+            (b"i32_from_u64 (u64_add 0xffffffffffffffffu64 2u64)", 1),
+            (b"i32_from_u64 (u64_shr 8u64 64u64)", 8),
+            (b"i32_from_u64 (u64_shr (u64_from_i32 -1i32) 32u64)", 255),
+            (b"i32_from_u8 (u8_from_u64 0x12au64)", 42),
+            (b"i32_from_u64 (u64_from_u8 (u8_from_i32 42i32))", 42),
+            (b"i32_from_u64 (u64_div 8u64 0u64)", 101),
+            (b"i32_from_u64 (u64_mod 8u64 0u64)", 101),
+        ]:
+            cases.append((expr, template.replace(b"EXPR", expr), status))
+        for expr in [
+            b"#if u64_gt 0xffffffffffffffffu64 1u64 { 42i32 } #else { 7i32 }",
+            b"#if u64_lt 1u64 0xffffffffffffffffu64 { 42i32 } #else { 7i32 }",
+            b"#if u64_eq 0x8000000000000000u64 0x8000000000000000u64 { 42i32 } #else { 7i32 }",
+            b"#if u64_gte 1u64 1u64 { #if u64_lte 1u64 1u64 { 42i32 } #else { 7i32 } } #else { 7i32 }",
+        ]:
+            cases.append((expr, template.replace(b"EXPR", expr), 42))
+        cases.append(("helpers", imports + b"""
+#entrypoint main;
+#fn inc : (x : u64) -> u64 { u64_add x 1u64 }
+#fn count : (limit : u64) -> u64 {
+    #loop (n : u64 = 0u64) {
+        #if u64_lt n limit { #continue (inc n); };
+        #break n;
+    }
+}
+#fn main : () #with IO {
+    #let total : u64 = count 42u64;
+    #let _ <- IO::sys_exit (i32_from_u64 (inc total));
+    ()
+}
+""", 43))
+        self.compare_programs(cases, standard_library=True)
+        for expr in [
+            b"i32_from_u64 -1u64",
+            b"i32_from_u64 18446744073709551616u64",
+            b"i32_from_u64 0x10000000000000000u64",
+            b"i32_from_u64 12 u64",
+            b"i32_from_u64 (u64_add 1u64 1i32)",
+            b"i32_from_u64 (u64_add true 1u64)",
+        ]:
+            with self.subTest(expr=expr):
+                result = self.compile_felis(template.replace(b"EXPR", expr))
+                self.assertEqual((result.returncode, result.stdout), (1, b""))
+        annotated = template.replace(b"    #let _ <", b"    #let x : u64 = 1i32;\n    #let _ <")
+        result = self.compile_felis(annotated)
+        self.assertEqual((result.returncode, result.stdout), (1, b""))
+        self.assertIn(b"scalar type mismatch at byte ", result.stderr)
+
+    def test_enum_matches(self):
+        head = b"""
+#use std_core::io::IO;
+#use std_core::option::Option;
+#type Color : Type[0] {
+    #pub red : Color,
+    #pub green : Color,
+    #pub blue : Color,
+}
+#type Shape : Type[0] {
+    #pub circle : Shape,
+    #pub square : Shape,
+}
+#entrypoint main;
+"""
+        code = b"""
+#fn color_code : (c : Color) -> i32 {
+    #match c {
+        Color::red => 40i32,
+        Color::green => 41i32,
+        Color::blue => 42i32,
+    }
+}
+"""
+        main = b"""
+#fn main : () #with IO {
+    #let _ <- IO::sys_exit (EXPR);
+    ()
+}
+"""
+
+        def program(expr, setup=b"", extra=b""):
+            return (head + code + extra
+                    + main.replace(b"    #let _ <- IO::sys_exit",
+                                   setup + b"    #let _ <- IO::sys_exit")
+                    .replace(b"EXPR", expr))
+
+        cases = [
+            ("constant", program(b"color_code Color::blue"), 42),
+            ("parameter", program(b"color_code Color::red"), 40),
+            ("shadow", program(
+                b"color_code c",
+                b"    #let c = Color::blue;\n    #let c = Color::green;\n",
+            ), 41),
+            ("annotated", program(
+                b"color_code c", b"    #let c : Color = Color::blue;\n"
+            ), 42),
+        ]
+        cases.append(("wildcard", head + code + b"""
+#fn is_red : (c : Color) -> bool {
+    #match c {
+        Color::red => true,
+        _ => false,
+    }
+}
+#fn main : () #with IO {
+    #let _ <- IO::sys_exit (#if is_red Color::green { 7i32 } #else { 42i32 });
+    ()
+}
+""", 42))
+        cases.append(("order", program(
+            b"#match Color::blue { Color::blue => 42i32, Color::red => 1i32, Color::green => 2i32, }"
+        ), 42))
+        cases.append(("block", program(
+            b"#match c { Color::red => { #let y = 42i32; y }, _ => 7i32, }",
+            b"    #let c = Color::red;\n",
+        ), 42))
+        cases.append(("helper", head + code + b"""
+#fn pick : (c : Color) -> Color { c }
+#fn main : () #with IO {
+    #let _ <- IO::sys_exit (color_code (pick Color::green));
+    ()
+}
+""", 41))
+        cases.append(("loop", program(
+            b"#loop (n : i32 = 0i32) (c : Color = Color::red) { "
+            b"#if i32_gt n 40i32 { #break n; }; "
+            b"#continue (i32_add n (color_code c)) Color::blue; }"
+        ), 82))
+        cases.append(("nested", program(
+            b"#match Color::blue { Color::green => 1i32, Color::blue => "
+            b"#match Color::red { Color::red => 42i32, _ => 0i32, }, _ => 2i32, }"
+        ), 42))
+        cases.append(("bytes", program(
+            b"#match Color::blue { Color::red => static_bytes_len \"a\", _ => static_bytes_len \"xyz\", }"
+        ), 3))
+        cases.append(("option", program(
+            b"#match o { Option::some _ x => x, Option::none _ => 7i32, }",
+            b"    #let o = #match Color::blue { Color::red => Option::some i32 1i32, "
+            b"_ => Option::some i32 42i32, };\n",
+        ), 42))
+        self.compare_programs(cases, standard_library=True)
+
+        negative = [
+            ("missing", b"#match Color::red { Color::red => 42i32, }"),
+            ("duplicate", b"#match Color::red { Color::red => 42i32, Color::red => 7i32, _ => 1i32, }"),
+            ("early-wildcard", b"#match Color::red { _ => 42i32, Color::green => 1i32, }"),
+            ("wrong-enum", b"#match Color::red { Color::red => 42i32, Shape::square => 1i32, }"),
+            ("unknown", b"#match Color::red { Color::red => 42i32, Color::purple => 1i32, _ => 0i32, }"),
+            ("payload", b"#match Color::red { Color::red _ => 42i32, Color::green => 1i32, }"),
+            ("integer", b"#match 1i32 { Color::red => 42i32, _ => 1i32, }"),
+        ]
+        for name, expr in negative:
+            with self.subTest(name=name):
+                source = program(b"x", b"    #let x = " + expr + b";\n")
+                result = self.compile_felis(source)
+                self.assertEqual((result.returncode, result.stdout), (1, b""))
+        declared = head + b"""
+#fn color_code : (c : Color) -> i32 { #match c { Color::red => 42i32, Color::green => 7i32, Color::blue => 1i32, } }
+#entrypoint main;
+#fn main : () #with IO {
+    #let _ <- IO::sys_exit (color_code Shape::square);
+    ()
+}
+"""
+        result = self.compile_felis(declared)
+        self.assertEqual((result.returncode, result.stdout), (1, b""))
+        annotated = program(b"color_code (Color::red)").replace(
+            b"    #let _ <- IO::sys_exit",
+            b"    #let c : Shape = Color::red;\n    #let _ <- IO::sys_exit",
+        )
+        result = self.compile_felis(annotated)
+        self.assertEqual((result.returncode, result.stdout), (1, b""))
+        self.assertIn(b"scalar type mismatch at byte ", result.stderr)
+
+    def test_compiler_enum_functions(self):
+        # Compile the compiler's own TermKind match with the parser's real
+        # declaration. Every member is nullary, so no payload is needed.
+        parser = (PUBLIC_ROOT / "std/std_felis_parser/src/lib.fe").read_bytes()
+        limits = (WORKSPACE / "compiler/src/limits.fe").read_bytes()
+        start = parser.index(b"#pub #type TermKind")
+        declaration = parser[start:parser.index(b"\n}\n", start) + 3]
+        cost = limits[limits.index(b"#fn cost"):limits.index(b"#pub #fn excessive_depth")]
+        driver = b"""
+#use std_core::io::IO;
+#entrypoint main;
+#fn main : () #with IO {
+    #let a = cost TermKind::application;
+    #let b = cost TermKind::block;
+    #let c = cost TermKind::loop_expression;
+    #let d = cost TermKind::match_expression;
+    #let e = cost TermKind::group;
+    #let f = cost TermKind::conditional;
+    #let g = cost TermKind::arrow;
+    #let zero = i32_add (cost TermKind::name) (cost TermKind::unit);
+    #let n = i32_add (i32_add a (i32_add b c))
+        (i32_add (i32_add d (i32_add e f)) (i32_add g zero));
+    #let _ <- IO::sys_exit n;
+    ()
+}
+"""
+        patterns = (WORKSPACE / "compiler/src/patterns.fe").read_bytes()
+        wildcard = patterns[patterns.index(b"#fn wildcard "):patterns.index(b"// Constructor patterns")]
+        span = parser[parser.index(b"#pub #struct Span "):parser.index(b"#pub #type TokenKind ")]
+        node = parser[parser.index(b"#pub #struct TermNode "):parser.index(b"#pub #type TermErrorKind ")]
+        through = parser[parser.index(b"#fn span_through "):parser.index(b"#fn declaration_fail ")]
+        node_driver = b"""
+#use std_core::io::IO;
+#use std_core::option::Option;
+#entrypoint main;
+#fn main : () #with IO {
+    #let node = TermNode {
+        kind = TermKind::wildcard,
+        span = span_through (Span { source_id = 0i32, start = 20i32, end = 21i32 })
+            (Span { source_id = 0i32, start = 39i32, end = 40i32 }),
+        left = Option::some i32 2i32, right = Option::none i32,
+    };
+    #let ok = wildcard node;
+    #let TermNode {
+        left = left, right = _, kind = _,
+        span = Span { start = _, source_id = _, end = offset },
+    } = node;
+    #let n = #match left { Option::some _ x => i32_add offset x, Option::none _ => 0i32, };
+    #let _ <- IO::sys_exit (#if ok { n } #else { 1i32 });
+    ()
+}
+"""
+        self.compare_programs([
+            ("term-node", declaration + span + node + through + wildcard + node_driver, 42),
+        ], standard_library=True)
+        state = (WORKSPACE / "compiler/src/state.fe").read_bytes()
+        scalar = state[state.index(b"#pub #type Scalar"):state.index(b"#pub #fn scalar_id")]
+        scalar_id = state[state.index(b"#pub #fn scalar_id"):state.index(b"#pub #fn scalar_at")]
+        scalar_at = state[state.index(b"#pub #fn scalar_at"):state.index(b"#pub #fn optional")]
+        optional = state[state.index(b"#pub #fn optional"):state.index(b"#pub #fn payload")]
+        payload = state[state.index(b"#pub #fn payload"):state.index(b"#pub #type ErrorKind")]
+        tags = b"""
+#fn check : (s : Scalar) -> i32 {
+    #match s {
+        Scalar::signed => 0i32,
+        Scalar::truth => 1i32,
+        Scalar::byte => 2i32,
+        Scalar::optional_signed => 3i32,
+        Scalar::optional_truth => 4i32,
+        Scalar::optional_byte => 5i32,
+        Scalar::bytes => 6i32,
+        Scalar::optional_bytes => 7i32,
+        Scalar::descriptor => 8i32,
+        Scalar::unit => 9i32,
+        Scalar::long => 10i32,
+        Scalar::enumeration id => i32_add 100i32 id,
+        Scalar::optional_enumeration id => i32_add 200i32 id,
+        Scalar::record id => i32_add 300i32 id,
+        Scalar::optional_record id => i32_add 400i32 id,
+        Scalar::pair layout => i32_add 500i32 layout,
+        Scalar::optional_pair layout => i32_add 600i32 layout,
+    }
+}
+"""
+        scalar_driver = b"""
+#use std_core::io::IO;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_sub;
+#use std_core::primitive::i32::i32_div;
+#use std_core::primitive::i32::i32_mod;
+#use std_core::primitive::i32::i32_gte;
+#use std_core::primitive::bool::bool_and;
+#entrypoint main;
+""" + tags + b"""
+#fn main : () #with IO {
+    #let a = i32_eq (check (scalar_at 2i32)) 2i32;
+    #let b = i32_eq (scalar_id Scalar::long) 10i32;
+    #let c = i32_eq (scalar_id (Scalar::enumeration 5i32)) 42i32;
+    #let d = i32_eq (check (scalar_at 42i32)) 105i32;
+    #let e = i32_eq (check (scalar_at 43i32)) 205i32;
+    #let ok = bool_and a (bool_and b (bool_and c (bool_and d e)));
+    #let _ <- IO::sys_exit (#if ok { 42i32 } #else { 7i32 });
+    ()
+}
+"""
+        option_driver = b"""
+#use std_core::io::IO;
+#use std_core::option::Option;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::bool::bool_and;
+#entrypoint main;
+#fn first : (s : Scalar) -> i32 {
+    #match s {
+        Scalar::signed => 1i32,
+        Scalar::optional_signed => 2i32,
+        Scalar::enumeration id => i32_add 100i32 id,
+        _ => 9i32,
+    }
+}
+#fn read : (o : Option Scalar) -> i32 {
+    #match o {
+        Option::some _ s => first s,
+        Option::none _ => 7i32,
+    }
+}
+#fn main : () #with IO {
+    #let a = i32_eq (read (optional Scalar::signed)) 2i32;
+    #let b = i32_eq (read (optional (Scalar::enumeration 3i32))) 9i32;
+    #let c = i32_eq (read (optional Scalar::descriptor)) 7i32;
+    #let d = i32_eq (read (payload Scalar::optional_signed)) 1i32;
+    #let e = i32_eq (read (payload (Scalar::optional_enumeration 4i32))) 104i32;
+    #let f = i32_eq (read (payload Scalar::signed)) 7i32;
+    #let ok = bool_and a (bool_and b (bool_and c (bool_and d (bool_and e f))));
+    #let _ <- IO::sys_exit (#if ok { 42i32 } #else { 7i32 });
+    ()
+}
+"""
+        self.compare_programs([("cost", declaration + cost + driver, 7)])
+        ir = (WORKSPACE / "compiler/src/ir.fe").read_bytes()
+        start = ir.index(b"#pub #type Instruction")
+        instructions = ir[start:ir.index(b"\n}\n", start) + 3]
+        decode = ir[ir.index(b"#fn decode"):ir.index(
+            b"#use std_core::primitive::u8::u8_from_i32;")]
+        elf = (WORKSPACE / "compiler/src/elf.fe").read_bytes()
+        widths = elf[elf.index(b"#fn binary "):elf.index(b"#fn emit_step ")]
+        width_driver = b"""
+#use std_core::io::IO;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::u64::u64_eq;
+#entrypoint main;
+#fn main : () #with IO {
+    #let (size, bits) = binary Instruction::rem;
+    #let a = width Instruction::add;
+    #let b = width (Instruction::constant 77i32);
+    #let c = width Instruction::long_rem;
+    #let n = i32_add (i32_add a b) (i32_add size c);
+    #let _ <- IO::sys_exit (#if u64_eq bits 0xd089f9f799u64 { n } #else { 0i32 });
+    ()
+}
+"""
+        self.compare_programs([("width", instructions + widths + width_driver, 43)],
+                              standard_library=True)
+        decode_driver = b"""
+#use std_core::io::IO;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_add;
+#entrypoint main;
+#fn probe : (op : Instruction) -> i32 {
+    #match op {
+        Instruction::constant n => i32_add n 200i32,
+        Instruction::load n => n,
+        Instruction::compare cc => cc,
+        Instruction::long_compare cc => cc,
+        Instruction::ret n => n,
+        _ => 7i32,
+    }
+}
+#fn main : () #with IO {
+    #let a = probe (decode 0i32 40i32);
+    #let b = probe (decode 1i32 2i32);
+    #let c = probe (decode 7i32 2i32);
+    #let d = probe (decode 45i32 2i32);
+    #let e = probe (decode 999i32 0i32);
+    #let n = i32_add a (i32_add b (i32_add c (i32_add d e)));
+    #let _ <- IO::sys_exit n;
+    ()
+}
+"""
+        self.compare_programs([("decode", instructions + decode + decode_driver, 253)])
+        error_kind = state[state.index(b"#pub #type ErrorKind"):state.index(b"#pub #struct Diagnostic")]
+        diagnostic = state[state.index(b"#pub #struct Diagnostic"):state.index(
+            b"#pub #struct LoopInfo")]
+        error_at = state[state.index(b"#pub #fn error_at"):state.index(b"#pub #fn bad")]
+        error_driver = b"""
+#use std_core::io::IO;
+#use std_core::primitive::i32::i32_add;
+#entrypoint main;
+#fn kind_id : (k : ErrorKind) -> i32 {
+    #match k {
+        ErrorKind::syntax => 1i32,
+        _ => 0i32,
+    }
+}
+#fn main : () #with IO {
+    #let d = error_at ErrorKind::syntax 41i32;
+    #let n = i32_add (kind_id d.kind) d.byte_offset;
+    #let _ <- IO::sys_exit n;
+    ()
+}
+"""
+        self.compare_programs([
+            ("diagnostic", error_kind + diagnostic + error_at + error_driver, 42),
+        ], standard_library=True)
+        self.compare_programs([
+            ("scalar", scalar + scalar_id + scalar_at + scalar_driver, 42),
+            ("optional", scalar + optional + payload + option_driver, 42),
+        ], standard_library=True)
+
+    def test_payload_enums(self):
+        base = b"""
+#use std_core::io::IO;
+#use std_core::option::Option;
+#type Box : Type[0] {
+    #pub empty : Box,
+    #pub wrap : i32 -> Box,
+    #pub flag : bool -> Box,
+    #pub byte : u8 -> Box,
+}
+#entrypoint main;
+"""
+        code = b"""
+#fn code : (b : Box) -> i32 {
+    #match b {
+        Box::empty => 1i32,
+        Box::wrap x => x,
+        Box::flag f => #if f { 41i32 } #else { 2i32 },
+        Box::byte v => i32_from_u8 v,
+    }
+}
+"""
+        head = base + code
+
+        def program(expr, setup=b""):
+            return head + b"""
+#fn main : () #with IO {
+""" + setup + b"""
+    #let _ <- IO::sys_exit (""" + expr + b""");
+    ()
+}
+"""
+
+        cases = [
+            ("wrap", program(b"code (Box::wrap 42i32)"), 42),
+            ("negative", program(b"code (Box::wrap -1i32)", b"    #let b = Box::wrap -1i32;\n"), 255),
+            ("zero-payload", program(b"code (Box::wrap 0i32)"), 0),
+            ("bool-payload", program(b"code (Box::flag true)"), 41),
+            ("byte-payload", program(b"code (Box::byte 42u8)"), 42),
+            ("payload-wild", base + b"""
+#fn code : (b : Box) -> i32 {
+    #match b {
+        Box::empty => 1i32,
+        Box::wrap _ => 42i32,
+        Box::flag _ => 2i32,
+        Box::byte _ => 3i32,
+    }
+}
+#fn main : () #with IO {
+    #let _ <- IO::sys_exit (code (Box::wrap 7i32));
+    ()
+}
+""", 42),
+            ("option-payload", program(
+                b"#match Option::some Box (Box::wrap 42i32) "
+                b"{ Option::some _ b => code b, Option::none _ => 7i32, }"
+            ), 42),
+            ("option-none", program(
+                b"#match Option::none Box { Option::some _ b => code b, Option::none _ => 42i32, }"
+            ), 42),
+        ]
+        self.compare_programs(cases, standard_library=True)
+
+        negatives = [
+            ("nullary-arg", b"Box::empty 1i32"),
+            ("bare-payload", b"Box::wrap"),
+            ("payload-missing-arg", b"#match Box::empty { Box::wrap => 1i32, _ => 2i32, }"),
+            ("nullary-pattern-arg", b"#match Box::empty { Box::empty x => x, _ => 2i32, }"),
+            ("two-args", b"#match Box::empty { Box::wrap a b => a, _ => 2i32, }"),
+            ("wrong-payload", b"code (Box::wrap true)"),
+            ("missing-variant", b"#match Box::empty { Box::empty => 1i32, Box::wrap x => x, }"),
+        ]
+        for name, expr in negatives:
+            with self.subTest(name=name):
+                result = self.compile_felis(program(expr))
+                self.assertEqual((result.returncode, result.stdout), (1, b""))
+
+        for ty, value in [(b"(i32, bool)", b"(42i32, true)"), (b"u64", b"42u64")]:
+            with self.subTest(ty=ty):
+                source = (b"#use std_core::io::IO; #type Large : Type[0] { #pub wrap : "
+                          + ty + b" -> Large, } #entrypoint main; #fn main : () #with IO { "
+                          b"#let v = Large::wrap " + value + b"; #let _ <- IO::sys_exit 0i32; () }")
+                result = self.compile_felis(source)
+                self.assertEqual((result.returncode, result.stdout), (1, b""))
+
+    def test_enum_differential(self):
+        # Deterministic differential check over generated enum shapes.
+        rng = random.Random(20261221)
+        cases = []
+        for case in range(40):
+            count = rng.randint(1, 6)
+            variants = []
+            for index in range(count):
+                kind = rng.choice(["empty", "i32", "bool", "u8"])
+                variants.append((f"v{index}", kind))
+            declaration = [b"#type Mix : Type[0] {\n"]
+            for name, kind in variants:
+                argument = {"empty": b"", "i32": b" i32 ->", "bool": b" bool ->",
+                            "u8": b" u8 ->"}[kind]
+                declaration.append(f"    #pub {name} :{argument.decode()} Mix,\n".encode())
+            declaration.append(b"}\n")
+            wildcard = rng.random() < 0.3
+            order = list(range(len(variants)))
+            rng.shuffle(order)
+            arms = []
+            for position, index in enumerate(order):
+                name, kind = variants[index]
+                if wildcard and position == len(order) - 1:
+                    arms.append(b"        _ => 1i32,\n")
+                    continue
+                if kind == "empty":
+                    body = f"{100 + index}i32"
+                elif kind == "i32":
+                    body = f"i32_add n {200 + index}i32"
+                elif kind == "bool":
+                    body = f"#if b {{ {300 + index}i32 }} #else {{ 0i32 }}"
+                else:
+                    body = f"i32_add (i32_from_u8 w) {400 + index}i32"
+                pattern = {"empty": f"Mix::{name}", "i32": f"Mix::{name} n",
+                           "bool": f"Mix::{name} b", "u8": f"Mix::{name} w"}[kind]
+                arms.append(f"        {pattern} => {body},\n".encode())
+            function = b"#fn probe : (m : Mix) -> i32 {\n    #match m {\n" + b"".join(arms) + b"    }\n}\n"
+            statements = []
+            for name, kind in variants:
+                if kind == "empty":
+                    statements.append(f"    #let s = i32_add s (probe (Mix::{name}));\n".encode())
+                elif kind == "i32":
+                    value = rng.choice([0, 1, 7, 42, -1, -13])
+                    statements.append(f"    #let s = i32_add s (probe (Mix::{name} {value}i32));\n".encode())
+                elif kind == "bool":
+                    value = rng.choice(["true", "false"])
+                    statements.append(f"    #let s = i32_add s (probe (Mix::{name} {value}));\n".encode())
+                else:
+                    value = rng.randint(0, 255)
+                    statements.append(f"    #let s = i32_add s (probe (Mix::{name} {value}u8));\n".encode())
+            option = b""
+            nullary = [name for name, kind in variants if kind == "empty"]
+            if nullary and rng.random() < 0.4:
+                chosen = rng.choice(nullary)
+                option = (f"    #let s = i32_add s (#match Option::some Mix (Mix::{chosen}) "
+                          "{ Option::some _ m => probe m, Option::none _ => 0i32, });\n").encode()
+            source = (b"#use std_core::io::IO;\n#use std_core::option::Option;\n"
+                      + b"".join(declaration) + function
+                      + b"#entrypoint main;\n#fn main : () #with IO {\n"
+                      + b"    #let s = 0i32;\n" + b"".join(statements) + option
+                      + b"    #let _ <- IO::sys_exit s;\n    ()\n}\n")
+            cases.append((f"case-{case}", source, None))
+        self.compare_programs(cases, standard_library=True)
+
+    def test_nested_lowering(self):
+        # Exercise recursive call paths that previously exhausted an 8 MiB stack.
+        template = (FIXTURES / "exit-37.fe").read_bytes()
+        cases = []
+        for name, depth, wrapper, helper in [
+            ("nested-pairs", 14, b"(first (@, 0i32))",
+             b"#fn first : (p : (i32, i32)) -> i32 { #let (a, _) = p; a }"),
+            ("nested-casts", 10, b"(i32_from_u8 (u8_from_i32 @))", b""),
+            ("nested-loops", 5, b"#loop (i : i32 = 0i32) { #let n = @; #break n; }", b""),
+        ]:
+            expr = b"42i32"
+            for _ in range(depth):
+                expr = wrapper.replace(b"@", expr)
+            cases.append((name, template.replace(b"37i32", b"(" + expr + b")") + helper, 42))
+        self.compare_programs(cases)
+
+    def test_pairs(self):
+        base = b"""
+#use std_core::io::IO;
+#use std_core::option::Option;
+#use std_core::primitive::u64::u64_eq;
+#struct Point : Type[0] { #pub x : i32, #pub y : i32, }
+#entrypoint main;
+"""
+
+        def program(body, helpers=b""):
+            return (base + helpers + b"#fn main : () #with IO { " + body
+                    + b" #let _ <- IO::sys_exit n; () }")
+
+        self.compare_programs([
+            ("pair-argument", program(
+                b"#let p : (i32, u64) = make 40i32; #let n = read p;",
+                b"#fn make : (x : i32) -> (i32, u64) { (x, 0x100000002u64) } "
+                b"#fn read : (p : (i32, u64)) -> i32 { #let (a, b) = p; "
+                b"#if u64_eq b 0x100000002u64 { i32_add a 2i32 } #else { 0i32 } } ",
+            ), 42),
+            ("pair-loop", program(
+                b"#let n = #loop (p : (i32, i32) = (0i32, 7i32)) { #let (x, y) = p; "
+                b"#if i32_eq x 42i32 { #break x; }; #continue (i32_add x y, y); };",
+            ), 42),
+            ("pair-return", program(
+                b"#let (n, _) = take 42i32;",
+                b"#fn take : (x : i32) -> (i32, bool) { "
+                b"#if i32_eq x 42i32 { #return (x, true); }; (0i32, false) } ",
+            ), 42),
+            ("pair-field", program(
+                b"#let P { pair = (n, _) } = P { pair = (42i32, false) };",
+                b"#struct P : Type[0] { #pub pair : (i32, bool), } ",
+            ), 42),
+            ("pair-match", program(
+                b"#let (n, _) = #match Option::some i32 42i32 { "
+                b"Option::some _ a => (a, true), _ => (0i32, false), };",
+            ), 42),
+            ("pair-branch", program(
+                b"#let x = 40i32; #let (x, y) = #if true { (x, 2i32) } #else { (0i32, 0i32) }; "
+                b"#let n = i32_add x y;",
+            ), 42),
+            ("pair-record", program(
+                b"#let pair = (Point { x = 40i32, y = 1i32 }, Option::some i32 2i32); "
+                b"#let (Point { x = a, y = _ }, opt) = pair; "
+                b"#let n = #match opt { Option::some _ b => i32_add a b, Option::none _ => 0i32, };",
+            ), 42),
+            ("pair-annotation", program(
+                b"#let (x, y) : (i32, bool) = (42i32, true); #let n = #if y { x } #else { 0i32 };",
+            ), 42),
+            ("pair-option", program(
+                b"#let opt : Option (Point, i32) = make 40i32; "
+                b"#let x = 3i32; "
+                b"#let v = #match opt { Option::some _ (Point { x = x, y = _ }, y) => i32_sub x y, "
+                b"Option::none _ => 0i32, }; #let n = i32_add v x;",
+                b"#fn make : (v : i32) -> Option (Point, i32) { "
+                b"Option::some (Point, i32) (Point { x = v, y = 0i32 }, 1i32) } ",
+            ), 42),
+            ("pair-none", program(
+                b"#let n = #match Option::none (i32, bool) { Option::none _ => 42i32, "
+                b"Option::some _ (x, _) => x, };",
+            ), 42),
+            ("pair-local", program(
+                b"#let (x, y) = (#if true { #let a = 40i32; a } #else { 1i32 }, "
+                b"#match Option::some i32 2i32 { Option::some _ b => b, Option::none _ => 0i32, }); "
+                b"#let n = i32_add x y;",
+            ), 42),
+            ("pair-wildcard", program(
+                b"#let (_, n) = (true, 42i32);",
+            ), 42),
+        ], standard_library=True)
+        for body in [
+            b"#let (a, b) = 1i32;",
+            b"#let (a, b) : (i32, bool) = (1i32, 2i32);",
+            b"#let x = #match Option::none i32 { Option::some _ (a, b) => a, _ => 0i32, };",
+            b"#let x = #match Option::none (i32, i32) { Option::some _ (a, a) => a, _ => 0i32, };",
+            b"#let (a, a) = (1i32, true);",
+            b"#let (a, b, c) = (1i32, 2i32);",
+            b"#let p = (1i32, 2i32, 3i32);",
+            b"#let p = (1i32, (2i32, 3i32));",
+            b"#let p : (i32, bool) = (true, 1i32);",
+            b"#let p = #if true { (1i32, true) } #else { (1i32, 2i32) };",
+            b"#let (a, b) = (1i32, true); #let c = i32_add a b;",
+            b"#let (Point { x = a, y = _ }, a) = (Point { x = 0i32, y = 1i32 }, 2i32);",
+        ]:
+            with self.subTest(body=body):
+                result = self.compile_felis(program(body + b" #let n = 0i32;"))
+                self.assertEqual((result.returncode, result.stdout), (1, b""))
+
+    def test_structs(self):
+        base = b"""
+#use std_core::io::IO;
+#use std_core::option::Option;
+#struct Point : Type[0] {
+    #pub x : i32,
+    #pub y : i32,
+}
+#struct Line : Type[0] {
+    #pub a : Point,
+    #pub b : Point,
+}
+#entrypoint main;
+"""
+
+        def program(expr, setup=b""):
+            return base + b"""
+#fn main : () #with IO {
+""" + setup + b"""
+    #let _ <- IO::sys_exit (""" + expr + b""");
+    ()
+}
+"""
+
+        cases = [
+            ("literal", program(b"i32_add (Point { x = 40i32, y = 2i32 }).x "
+                                b"(Point { x = 1i32, y = 1i32 }).y"), 41),
+            ("parameter", base + b"""
+#fn sum : (p : Point) -> i32 { i32_add p.x p.y }
+#fn main : () #with IO {
+    #let p = Point { y = 2i32, x = 40i32 };
+    #let _ <- IO::sys_exit (sum p);
+    ()
+}
+""", 42),
+            ("return", base + b"""
+#fn mk : (x : i32) -> Point { Point { x = x, y = 1i32 } }
+#fn main : () #with IO {
+    #let _ <- IO::sys_exit ((mk 41i32).x);
+    ()
+}
+""", 41),
+            ("nested", base + b"""
+#fn width : (l : Line) -> i32 { i32_sub l.b.x l.a.x }
+#fn main : () #with IO {
+    #let l = Line { b = Point { x = 42i32, y = 0i32 }, a = Point { x = 0i32, y = 1i32 } };
+    #let _ <- IO::sys_exit (width l);
+    ()
+}
+""", 42),
+            ("option", program(
+                b"#match Option::some Point (Point { x = 42i32, y = 0i32 }) "
+                b"{ Option::some _ p => p.x, Option::none _ => 7i32, }"
+            ), 42),
+            ("option-none", program(
+                b"#match Option::none Point { Option::some _ p => p.x, Option::none _ => 42i32, }"
+            ), 42),
+            ("shadow", program(
+                b"i32_add p.x p.y",
+                b"    #let p = Point { x = 1i32, y = 1i32 };\n"
+                b"    #let p = Point { y = 2i32, x = 40i32 };\n",
+            ), 42),
+            ("field-local", program(
+                b"i32_add p.x p.y",
+                b"#let p = Point { x = #if true { #let a = 40i32; a } #else { 0i32 }, "
+                b"y = #match Option::some i32 2i32 { Option::some _ b => b, Option::none _ => 0i32, } };",
+            ), 42),
+            ("destructure-annotation", program(
+                b"i32_add a b",
+                b"#let Point { x = a, y = b } : Point = Point { x = 1i32, y = 41i32 };",
+            ), 42),
+            ("destructure-option", program(
+                b"#match Option::some Point (Point { x = 42i32, y = 0i32 }) "
+                b"{ Option::some _ Point { x = x, y = _ } => x, Option::none _ => 0i32, }",
+            ), 42),
+            ("destructure", program(
+                b"i32_add a b",
+                b"    #let a = 40i32;\n"
+                b"    #let Point { y = b, x = a } = Point { x = a, y = 2i32 };\n",
+            ), 42),
+            ("destructure-nested", program(
+                b"i32_sub end start",
+                b"    #let Line { a = Point { y = _, x = start }, b = Point { x = end, y = _ } }"
+                b" = Line { b = Point { x = 43i32, y = 7i32 }, a = Point { x = 1i32, y = 8i32 } };\n",
+            ), 42),
+            ("destructure-scope", program(
+                b"i32_add x n",
+                b"    #let x = 2i32;\n"
+                b"    #let n = #if true { #let Point { x = x, y = _ } = "
+                b"Point { x = 40i32, y = 0i32 }; x } #else { 0i32 };\n",
+            ), 42),
+            ("destructure-loop", program(
+                b"#loop (i : i32 = 0i32) { "
+                b"#let Point { x = n, y = step } = Point { x = i, y = 7i32 }; "
+                b"#if i32_eq n 42i32 { #break n; }; #continue (i32_add n step); }",
+            ), 42),
+        ]
+        self.compare_programs(cases, standard_library=True)
+
+        negatives = [
+            ("unknown-field", b"Point { x = 1i32, z = 2i32 }"),
+            ("missing-field", b"Point { x = 1i32 }"),
+            ("duplicate-field", b"Point { x = 1i32, x = 2i32, y = 3i32 }"),
+            ("wrong-type", b"Point { x = true, y = 2i32 }"),
+            ("field-on-int", b"(1i32).x"),
+            ("field-on-enum", b"#match Point { x = 1i32, y = 2i32 }"),
+        ]
+        for name, expr in negatives:
+            with self.subTest(name=name):
+                result = self.compile_felis(program(expr))
+                self.assertEqual((result.returncode, result.stdout), (1, b""))
+        for pattern in [
+            b"Point { x = a }",
+            b"Point { x = a, x = b }",
+            b"Point { x = a, z = b }",
+            b"Point { x = a, y = a }",
+            b"Point { x = Point { x = a, y = b }, y = _ }",
+            b"Line { a = _, b = _ }",
+            b"Missing { x = _, y = _ }",
+        ]:
+            with self.subTest(pattern=pattern):
+                setup = b"#let " + pattern + b" = Point { x = 1i32, y = 2i32 };"
+                result = self.compile_felis(program(b"0i32", setup))
+                self.assertEqual((result.returncode, result.stdout), (1, b""))
+        too_many = b"""
+#use std_core::io::IO;
+#struct Wide : Type[0] {
+""" + b"".join(f"    #pub f{i} : i32,\n".encode() for i in range(17)) + b"""
+}
+#entrypoint main;
+#fn main : () #with IO {
+    #let w = Wide {
+""" + b"".join(f"        f{i} = {i}i32,\n".encode() for i in range(17)) + b"""
+    };
+    #let _ <- IO::sys_exit w.f0;
+    ()
+}
+"""
+        result = self.compile_felis(too_many)
+        self.assertEqual((result.returncode, result.stdout), (1, b""))
 
     def test_compiler_byte_decoders(self):
         # Feed every byte value through argc, including NUL and non-UTF-8
@@ -706,9 +1603,13 @@ class StageOneTests(unittest.TestCase):
                 executable.chmod(0o700)
                 rust, other = self.compile_rust(standard_library=standard_library)
                 self.assertEqual(rust.returncode, 0, rust.stderr)
-                expected = (status, stdout, stderr)
-                self.assertEqual(self.execute(other, *args), expected)
-                self.assertEqual(self.execute(executable, *args), expected)
+                if status is None:
+                    # Differential mode: the native run is the expectation.
+                    self.assertEqual(self.execute(executable, *args), self.execute(other, *args))
+                else:
+                    expected = (status, stdout, stderr)
+                    self.assertEqual(self.execute(other, *args), expected)
+                    self.assertEqual(self.execute(executable, *args), expected)
 
     def test_reject_bad_locals(self):
         template = (FIXTURES / "locals-42.fe").read_bytes()
@@ -760,6 +1661,32 @@ class StageOneTests(unittest.TestCase):
                 baseline, binary = self.compile_rust()
                 self.assertEqual(baseline.returncode, 0, baseline.stderr)
                 self.assertEqual(self.execute(binary), (status, b"", b""))
+        # A loop tail needs a transfer in every arm. Rust also accepts a
+        # value arm that no run reaches.
+        mixed = b"""
+#use std_core::io::IO;
+#use std_core::option::Option;
+#entrypoint main;
+#fn f : (x : i32) -> i32 {
+    #loop (i : i32 = 0i32) {
+        #match Option::some i32 x {
+            Option::some _ n => { #break n; },
+            Option::none _ => 7i32,
+        };
+    }
+}
+#fn main : () #with IO {
+    #let _ <- IO::sys_exit (f 42i32);
+    ()
+}
+"""
+        self.assert_rejected(
+            self.compile_felis(mixed),
+            f"unsupported entrypoint syntax at byte {mixed.index(b'#match')}".encode(),
+        )
+        baseline, binary = self.compile_rust(standard_library=True)
+        self.assertEqual(baseline.returncode, 0, baseline.stderr)
+        self.assertEqual(self.execute(binary), (42, b"", b""))
 
     def test_declaration_diagnostics(self):
         prefix = "/* ; π */\r\n#entrypoint start;\r\n".encode()

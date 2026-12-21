@@ -1,0 +1,500 @@
+// Nullary type declarations: every member is `#pub name : Type` with the
+// declared type itself. Each declaration gets a file-order id, and each
+// member's position is its runtime tag.
+#use neco-felis-compiler::ast::child;
+#use neco-felis-compiler::ast::names_equal;
+#use neco-felis-compiler::ast::unwrapped;
+#use std_core::option::Option;
+#use std_core::primitive::bool::bool_not;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::i32::i32_sub;
+#use std_core::primitive::vec::Vec;
+#use std_core::primitive::vec::vec_free;
+#use std_core::primitive::vec::vec_get;
+#use std_core::primitive::vec::vec_len;
+#use std_core::primitive::vec::vec_new;
+#use std_core::primitive::vec::vec_push;
+#use std_felis_parser::ParsedTerm;
+#use std_felis_parser::TermKind;
+#use std_felis_parser::TermNode;
+#use std_felis_parser::term_node;
+
+#pub #struct Enum : Type[0] {
+    #pub id : i32,
+    #pub declaration : TermNode,
+}
+
+#fn file_node : (tree : ParsedTerm) -> (ParsedTerm, Option TermNode) {
+    #let (tree, root) = std_felis_parser::term_root tree;
+    child tree root
+}
+
+#fn header_name : (tree : ParsedTerm) -> (item : TermNode) -> (ParsedTerm, Option TermNode) {
+    #let none = Option::none TermNode;
+    #let (tree, header) = #match item.left {
+        Option::some _ header =>
+            {
+                #let (tree, header) = term_node tree header;
+                #match header {
+                    Option::some _ header => (tree, Option::some TermNode header),
+                    _ => (tree, none),
+                }
+            },
+        _ => (tree, none),
+    };
+    #let header = #match header {
+        Option::some _ header => header,
+        _ =>
+            {
+                #return (tree, none);
+            },
+    };
+    #match header.kind {
+        TermKind::binder => (),
+        _ =>
+            {
+                #return (tree, none);
+            },
+    };
+    child tree header.left
+}
+
+// Check that every member declares the type itself so the value is one tag.
+#pub #fn all_nullary : (tree : ParsedTerm) ->
+    (item : TermNode) ->
+    (name : TermNode) ->
+    (ParsedTerm, bool) {
+    #let (tree, members) = child tree item.right;
+    #let members = #match members {
+        Option::some _ members => members,
+        _ =>
+            {
+                #return (tree, false);
+            },
+    };
+    #loop (tree : ParsedTerm = tree) (link : TermNode = members) {
+        #let (tree, member) = #match link.right {
+            Option::some _ index =>
+                {
+                    #let (tree, member) = term_node tree index;
+                    #match member {
+                        Option::some _ member => (tree, member),
+                        _ =>
+                            {
+                                #break (tree, false);
+                            },
+                    }
+                },
+            _ =>
+                {
+                    #break (tree, true);
+                },
+        };
+        #let (tree, member) = unwrapped tree member;
+        #match member.kind {
+            TermKind::binder => (),
+            _ =>
+                {
+                    #break (tree, false);
+                },
+        };
+        #let (tree, ty) = child tree member.right;
+        #let ty = #match ty {
+            Option::some _ ty => ty,
+            _ =>
+                {
+                    #break (tree, false);
+                },
+        };
+        #match ty.kind {
+            TermKind::name => (),
+            _ =>
+                {
+                    #break (tree, false);
+                },
+        };
+        #let (tree, same) = names_equal tree ty.span name.span;
+        #if bool_not same {
+            #break (tree, false);
+        };
+        #let (tree, previous) = child tree link.left;
+        #match previous {
+            Option::some _ previous =>
+                {
+                    #continue tree previous;
+                },
+            _ =>
+                {
+                    #break (tree, true);
+                },
+        }
+    }
+}
+
+#pub #fn header_of : (tree : ParsedTerm) ->
+    (declaration : TermNode) ->
+    (ParsedTerm, Option TermNode) { header_name tree declaration }
+
+#pub #fn find : (tree : ParsedTerm) -> (name : TermNode) -> (ParsedTerm, Option Enum) {
+    #let (tree, file) = file_node tree;
+    #let file = #match file {
+        Option::some _ file => file,
+        _ =>
+            {
+                #return (tree, Option::none Enum);
+            },
+    };
+    #loop (tree : ParsedTerm = tree) (link : Option i32 = file.left) (id : i32 = 0i32) {
+        // Keep nominal type tags inside their range in state.scalar_id.
+        #if i32_eq id 1008i32 {
+            #break (tree, Option::none Enum);
+        };
+        #let (tree, node) = child tree link;
+        #let node = #match node {
+            Option::some _ node => node,
+            _ =>
+                {
+                    #break (tree, Option::none Enum);
+                },
+        };
+        #let (tree, item) = child tree node.right;
+        #let item = #match item {
+            Option::some _ item => item,
+            _ =>
+                {
+                    #break (tree, Option::none Enum);
+                },
+        };
+        #let (tree, inner) = unwrapped tree item;
+        #let (tree, counted) = #match inner.kind {
+            TermKind::type_item => (tree, true),
+            _ => (tree, false),
+        };
+        #if bool_not counted {
+            #continue tree node.left id;
+        };
+        #let (tree, declared) = header_name tree inner;
+        #let declared = #match declared {
+            Option::some _ declared => declared,
+            _ =>
+                {
+                    #continue tree node.left (i32_add id 1i32);
+                },
+        };
+        #let (tree, same) = names_equal tree name.span declared.span;
+        #if same {
+            #break (
+                tree,
+                Option::some
+                    Enum
+                    (
+                        Enum {
+                            id = id,
+                            declaration = inner
+                        }
+                    )
+            );
+        };
+        #continue tree node.left (i32_add id 1i32);
+    }
+}
+
+#pub #fn declaration_at : (tree : ParsedTerm) -> (id : i32) -> (ParsedTerm, Option TermNode) {
+    #let (tree, file) = file_node tree;
+    #let file = #match file {
+        Option::some _ file => file,
+        _ =>
+            {
+                #return (tree, Option::none TermNode);
+            },
+    };
+    #loop (tree : ParsedTerm = tree) (link : Option i32 = file.left) (at : i32 = 0i32) {
+        #let (tree, node) = child tree link;
+        #let node = #match node {
+            Option::some _ node => node,
+            _ =>
+                {
+                    #break (tree, Option::none TermNode);
+                },
+        };
+        #let (tree, item) = child tree node.right;
+        #let item = #match item {
+            Option::some _ item => item,
+            _ =>
+                {
+                    #break (tree, Option::none TermNode);
+                },
+        };
+        #let (tree, inner) = unwrapped tree item;
+        #match inner.kind {
+            TermKind::type_item =>
+                {
+                    #if i32_eq at id {
+                        #break (tree, Option::some TermNode inner);
+                    };
+                    #continue tree node.left (i32_add at 1i32);
+                },
+            _ =>
+                {
+                    #continue tree node.left at;
+                },
+        }
+    }
+}
+
+#fn members_from : (tree : ParsedTerm) -> (link : TermNode) -> (ParsedTerm, Vec i32) {
+    #loop (tree : ParsedTerm = tree) (list : TermNode = link) (acc : Vec i32 = vec_new i32 0i32) {
+        #let acc = #match list.right {
+            Option::some _ item => vec_push i32 acc item,
+            _ => acc,
+        };
+        #let (tree, previous) = child tree list.left;
+        #match previous {
+            Option::some _ previous =>
+                {
+                    #continue tree previous acc;
+                },
+            _ =>
+                {
+                    #break (tree, acc);
+                },
+        }
+    }
+}
+
+// Member indices in declaration order.
+#pub #fn members : (tree : ParsedTerm) -> (declaration : TermNode) -> (ParsedTerm, Vec i32) {
+    #let (tree, link) = child tree declaration.right;
+    #let (tree, reversed) = #match link {
+        Option::some _ node => members_from tree node,
+        _ => (tree, vec_new i32 0i32),
+    };
+    #let (reversed, count) = vec_len i32 reversed;
+    #let (reversed, order) = #loop
+        (reversed : Vec i32 = reversed)
+        (order : Vec i32 = vec_new i32 count)
+        (i : i32 = 0i32)
+    {
+        #if i32_eq i count {
+            #break (reversed, order);
+        };
+        #let (reversed, index) = vec_get i32 reversed (i32_sub (i32_sub count i) 1i32);
+        #continue reversed (vec_push i32 order index) (i32_add i 1i32);
+    };
+    vec_free i32 reversed;
+    (tree, order)
+}
+
+#pub #fn member_name : (tree : ParsedTerm) -> (index : i32) -> (ParsedTerm, Option TermNode) {
+    #let (tree, member) = term_node tree index;
+    #let member = #match member {
+        Option::some _ member => member,
+        _ =>
+            {
+                #return (tree, Option::none TermNode);
+            },
+    };
+    #let (tree, member) = unwrapped tree member;
+    #match member.kind {
+        TermKind::binder => child tree member.left,
+        _ => (tree, Option::none TermNode),
+    }
+}
+
+#pub #fn member_type : (tree : ParsedTerm) -> (index : i32) -> (ParsedTerm, Option TermNode) {
+    #let (tree, member) = term_node tree index;
+    #let member = #match member {
+        Option::some _ member => member,
+        Option::none _ =>
+            {
+                #return (tree, Option::none TermNode);
+            },
+    };
+    #let (tree, member) = unwrapped tree member;
+    #match member.kind {
+        TermKind::binder => child tree member.right,
+        _ => (tree, Option::none TermNode),
+    }
+}
+
+#pub #fn count : (tree : ParsedTerm) -> (declaration : TermNode) -> (ParsedTerm, i32) {
+    #let (tree, order) = members tree declaration;
+    #let (order, count) = vec_len i32 order;
+    vec_free i32 order;
+    (tree, count)
+}
+
+#pub #fn variant : (tree : ParsedTerm) ->
+    (declaration : TermNode) ->
+    (name : TermNode) ->
+    (ParsedTerm, Option i32) {
+    #let (tree, order) = members tree declaration;
+    #let (order, count) = vec_len i32 order;
+    #let (tree, order, found) = #loop
+        (tree : ParsedTerm = tree)
+        (order : Vec i32 = order)
+        (i : i32 = 0i32)
+    {
+        #if i32_eq i count {
+            #break (tree, order, Option::none i32);
+        };
+        #let (order, index) = vec_get i32 order i;
+        #let (tree, declared) = member_name tree index;
+        #let declared = #match declared {
+            Option::some _ declared => declared,
+            _ =>
+                {
+                    #break (tree, order, Option::none i32);
+                },
+        };
+        #let (tree, same) = names_equal tree name.span declared.span;
+        #if same {
+            #break (tree, order, Option::some i32 i);
+        };
+        #continue tree order (i32_add i 1i32);
+    };
+    vec_free i32 order;
+    (tree, found)
+}
+
+#pub #fn payload_type : (tree : ParsedTerm) ->
+    (declaration : TermNode) ->
+    (index : i32) ->
+    (ParsedTerm, Option TermNode) {
+    #let (tree, found) = member_at tree declaration index;
+    #let found = #match found {
+        Option::some _ found => found,
+        Option::none _ =>
+            {
+                #return (tree, Option::none TermNode);
+            },
+    };
+    #let (tree, member) = term_node tree found;
+    #let member = #match member {
+        Option::some _ member => member,
+        Option::none _ =>
+            {
+                #return (tree, Option::none TermNode);
+            },
+    };
+    #let (tree, member) = unwrapped tree member;
+    #match member.kind {
+        TermKind::binder => (),
+        _ =>
+            {
+                #return (tree, Option::none TermNode);
+            },
+    };
+    #let (tree, ty) = child tree member.right;
+    #let ty = #match ty {
+        Option::some _ ty => ty,
+        Option::none _ =>
+            {
+                #return (tree, Option::none TermNode);
+            },
+    };
+    #match ty.kind {
+        TermKind::arrow => child tree ty.left,
+        _ => (tree, Option::none TermNode),
+    }
+}
+
+#pub #fn member_at : (tree : ParsedTerm) ->
+    (declaration : TermNode) ->
+    (index : i32) ->
+    (ParsedTerm, Option i32) {
+    #let (tree, order) = members tree declaration;
+    #let (order, count) = vec_len i32 order;
+    #let (tree, order, found) = #loop
+        (tree : ParsedTerm = tree)
+        (order : Vec i32 = order)
+        (i : i32 = 0i32)
+    {
+        #if i32_eq i count {
+            #break (tree, order, Option::none i32);
+        };
+        #let (order, member) = vec_get i32 order i;
+        #if i32_eq i index {
+            #break (tree, order, Option::some i32 member);
+        };
+        #continue tree order (i32_add i 1i32);
+    };
+    vec_free i32 order;
+    (tree, found)
+}
+
+#pub #fn nullary_variant : (tree : ParsedTerm) ->
+    (declaration : TermNode) ->
+    (index : i32) ->
+    (ParsedTerm, bool) {
+    #let (tree, name) = header_of tree declaration;
+    #let name = #match name {
+        Option::some _ name => name,
+        Option::none _ =>
+            {
+                #return (tree, false);
+            },
+    };
+    #let (tree, found) = member_at tree declaration index;
+    #let found = #match found {
+        Option::some _ found => found,
+        Option::none _ =>
+            {
+                #return (tree, false);
+            },
+    };
+    #let (tree, member) = term_node tree found;
+    #let member = #match member {
+        Option::some _ member => member,
+        Option::none _ =>
+            {
+                #return (tree, false);
+            },
+    };
+    #let (tree, member) = unwrapped tree member;
+    #match member.kind {
+        TermKind::binder => (),
+        _ =>
+            {
+                #return (tree, false);
+            },
+    };
+    #let (tree, ty) = child tree member.right;
+    #let ty = #match ty {
+        Option::some _ ty => ty,
+        Option::none _ =>
+            {
+                #return (tree, false);
+            },
+    };
+    #match ty.kind {
+        TermKind::name => names_equal tree ty.span name.span,
+        _ => (tree, false),
+    }
+}
+
+#pub #fn variant_at : (tree : ParsedTerm) ->
+    (declaration : TermNode) ->
+    (index : i32) ->
+    (ParsedTerm, Option TermNode) {
+    #let (tree, order) = members tree declaration;
+    #let (order, count) = vec_len i32 order;
+    #let (tree, order, name) = #loop
+        (tree : ParsedTerm = tree)
+        (order : Vec i32 = order)
+        (i : i32 = 0i32)
+    {
+        #if i32_eq i count {
+            #break (tree, order, Option::none TermNode);
+        };
+        #let (order, member) = vec_get i32 order i;
+        #if i32_eq i index {
+            #let (tree, name) = member_name tree member;
+            #break (tree, order, name);
+        };
+        #continue tree order (i32_add i 1i32);
+    };
+    vec_free i32 order;
+    (tree, name)
+}

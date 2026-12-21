@@ -4,7 +4,8 @@ Write a finite model in Felis to check its reachable states for invariant
 violations and deadlocks. The `finite_model` workspace package runs on the CPU
 and returns a shortest safety counterexample, measured in model transitions.
 It can also check whether every request eventually reaches a goal. The workspace
-includes a two-process mutex, a bounded queue and a counter declared with `#model`.
+includes a two-process mutex, a bounded queue, a counter declared with `#model`,
+and a bounded retransmission protocol.
 
 ## Run the examples
 
@@ -45,6 +46,22 @@ delivered all three tokens. FIFO completes with 7 states at capacity 1 and 9
 states at capacity 2. Taking the newest token also passes at capacity 1. At
 capacity 2 its shortest counterexample enqueues 0, enqueues 1, then dequeues 1.
 The expected first token is 0.
+
+## Retransmission, duplicates and reordering
+
+The [protocol example](protocol-example/README.md) models two message IDs, two
+unordered data slots, retransmission, duplication, packet loss and ACK loss.
+The correct receiver completes safety exploration with 187 states. Removing
+duplicate suppression produces a four-step `at_most_once` counterexample;
+accepting future IDs produces a two-step `in_order` counterexample. Native
+tests replay both traces and reject them under the correct receiver.
+
+```sh
+target/debug/neco-rs run projects/finite-model-checking/protocol-example
+```
+
+This is bounded safety exploration. Arbitrary repeated drops can prevent delivery
+forever, so the example makes no unconditional eventual-delivery claim.
 
 ## Use a model declaration
 

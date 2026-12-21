@@ -9,6 +9,30 @@ CPU-only runner. It bootstraps the Felis compiler workspace and compares its
 fixture results with a fixed neco-rs executable. Its fixtures live under
 `neco-felis/tests/`, outside the stock audit inventory.
 
+## Quick CPU regression
+
+From the public repository root, run:
+
+```sh
+./x test quick
+```
+
+This stops on the first failure, preserves its exit code, and runs the same
+selection from any working directory. It checks book links and teaching excerpts,
+checks all Rust workspace targets, runs the short codegen/ELF/IR/linker library
+tests, and runs measurement/report/workload helpers, ptrace ABI/accounting mocks,
+model-free PLaMo contract/acquisition checks and wrapper regressions.
+It accepts no harness filters. Python 3.11+, Bash 4+, GNU coreutils and jq are
+required in addition to the pinned Rust toolchain and offline dependencies.
+
+The selection needs no GPU, model, network access or child-ptrace permission.
+PTX-related IR tests verify types and emitted contracts without a CUDA driver.
+Initial Rust compilation can take longer than subsequent warm runs. Normal
+Cargo profile and environment overrides apply; no timing budget or recurring
+state is maintained. Successful short checks do not establish full runtime,
+stock-audit, resource-observer, Lean or GPU success. Those commands remain
+available separately below.
+
 ## Owned descriptors
 
 From `felis-lang/`, run:
@@ -468,6 +492,25 @@ failed-process detection. The linked Lean README documents the full format, v1
 regression commands and proof boundaries; the finite corpus does not bound
 recursive execution.
 
+## Shared ptrace observer support
+
+Python fixture observers share the Linux x86-64 register ABI and ptrace call in
+`tests/ptrace_support.py`. Each observer retains its own child cleanup, deadlines,
+fault injection, resource accounting and expected results. Permission errors
+remain errors. PEEK requests distinguish a successful all-ones word from failure
+using errno. The helper starts no children and installs no handlers on import.
+
+Run its mock ABI/errno checks without ptrace permission:
+
+```sh
+python3 -B -m unittest discover -s tests -p 'test_ptrace_support.py'
+python3 -B -m unittest discover -s tests/allocation-tracing -p 'test_observer.py'
+```
+
+Actual ownership/resource observers still require child-ptrace permission,
+including when invoked by Cargo. Copy or publish the public `tests/` tree with
+its shared helper; individual observer scripts are not standalone files.
+
 ## Full-suite duration
 
 Run the complete standard suite and CUDA additions from `felis-lang/` with Python 3.11 or newer:
@@ -548,79 +591,15 @@ or unavailable checks also prevent successful timing statistics. Input read erro
 do not hide the original scope exception or suppress other input checks. Sampler
 shutdown and active-child cleanup remain required on failure and interruption.
 
-Measurement has no implicit wall-time budget. Without `--budget-snapshot`,
-`budgets` is empty and `within_budget` is null (unevaluated). Optional snapshots
-record the policy, epoch, conditions and applied values; condition mismatches fail.
-Time findings never change functional-test exit status or act as timeouts.
-The evaluator rechecks CUDA results against the independent compiled inventory,
-and uses decimal-second sums and medians before applying ceiling rules.
-The standard scope now lists all targets and ignored tests after Cargo execution,
-then compares every result name, count and ignored identity with that inventory,
-including doc tests and empty targets. Listing is outside Cargo execution time and remains inside `runner_wall_seconds`.
-It follows execution so it cannot move a standard cold build out of the standard interval.
-Compilation during the measured Cargo command stays inside standard time.
-Source hashes, complete inventories, prepared input identities, toolchain and load
-remain evidence; new source or test additions do not reset the fixed baseline.
-
-The independent [budget evaluator](full_test_budget.py) uses only Python's standard
-library on Linux (file locking), and works without private maintenance files:
-
-```sh
-# Prefer two separate one-round full reports, at most two runs per condition.
-python3 -B tests/full_test_duration.py --scope all --output-dir /tmp/full-first
-python3 -B tests/full_test_duration.py --scope all --output-dir /tmp/full-second
-python3 -B tests/full_test_budget.py --state /tmp/my-budget.json review \
-  --report /tmp/full-first/report.json --report /tmp/full-second/report.json
-python3 -B tests/full_test_budget.py --state /tmp/my-budget.json check-due
-python3 -B tests/full_test_budget.py --state /tmp/my-budget.json record-task --id unique-task-id
-# Use the epoch returned by review:
-python3 -B tests/full_test_budget.py --state /tmp/my-budget.json snapshot --epoch EPOCH > /tmp/budget-snapshot.json
-# A later scheduled measurement can use --budget-snapshot /tmp/budget-snapshot.json.
-```
-
-The policy file fixes the review interval at ten completed tasks or 24 hours.
-Each series (standard, CUDA, paired total, complete one-round runner) has its own
-review clock/count. A standard-only report updates standard only; unavailable
-CUDA/total/whole-run series remain due. Two-round historical reports can supply
-scope/paired-total samples, but cannot supply two complete runner wall samples;
-the evaluator never divides away preparation overhead. Older reports remain
-unchanged: missing exact standard inventory prevents adopting standard/total,
-while independently verified CUDA results can still be evaluated. Missing inputs,
-failed tests and incomplete reports are errors, separate from timing findings.
-
-For each series, A is the initial median of at most two successful fixed-input
-runs (one is provisional; import only its remaining same-input sample to finish
-that baseline). A successful report with different fixed inputs while that
-baseline is provisional is stored as `incomparable`: it does not complete or
-replace the baseline, change A/R/B or its review clock, or count as a timing
-pass/overrun. The unfinished baseline remains due; a later same-input sample can
-still complete it. This evidence-only outcome does not block implementation.
-R is the median of the last five accepted review
-representatives. B is `ceil(min(1.20*R+10, 1.30*A+10))`. Compare new values with
-the **old** R: strictly exceeding either `min(B, ceil(1.10*R+5))` or
-`ceil(1.15*A+10)` is a candidate. Two measurements above the same boundary confirm
-an overrun; one high and one low is variation. Candidates/confirmed overruns and
-variation do not raise A/R/B or enter the window. Three successive variation
-reviews require investigation of the measurement environment. Improvements lower
-R/B; small increases cannot move the fixed cumulative boundary. One pending
-candidate report may be reused with one new report to finish the latest pending
-review. Every series returns to its pre-review state before the two-sample
-representative is applied, so an already accepted series is not counted twice.
-The preliminary decision remains in history with a superseding reference.
-Importing an already evaluated report alone is a no-op. No third retry is authorized.
-
-The JSON output distinguishes provisional/initialized, accepted, candidate,
-confirmed, variation, incomparable and unchanged. `draft_required` means an investigation or
-improvement proposal is needed; it does not mean that implementation succeeded.
-All reports and decisions are embedded in the locked, atomic state transaction,
-not just referenced by transient paths. Keep this state in durable storage.
-Duplicate IDs with changed contents, corrupt state, future timestamps and concurrent
-writers are checked. `--now` injects UTC time for tests. Hardware/toolchain/profile/
-boundary/cache changes require `review --migration-reason ...`; old epochs and
-unresolved findings remain stored. Source/test changes alone never create epochs.
-A new fixed baseline for expanded coverage in the same environment requires a
-separate policy change; the daily reviewer cannot reset A. The snapshot's total
-budget is independent of the sum of component budgets.
+Measurements record scope and runner durations without time budgets, recurring
+review deadlines, task counters or persistent policy state. Functional failures,
+input changes, incomplete selections and unavailable checks remain failures.
+The standard scope lists all targets after Cargo execution and verifies exact
+result names, counts and ignored identities, including doc tests and empty targets.
+Compilation stays inside standard time; listing stays inside runner time.
+Input identities, complete inventories, toolchain and load remain evidence.
+Historical timing reports are preserved; old budget annotations are historical
+only and are not applied to new measurements.
 
 `resource-samples.jsonl` samples
 system host memory/load and GPU UUID/driver/utilization/memory every five seconds;
@@ -638,7 +617,7 @@ NECO_RS_TEST_CUDA=1 NECO_RS_TEST_TIMINGS=1 cargo test --offline -p neco-rs --tes
 Fixture timers report compilation time. Host `compiler-time` lines separate
 parsing, dependency and standard-package collection, declaration processing,
 validation, runtime admission, SSA lowering and ELF emission.
-Detail instrumentation is disabled by the budget runner. Test the measurement
+Detail instrumentation is disabled by the measurement runner. Test the measurement
 and timing helpers with:
 
 ```sh
@@ -2407,9 +2386,8 @@ and reporting path has been demonstrated for the development environment.
 
 Functional scope success is independent of timing comparability. New duration
 reports default to `workload: {version: 1, classification: "unknown", reason: ...}`.
-The main evaluator defers unknown-load budget imports, preserving the raw report.
-Existing historical reports keep their original condition/epoch keys; absence of
-workload evidence never establishes isolated execution. Do not relabel old reports.
+Historical reports remain unchanged; absence of workload evidence never
+establishes isolated execution. Do not relabel old reports.
 
 A completed observation has version 1, classification `isolated` or
 `concurrent-main-local`, manager-approved `profile`, `manager_control`, exact fixed
@@ -2426,7 +2404,7 @@ load limits and comparison tolerance; do not assert causal speedups from a label
 The lane supplies `--verification-target EXACT_PATCH_SET` from its confirmed acquisition receipt.
 The runner accepts `--workload-evidence FILE` if a completed observation is available
 at finalization. More commonly finish the external observation after runner exit,
-then attach it before budget import, preserving the original report:
+then attach it to a new report, preserving the original report:
 
 ```sh
 python3 -B tests/workload_conditions.py --report /absolute/raw/report.json \
@@ -2434,20 +2412,18 @@ python3 -B tests/workload_conditions.py --report /absolute/raw/report.json \
 ```
 
 This validates finalized functional evidence, observation bounds and sample bytes,
-creates an exclusive new report linked to the original ID/hash, and clears inherited
-budget annotations. Never import both versions as independent measurements. The
-main evaluator compares classification plus exact manager profile as part of the
-condition. A new load condition requires an explicit migration reason; old epochs,
-A/R/B, pending regressions and accepted reports remain. Unknown load is deferred;
-isolated and concurrent values cannot be mixed. A workload-only snapshot mismatch
-clears timing annotations while retaining functional success. Other snapshot
-condition mismatches remain errors. No extra full run is scheduled by this policy.
+creates an exclusive new report linked to the original ID/hash, and removes
+inherited timing-policy annotations from historical reports. Treat the raw and
+annotated reports as one measurement. Compare timings only under documented,
+matching load conditions; unknown load does not establish isolation. There is
+no recurring review or epoch/state management.
 
 ### PLaMo 3 Translate 0.8B offline source contract
 
 The model-free `plamo_contract` integration test invokes the project's synthetic
 source/manifest/safetensors/PFML3/unigram checks, without checkpoint, ML packages,
-network or GPU:
+network or GPU. Python 3.11+, Bash 4+, GNU coreutils and jq are required; source
+preparation checks run the real `model.sh` with a fake curl and tiny files:
 
 ```sh
 cargo test -p neco-rs --test plamo_contract
@@ -2526,3 +2502,23 @@ ptrace permission. It checks explicit cleanup of a transferred owner for both
 kernel-start and libc-start through the API and CLI entry paths. Other never tests
 need no GPU/driver; the PTX case verifies a source rejection only. See the
 [never contract](../docs/the-felis-programming-language/src/reference/declaration-forms.md#explicit-never-type).
+
+## Bounded protocol model regression
+
+The [finite-model protocol example](../projects/finite-model-checking/protocol-example/README.md)
+checks retransmission, duplicates, reordered packets and lost ACKs on the CPU.
+`runtime_fixtures::compiles_and_runs_finite_model_checking_tests` copies all
+finite-model workspace manifests, runs their declared Felis tests, and asserts
+that the protocol test executable was emitted along with the existing examples.
+It remains part of the ordinary workspace test inventory; no ignored/GPU
+selection is needed. This longer native compilation is separate from `x test quick`.
+
+```sh
+cargo test --offline --locked -p neco-rs --test runtime_fixtures \
+  compiles_and_runs_finite_model_checking_tests -- --exact --nocapture
+```
+
+The protocol tests check the correct receiver's 187 states, two shortest safety
+counterexamples and their replay, rejection of those traces by the correct
+receiver, state equality, lost-ACK retry and incomplete state-limit reports.
+They do not claim liveness under unrestricted loss or scheduling.

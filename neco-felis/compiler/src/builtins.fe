@@ -132,9 +132,77 @@
     };
     (tree, Option::none Instruction)
 }
+
+// Unsigned 64-bit comparisons use the unsigned condition codes.
+#pub #fn long_comparison : (tree : ParsedTerm) ->
+    (node : TermNode) ->
+    (ParsedTerm, Option Instruction) {
+    #let (tree, yes) = is_name tree node "u64_eq";
+    #if yes {
+        #return (tree, Option::some Instruction (Instruction::long_compare 148i32));
+    };
+    #let (tree, yes) = is_name tree node "u64_lt";
+    #if yes {
+        #return (tree, Option::some Instruction (Instruction::long_compare 146i32));
+    };
+    #let (tree, yes) = is_name tree node "u64_lte";
+    #if yes {
+        #return (tree, Option::some Instruction (Instruction::long_compare 150i32));
+    };
+    #let (tree, yes) = is_name tree node "u64_gt";
+    #if yes {
+        #return (tree, Option::some Instruction (Instruction::long_compare 151i32));
+    };
+    #let (tree, yes) = is_name tree node "u64_gte";
+    #if yes { (tree, Option::some Instruction (Instruction::long_compare 147i32)) } #else {
+        (tree, Option::none Instruction)
+    }
+}
+
+#pub #fn long_operator : (tree : ParsedTerm) ->
+    (node : TermNode) ->
+    (ParsedTerm, Option Instruction) {
+    #let (tree, yes) = is_name tree node "u64_add";
+    #if yes {
+        #return (tree, Option::some Instruction Instruction::long_add);
+    };
+    #let (tree, yes) = is_name tree node "u64_sub";
+    #if yes {
+        #return (tree, Option::some Instruction Instruction::long_sub);
+    };
+    #let (tree, yes) = is_name tree node "u64_mul";
+    #if yes {
+        #return (tree, Option::some Instruction Instruction::long_mul);
+    };
+    #let (tree, yes) = is_name tree node "u64_div";
+    #if yes {
+        #return (tree, Option::some Instruction Instruction::long_div);
+    };
+    #let (tree, yes) = is_name tree node "u64_mod";
+    #if yes {
+        #return (tree, Option::some Instruction Instruction::long_rem);
+    };
+    #let (tree, yes) = is_name tree node "u64_xor";
+    #if yes {
+        #return (tree, Option::some Instruction Instruction::long_xor);
+    };
+    #let (tree, yes) = is_name tree node "u64_shl";
+    #if yes {
+        #return (tree, Option::some Instruction Instruction::long_shl);
+    };
+    #let (tree, yes) = is_name tree node "u64_shr";
+    #if yes { (tree, Option::some Instruction Instruction::long_shr) } #else {
+        (tree, Option::none Instruction)
+    }
+}
+
 #fn byte_name : (tree : ParsedTerm) -> (name : TermNode) -> (ParsedTerm, bool) {
     #let (tree, cast) = is_name tree name "u8_from_i32";
     #if cast {
+        #return (tree, true);
+    };
+    #let (tree, wide) = is_name tree name "u8_from_u64";
+    #if wide {
         #return (tree, true);
     };
     #let (tree, op) = byte_operator tree name;
@@ -143,9 +211,38 @@
         _ => is_name tree name "u8",
     }
 }
+
+#fn long_name : (tree : ParsedTerm) -> (name : TermNode) -> (ParsedTerm, bool) {
+    #let (tree, cast) = is_name tree name "u64_from_i32";
+    #if cast {
+        #return (tree, true);
+    };
+    #let (tree, cast) = is_name tree name "u64_from_u8";
+    #if cast {
+        #return (tree, true);
+    };
+    #let (tree, op) = long_operator tree name;
+    #match op {
+        Option::some _ _ =>
+            {
+                #return (tree, true);
+            },
+        _ => (),
+    };
+    #let (tree, cmp) = long_comparison tree name;
+    #match cmp {
+        Option::some _ _ => (tree, true),
+        _ => is_name tree name "u64",
+    }
+}
+
 #fn integer_name : (tree : ParsedTerm) -> (name : TermNode) -> (ParsedTerm, bool) {
     #let (tree, cast) = is_name tree name "i32_from_u8";
     #if cast {
+        #return (tree, true);
+    };
+    #let (tree, wide) = is_name tree name "i32_from_u64";
+    #if wide {
         #return (tree, true);
     };
     #let (tree, op) = operator tree name;
@@ -209,7 +306,11 @@
         #return (tree, true);
     };
     #let (tree, integer) = integer_name tree name;
-    #if integer { (tree, true) } #else { boolean_name tree name }
+    #if integer {
+        #return (tree, true);
+    };
+    #let (tree, wide) = long_name tree name;
+    #if wide { (tree, true) } #else { boolean_name tree name }
 }
 
 // Resolve only primitives already known to the checker. Match individual
@@ -297,10 +398,10 @@
     #let (tree, int) = is_name tree module "i32";
     #let (tree, byte) = is_name tree module "u8";
     #let (tree, boolean) = is_name tree module "bool";
+    #let (tree, wide) = is_name tree module "u64";
     #let (tree, valid) = #if int { integer_name tree name } #else #if byte { byte_name tree name }
-        #else #if boolean { boolean_name tree name } #else #if bytes { bytes_name tree name } #else {
-        (tree, false)
-    };
+        #else #if boolean { boolean_name tree name } #else #if bytes { bytes_name tree name } #else
+        #if wide { long_name tree name } #else { (tree, false) };
     #if valid { (tree, Option::some bool false) } #else { (tree, invalid) }
 }
 
@@ -355,5 +456,43 @@
             #break (text, Option::none i32);
         };
         #continue text (i32_add i 1i32) next;
+    }
+}
+
+// Unsigned 64-bit literals accept decimal or 0x notation and must fit.
+#use std_core::primitive::u64::u64;
+#use std_core::primitive::u64::u64_add;
+#use std_core::primitive::u64::u64_sub;
+#use std_core::primitive::u64::u64_mul;
+#use std_core::primitive::u64::u64_div;
+#use std_core::primitive::u64::u64_gt;
+#use std_core::primitive::u64::u64_from_i32;
+#use std_core::primitive::i32::i32_from_u64;
+
+#pub #fn long_literal : (text : String) -> (length : i32) -> (String, Option u64) {
+    #let (text, hex) = #if i32_gt length 2i32 {
+        #let (text, a) = string_get_u8 text 0i32;
+        #let (text, b) = string_get_u8 text 1i32;
+        #let x = i32_from_u8 b;
+        (text, bool_and (i32_eq (i32_from_u8 a) 48i32) (bool_or (i32_eq x 88i32) (i32_eq x 120i32)))
+    } #else { (text, false) };
+    #let base = #if hex { 16u64 } #else { 10u64 };
+    #let start = #if hex { 2i32 } #else { 0i32 };
+    #loop (text : String = text) (i : i32 = start) (n : u64 = 0u64) {
+        #if i32_eq i length {
+            #break (text, Option::some u64 n);
+        };
+        #let (text, b) = string_get_u8 text i;
+        #let d = digit_value (i32_from_u8 b);
+        #if bool_or (i32_lt d 0i32) (i32_gte d (i32_from_u64 base)) {
+            #break (text, Option::none u64);
+        };
+        #let digit = u64_from_i32 d;
+        // Reject a wrapped value: n must not exceed (MAX - digit) / base.
+        #let limit = u64_div (u64_sub 18446744073709551615u64 digit) base;
+        #if u64_gt n limit {
+            #break (text, Option::none u64);
+        };
+        #continue text (i32_add i 1i32) (u64_add (u64_mul n base) digit);
     }
 }

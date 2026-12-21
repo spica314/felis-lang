@@ -2,21 +2,16 @@
 Usage: python3 trace-http.py BINARY MODE
 MODE: short, zero, send-error, read-error, eof, accept-error
 """
+
+from pathlib import Path as _Path
+import sys as _sys
+_sys.path.insert(0, str(_Path(__file__).resolve().parents[2]))
+from ptrace_support import Registers, trace
 import ctypes
 import os
 import signal
 import sys
 
-libc = ctypes.CDLL(None, use_errno=True)
-libc.ptrace.restype = ctypes.c_long
-class Registers(ctypes.Structure):
-    _fields_ = [(n, ctypes.c_ulonglong) for n in
-        'r15 r14 r13 r12 rbp rbx r11 r10 r9 r8 rax rcx rdx rsi rdi orig_rax rip cs eflags rsp ss fs_base gs_base ds es fs gs'.split()]
-def trace(request, pid, address=0, data=0):
-    r = libc.ptrace(request, pid, ctypes.c_void_p(address), data)
-    if r == -1:
-        raise OSError(ctypes.get_errno(), 'ptrace')
-    return r
 def deadline(*args):
     raise TimeoutError('net helper exceeded 10 seconds')
 signal.signal(signal.SIGALRM, deadline)

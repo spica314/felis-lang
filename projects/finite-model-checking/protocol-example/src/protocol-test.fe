@@ -1,0 +1,319 @@
+#use #package::protocol::Protocol;
+#use #package::protocol::Snapshot;
+#use #package::protocol::initial;
+#use #package::support::expect;
+#use #package::support::bytes_equal;
+#use finite_model::Action;
+#use finite_model::Model;
+#use finite_model::Report;
+#use finite_model::Outcome;
+#use finite_model::Violation;
+#use finite_model::IncompleteReason;
+#use finite_model::Trace;
+#use finite_model::TraceStep;
+#use finite_model::check;
+#use finite_model::trace_next;
+#use finite_model::trace_free;
+#use std_core::io::IO;
+#use std_core::option::Option;
+#use std_core::result::Result;
+#use std_core::primitive::bool::bool;
+#use std_core::primitive::bool::bool_and;
+#use std_core::primitive::bool::bool_not;
+#use std_core::primitive::bool::true;
+#use std_core::primitive::bool::false;
+#use std_core::primitive::i32::i32;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_eq;
+#use std_core::primitive::static_bytes::StaticBytes;
+#use std_core::primitive::u64::u64;
+#use std_core::primitive::u64::u64_add;
+
+#fn same_argument : (a : Option i32) -> (b : Option i32) -> bool {
+    #match (a, b) {
+        (Option::none _, Option::none _) => true,
+        (Option::some _ a, Option::some _ b) => i32_eq a b,
+        _ => false,
+    }
+}
+
+// Replay the recorded ordinal AND action and compare all seven successor fields.
+// The trace is released even on a rejected step.
+#fn replay : (mode : i32) ->
+    (start : Protocol) ->
+    (trace : Trace Protocol) ->
+    (bool, Protocol, i32) {
+    #loop
+        (trace : Trace Protocol = trace)
+        (state : Protocol = start)
+        (valid : bool = true)
+        (count : i32 = 0i32)
+    {
+        #let (trace, step) = trace_next Protocol trace;
+        #match step {
+            Option::none _ =>
+                {
+                    trace_free Protocol trace;
+                    #break (valid, state, count);
+                },
+            Option::some _ (TraceStep::step _ action ordinal successor) =>
+                {
+                    #let matches = #match Model::next_at
+                        Protocol
+                        (Protocol::settings mode)
+                        state
+                        ordinal {
+                        Result::ok _ _ (Option::some _ (actual, next)) =>
+                            bool_and
+                                (bytes_equal action.name actual.name)
+                                (
+                                    bool_and
+                                        (same_argument action.argument actual.argument)
+                                        (Model::same_state Protocol successor next)
+                                ),
+                        _ => false,
+                    };
+                    #continue trace successor (bool_and valid matches) (i32_add count 1i32);
+                },
+        };
+    }
+}
+
+#fn counterexample : (mode : i32) ->
+    (expected_visited : i32) ->
+    (steps : i32) ->
+    (name : StaticBytes) ->
+    (replay_mode : i32) ->
+    (should_replay : bool) ->
+    ()
+    #with IO
+{
+    #let (visited, outcome) = #match check Protocol (Protocol::settings mode) 1024i32 {
+        Report::report _ _ _ visited outcome => (visited, outcome),
+    };
+    #let _ <- expect (i32_eq visited expected_visited) 11i32;
+    #match outcome {
+        Outcome::counterexample _ (Violation::invariant actual) start trace =>
+            {
+                #let _ <- expect (bytes_equal actual name) 12i32;
+                #let _ <- expect (Model::same_state Protocol start (Protocol::state initial)) 13i32;
+                #let (valid, final, length) = replay replay_mode start trace;
+                #let _ <- expect (#if should_replay { valid } #else { bool_not valid }) 14i32;
+                #let _ <- expect (i32_eq length steps) 15i32;
+                #let named = #match Model::invariant_failure
+                    Protocol
+                    (Protocol::settings mode)
+                    final {
+                    Result::ok _ _ (Option::some _ actual) => bytes_equal actual name,
+                    _ => false,
+                };
+                expect named 16i32
+            },
+        Outcome::counterexample _ _ _ trace =>
+            {
+                trace_free Protocol trace;
+                expect false 17i32
+            },
+        Outcome::complete _ => expect false 18i32,
+        Outcome::incomplete _ _ => expect false 18i32,
+    }
+}
+
+#fn complete : (limit : i32) -> () #with IO {
+    #let (visited, outcome) = #match check Protocol (Protocol::settings 0i32) limit {
+        Report::report _ _ _ visited outcome => (visited, outcome),
+    };
+    #let _ <- expect (i32_eq visited 187i32) 21i32;
+    #match outcome {
+        Outcome::complete _ => (),
+        Outcome::counterexample _ _ _ trace =>
+            {
+                trace_free Protocol trace;
+                expect false 22i32
+            },
+        Outcome::incomplete _ _ => expect false 23i32,
+    }
+}
+#fn limited : (mode : i32) -> (limit : i32) -> (kind : i32) -> () #with IO {
+    #let (_, outcome) = #match check Protocol (Protocol::settings mode) limit {
+        Report::report _ _ _ visited outcome => (visited, outcome),
+    };
+    #let ok = #match outcome {
+        Outcome::incomplete _ IncompleteReason::invalid_limit => i32_eq kind 0i32,
+        Outcome::incomplete _ IncompleteReason::state_limit => i32_eq kind 1i32,
+        Outcome::incomplete _ (IncompleteReason::evaluation_error _) => i32_eq kind 2i32,
+        Outcome::counterexample _ _ _ trace =>
+            {
+                trace_free Protocol trace;
+                false
+            },
+        Outcome::complete _ => false,
+        Outcome::incomplete _ IncompleteReason::enumeration_limit => false,
+    };
+    expect ok 24i32
+}
+#fn take : (s : Protocol) -> (name : StaticBytes) -> (arg : i32) -> Protocol #with IO {
+    #loop (ordinal : u64 = 0u64) {
+        #match Model::next_at Protocol (Protocol::settings 0i32) s ordinal {
+            Result::ok _ _ (Option::some _ (a, next)) =>
+                {
+                    #if bool_and
+                        (bytes_equal a.name name)
+                        (same_argument a.argument (Option::some i32 arg)) {
+                        #break next;
+                    };
+                    #continue (u64_add ordinal 1u64);
+                },
+            _ =>
+                {
+                    #let _ <- expect false 31i32;
+                    #break s;
+                },
+        };
+    }
+}
+#fn scenarios : () #with IO {
+    // A nonterminal send/drop cycle witnesses why safety is not eventual delivery.
+    #let s <- take (Protocol::state initial) "send" 0i32;
+    #let s <- take s "drop" 0i32;
+    #let _ <- expect (Model::same_state Protocol s (Protocol::state initial)) 32i32;
+    // Future message is discarded, then retransmitted after message 0.
+    #let s <- take s "send" 2i32;
+    #let s <- take s "receive" 0i32;
+    #let _ <- expect (Model::same_state Protocol s (Protocol::state initial)) 33i32;
+    #let s <- take s "send" 0i32;
+    #let s <- take s "receive" 0i32;
+    #let s <- take s "drop_ack" 0i32;
+    #let s <- take s "send" 0i32;
+    #let s <- take s "duplicate" 0i32;
+    #let s <- take s "receive" 1i32;
+    #let s <- take s "receive" 0i32;
+    #let s <- take s "ack" 0i32;
+    #let s <- take s "send" 2i32;
+    #let s <- take s "receive" 0i32;
+    #let s <- take s "ack" 1i32;
+    #let terminal = #match Model::terminal Protocol (Protocol::settings 0i32) s {
+        Result::ok _ _ yes => yes,
+        _ => false,
+    };
+    #let _ <- expect terminal 34i32;
+    #let safe = #match Model::invariant_failure Protocol (Protocol::settings 0i32) s {
+        Result::ok _ _ (Option::none _) => true,
+        _ => false,
+    };
+    expect safe 35i32
+}
+#fn equality : () #with IO {
+    #let template = initial;
+    #let original = Protocol::state template;
+    #let _ <- expect (Model::same_state Protocol original original) 40i32;
+    #let changed = Protocol::state
+        (
+            Snapshot {
+                acked = 1i32,
+                delivered = template.delivered,
+                first = template.first,
+                second = template.second,
+                p0 = template.p0,
+                p1 = template.p1,
+                acks = template.acks
+            }
+        );
+    #let _ <- expect (bool_not (Model::same_state Protocol original changed)) 41i32;
+    #let changed = Protocol::state
+        (
+            Snapshot {
+                acked = template.acked,
+                delivered = 1i32,
+                first = template.first,
+                second = template.second,
+                p0 = template.p0,
+                p1 = template.p1,
+                acks = template.acks
+            }
+        );
+    #let _ <- expect (bool_not (Model::same_state Protocol original changed)) 42i32;
+    #let changed = Protocol::state
+        (
+            Snapshot {
+                acked = template.acked,
+                delivered = template.delivered,
+                first = 1i32,
+                second = template.second,
+                p0 = template.p0,
+                p1 = template.p1,
+                acks = template.acks
+            }
+        );
+    #let _ <- expect (bool_not (Model::same_state Protocol original changed)) 43i32;
+    #let changed = Protocol::state
+        (
+            Snapshot {
+                acked = template.acked,
+                delivered = template.delivered,
+                first = template.first,
+                second = 1i32,
+                p0 = template.p0,
+                p1 = template.p1,
+                acks = template.acks
+            }
+        );
+    #let _ <- expect (bool_not (Model::same_state Protocol original changed)) 44i32;
+    #let changed = Protocol::state
+        (
+            Snapshot {
+                acked = template.acked,
+                delivered = template.delivered,
+                first = template.first,
+                second = template.second,
+                p0 = 1i32,
+                p1 = template.p1,
+                acks = template.acks
+            }
+        );
+    #let _ <- expect (bool_not (Model::same_state Protocol original changed)) 45i32;
+    #let changed = Protocol::state
+        (
+            Snapshot {
+                acked = template.acked,
+                delivered = template.delivered,
+                first = template.first,
+                second = template.second,
+                p0 = template.p0,
+                p1 = 1i32,
+                acks = template.acks
+            }
+        );
+    #let _ <- expect (bool_not (Model::same_state Protocol original changed)) 46i32;
+    #let changed = Protocol::state
+        (
+            Snapshot {
+                acked = template.acked,
+                delivered = template.delivered,
+                first = template.first,
+                second = template.second,
+                p0 = template.p0,
+                p1 = template.p1,
+                acks = 1i32
+            }
+        );
+    #let _ <- expect (bool_not (Model::same_state Protocol original changed)) 47i32;
+    ()
+}
+#entrypoint main;
+#fn main : () #with IO {
+    #let _ <- complete 187i32;
+    #let _ <- complete 1024i32;
+    #let _ <- counterexample 1i32 38i32 4i32 "at_most_once" 1i32 true;
+    #let _ <- counterexample 2i32 21i32 2i32 "in_order" 2i32 true;
+    #let _ <- counterexample 1i32 38i32 4i32 "at_most_once" 0i32 false;
+    #let _ <- counterexample 2i32 21i32 2i32 "in_order" 0i32 false;
+    #let _ <- limited 0i32 -1i32 0i32;
+    #let _ <- limited 0i32 0i32 1i32;
+    #let _ <- limited 0i32 1i32 1i32;
+    #let _ <- limited 0i32 186i32 1i32;
+    #let _ <- limited 3i32 1024i32 2i32;
+    #let _ <- scenarios;
+    #let _ <- equality;
+    ()
+}

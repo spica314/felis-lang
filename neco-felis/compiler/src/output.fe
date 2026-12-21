@@ -5,12 +5,13 @@
 #use std_felis_parser::TermKind;
 #use neco-felis-compiler::arguments::Argument;
 #use neco-felis-compiler::arguments::split_argument;
+#use neco-felis-compiler::arguments::NumberKind;
 #use neco-felis-compiler::builtins::path_error;
 
 #pub #type Output : Type[0] {
     #pub descriptor : i32 -> Output,
     #pub argc : Output,
-    #pub write : TermNode -> TermNode -> TermNode -> bool -> Output,
+    #pub write : TermNode -> TermNode -> TermNode -> NumberKind -> Output,
     #pub other : Output,
 }
 
@@ -32,8 +33,8 @@
         _ => (),
     };
     #let (tree, last) = split_argument tree call;
-    #let (call, count, byte) = #match last {
-        Argument::value (Option::some _ prefix) count byte => (prefix, count, byte),
+    #let (call, count, kind) = #match last {
+        Argument::value (Option::some _ prefix) count kind => (prefix, count, kind),
         _ =>
             {
                 #return (tree, Output::other);
@@ -74,7 +75,7 @@
     };
     #let (tree, error) = path_error tree path "IO" "sys_write";
     #match error {
-        Option::none _ => (tree, Output::write fd bytes count byte),
+        Option::none _ => (tree, Output::write fd bytes count kind),
         _ => (tree, Output::other),
     }
 }

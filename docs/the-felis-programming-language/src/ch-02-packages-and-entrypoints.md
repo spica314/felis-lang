@@ -71,7 +71,7 @@ A package can depend on another workspace package by adding it to `dependencies`
 
 ## Build a complete package
 
-From the public `felis-lang/` directory, with Rust 1.99.1 or later:
+From the public `felis-lang/` directory, with Rust 1.100.1 or later:
 
 ```sh
 cargo build --offline -p neco-rs
@@ -79,8 +79,8 @@ cargo build --offline -p neco-rs
 /tmp/book-owned-state
 ```
 
-The public root's `rust-toolchain.toml` selects Rust 1.99.1 here and inside
-`neco-rs/` and its members. Use `cargo +1.99.1 build --offline -p neco-rs`
+The public root's `rust-toolchain.toml` selects Rust 1.100.1 here and inside
+`neco-rs/` and its members. Use `cargo +1.100.1 build --offline -p neco-rs`
 to select that version explicitly. See the
 [root build guide](https://github.com/spica314/felis-lang/blob/main/README.md#build-and-test) for toolchain selection
 and offline prerequisites.

@@ -193,9 +193,9 @@ cargo check --offline --workspace --all-targets
 cargo test --offline --workspace
 ```
 
-The public root's `rust-toolchain.toml` pins Rust 1.99.1 with rustfmt and
+The public root's `rust-toolchain.toml` pins Rust 1.100.1 with rustfmt and
 Clippy here and in every member directory. The workspace minimum is also
-1.99.1. Explicit `cargo +1.99.1 test --offline --workspace` reproduces the
+1.100.1. Explicit `cargo +1.100.1 test --offline --workspace` reproduces the
 pinned runtime checks; compilation checks alone do not establish runtime results.
 Toolchains and dependencies must be installed before offline checks; explicit
 versions, environment variables and rustup directory overrides can override the pin.

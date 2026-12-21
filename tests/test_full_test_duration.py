@@ -270,7 +270,7 @@ class MeasurementContracts(unittest.TestCase):
                                 capture_output=True, text=True)
         self.assertEqual(result.returncode, 2)
         self.assertIn('invalid choice', result.stderr)
-        self.assertEqual(duration.BUDGET, {})  # Measurement alone has no implicit policy.
+        self.assertFalse(hasattr(duration, "BUDGET"))
 
     def test_positive_cuda_threads_and_invalid_cli_values(self):
         for value in ('1', '2', '4', '8'):
@@ -485,13 +485,9 @@ class MeasurementContracts(unittest.TestCase):
                 self.assertEqual(duration.main(), 0)
             self.assertEqual(run.call_args.args[5], 4)
 
-    def test_inventory_follows_measured_cargo_and_snapshot_mismatch_is_not_finalized(self):
-        import full_test_budget as budget
+    def test_inventory_follows_measured_cargo(self):
         with tempfile.TemporaryDirectory() as temporary:
             base = Path(temporary)
-            snapshot = base/'snapshot.json'
-            snapshot.write_text(json.dumps(dict(version=1, policy=budget.policy(),
-                epoch='other', condition={}, budgets={'standard': 10, 'total': 17})))
             output = base/'output'
             events = []
             def measured(*args):
@@ -504,30 +500,7 @@ class MeasurementContracts(unittest.TestCase):
                 events.append('list')
                 return [dict(target='p/test', names=['one'], ignored=[])]
             with patch.object(sys, 'argv', [duration.__file__, '--scope', 'standard',
-                    '--output-dir', str(output), '--budget-snapshot', str(snapshot)]), \
-                    patch.object(duration, 'fingerprint', return_value='fixed'), \
-                    patch.object(duration, 'standard_inventory', side_effect=inventory), \
-                    patch.object(duration, 'run_scope', side_effect=measured), \
-                    patch.object(duration, 'sample_resources'), \
-                    patch.object(duration, 'gpu_identity', return_value=None), \
-                    patch.object(duration.subprocess, 'check_output', return_value='version'), \
-                    patch('builtins.print'):
-                with self.assertRaisesRegex(ValueError, 'snapshot conditions differ'):
-                    duration.main()
-            self.assertEqual(events, ['cargo', 'list'])
-            report = json.loads((output/'report.json').read_text())
-            # Input evidence remains valid even when timing policy rejects a report.
-            self.assertIs(report['inputs_unchanged'], True)
-            self.assertTrue(report['rows'][0]['inventory_verified'])
-            self.assertEqual(report['budget_snapshot']['budgets']['total'], 17)
-            # A workload-only mismatch defers timing, retaining functional success.
-            legacy_condition = budget.condition(report)
-            legacy_condition.pop('workload')
-            snapshot.write_text(json.dumps(dict(version=1, policy=budget.policy(),
-                epoch='legacy', condition=legacy_condition, budgets={'standard': 10})))
-            output = base/'load-output'
-            with patch.object(sys, 'argv', [duration.__file__, '--scope', 'standard',
-                    '--output-dir', str(output), '--budget-snapshot', str(snapshot)]), \
+                    '--output-dir', str(output)]), \
                     patch.object(duration, 'fingerprint', return_value='fixed'), \
                     patch.object(duration, 'standard_inventory', side_effect=inventory), \
                     patch.object(duration, 'run_scope', side_effect=measured), \
@@ -536,11 +509,12 @@ class MeasurementContracts(unittest.TestCase):
                     patch.object(duration.subprocess, 'check_output', return_value='version'), \
                     patch('builtins.print'):
                 self.assertEqual(duration.main(), 0)
+            self.assertEqual(events, ['cargo', 'list'])
             report = json.loads((output/'report.json').read_text())
+            # Input evidence remains valid even when timing policy rejects a report.
             self.assertIs(report['inputs_unchanged'], True)
-            self.assertIsNone(report['statistics']['standard']['within_budget'])
-            self.assertTrue(report['budget_comparison'].startswith('deferred'))
-            duration.BUDGET = {}
+            self.assertTrue(report['rows'][0]['inventory_verified'])
+            self.assertNotIn("budgets", report)
 
     def test_parallel_fingerprint_preserves_canonical_bytes_and_symlink_targets(self):
         with tempfile.TemporaryDirectory() as directory:

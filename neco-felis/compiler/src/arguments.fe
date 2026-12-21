@@ -6,6 +6,7 @@
 #use neco-felis-compiler::state::error_at;
 #use neco-felis-compiler::state::typed;
 #use neco-felis-compiler::state::push;
+#use neco-felis-compiler::state::constant_wide;
 #use neco-felis-compiler::ast::children;
 #use neco-felis-compiler::ast::is_name;
 #use neco-felis-compiler::ir::Instruction;
@@ -26,8 +27,19 @@
 // Peel one argument off a left-associated application. A numeric suffix
 // shares the application spine: ((f 37) i32) consumes two links. In a
 // standalone literal (37 i32) there is no remaining callee.
+#pub #type NumberKind : Type[0] {
+    #pub plain : NumberKind,
+    #pub byte : NumberKind,
+    #pub long : NumberKind,
+}
+#pub #fn suffixed : (kind : NumberKind) -> bool {
+    #match kind {
+        NumberKind::plain => false,
+        _ => true,
+    }
+}
 #pub #type Argument : Type[0] {
-    #pub value : Option TermNode -> TermNode -> bool -> Argument,
+    #pub value : Option TermNode -> TermNode -> NumberKind -> Argument,
     #pub invalid : Diagnostic -> Argument,
 }
 #fn invalid : (at : i32) -> Argument { Argument::invalid (error_at ErrorKind::syntax at) }
@@ -68,7 +80,7 @@
                                                 Argument::value
                                                     (Option::some TermNode inner)
                                                     suffix
-                                                    false
+                                                    NumberKind::plain
                                             );
                                     },
                             }
@@ -76,7 +88,13 @@
                     _ =>
                         {
                             #return
-                                (tree, Argument::value (Option::some TermNode inner) suffix false);
+                                (
+                                    tree,
+                                    Argument::value
+                                        (Option::some TermNode inner)
+                                        suffix
+                                        NumberKind::plain
+                                );
                         },
                 }
             },
@@ -88,26 +106,44 @@
         #return (tree, invalid number.span.end);
     };
     #let (tree, ok) = is_name tree suffix "i32";
+    #if ok {
+        #return (tree, Argument::value callee number NumberKind::plain);
+    };
     #let (tree, byte) = is_name tree suffix "u8";
-    #if bool_not (bool_or ok byte) {
+    #if byte {
+        #return (tree, Argument::value callee number NumberKind::byte);
+    };
+    #let (tree, wide) = is_name tree suffix "u64";
+    #if bool_not wide {
         #return (tree, invalid suffix.span.start);
     };
-    (tree, Argument::value callee number byte)
+    (tree, Argument::value callee number NumberKind::long)
 }
 
 #pub #fn literal : (tree : ParsedTerm) ->
     (code : Code) ->
     (span : Span) ->
-    (byte : bool) ->
+    (kind : NumberKind) ->
     (ParsedTerm, Code, Option Diagnostic) {
     #let failure = Option::some Diagnostic (error_at ErrorKind::exit_literal span.start);
+    #match kind {
+        NumberKind::long =>
+            {
+                #return (long_literal tree code span failure);
+            },
+        _ => (),
+    };
+    #let is_byte = #match kind {
+        NumberKind::byte => true,
+        _ => false,
+    };
     #let (tree, text) = term_text tree span;
     #match text {
         Option::none _ => (tree, code, failure),
         Option::some _ text =>
             {
                 #let length = i32_sub span.end span.start;
-                #let (text, value) = #if byte {
+                #let (text, value) = #if is_byte {
                     neco-felis-compiler::builtins::byte_literal text length
                 } #else {
                     #let (text, checked) = parse_i32_decimal text 0i32 length;
@@ -120,7 +156,7 @@
                 #match value {
                     Option::none _ =>
                         {
-                            #let error = #if byte {
+                            #let error = #if is_byte {
                                 Option::some
                                     Diagnostic
                                     (error_at ErrorKind::byte_literal span.start)
@@ -129,13 +165,39 @@
                         },
                     Option::some _ n =>
                         {
-                            #let ty = #if byte { Scalar::byte } #else { Scalar::signed };
+                            #let ty = #if is_byte { Scalar::byte } #else { Scalar::signed };
                             (
                                 tree,
                                 typed (push code (Instruction::constant n)) ty,
                                 Option::none Diagnostic
                             )
                         },
+                }
+            },
+    }
+}
+
+#fn long_literal : (tree : ParsedTerm) ->
+    (code : Code) ->
+    (span : Span) ->
+    (fallback : Option Diagnostic) ->
+    (ParsedTerm, Code, Option Diagnostic) {
+    #let (tree, text) = term_text tree span;
+    #match text {
+        Option::none _ => (tree, code, fallback),
+        Option::some _ text =>
+            {
+                #let length = i32_sub span.end span.start;
+                #let (text, value) = neco-felis-compiler::builtins::long_literal text length;
+                string_free text;
+                #match value {
+                    Option::none _ =>
+                        (
+                            tree,
+                            code,
+                            Option::some Diagnostic (error_at ErrorKind::long_literal span.start)
+                        ),
+                    Option::some _ n => (tree, constant_wide code n, Option::none Diagnostic),
                 }
             },
     }

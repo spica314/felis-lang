@@ -6,6 +6,29 @@ Rust `core_ir::verify_owned`. It does not prove the Rust compiler correct.
 Cargo builds, compiler commands, standard-library builds, and normal Cargo tests
 never run Lean, Lake, or elan. They do not consume this project's generated files.
 
+## Maintenance priority
+
+Keep the existing proofs, pinned toolchain, executable comparisons and negative
+controls as the independent ownership specification. Fix proof or comparison
+regressions when the supported compiler path changes.
+
+Further abstract-only extensions are on hold. In particular, the scoped
+[`ReadFrame`](Ownership/ReadFrame.lean) machine below remains a specification
+experiment: it is not connected to native callback SSA or the heap CFG. Prioritize
+connecting the existing model to the implementation before adding more modeled
+operations, machines or proof layers.
+
+Resume an extension when it has a concrete implementation question and includes:
+
+- an explicit mapping to actual compiler IR, callback bodies or generated operations;
+- a comparison of the supported path with independently stated expectations;
+- negative controls that detect a deliberately broken mapping or implementation;
+- updated premises and trust boundaries that separate finite observations from proofs.
+
+A matching abstract example alone does not meet this boundary. Existing proof
+builds and correspondence checks below remain the regression commands; this
+policy does not require Lean in ordinary Cargo builds or expand any guarantee.
+
 ## Setup and explicit verification
 
 Install Lean **4.22.0**, with its matching Lake, using your organization's Lean
@@ -370,8 +393,8 @@ Keep the Lean specification and proofs after self-hosting, as an independent
 specification and comparison target for a self-hosted verifier. Moving proofs to
 Felis requires separate decisions about its logic, termination, universe rules,
 and trusted checker. This project neither implements Felis theorem checking nor
-translates Lean proof terms. Expand the model, premises, adapter, corpus, and
-public guarantees together when adding more operations.
+translates Lean proof terms. New operations must meet the maintenance boundary
+above and update the model, premises, adapter, corpus and public guarantees together.
 
 
 ## Finite aggregate resource extension

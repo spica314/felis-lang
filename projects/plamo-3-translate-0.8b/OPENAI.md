@@ -48,32 +48,50 @@ libraries and notices from pinned distroless cc-debian13 into scratch.
 NVIDIA CDI supplies the driver at runtime.
 
 ```sh
-make plamo-3-translate-0.8b
+./x plamo build
 ```
 
 [Prepare the pinned model files](README.md#prepare-the-model) before running.
-Mount the verified upstream directory containing `tokenizer.jsonl` and
-`model.safetensors` read-only. For the shared cache, resolve the link on the
-host as below. Absolute links inside `.local` do not resolve in the container.
-The UID mapping lets the non-root server read owner-only files.
-Select a GPU listed by `nvidia-ctk cdi list`.
+Start the server in the foreground with the default target language (English)
+and no source language hint:
+
+```sh
+./x plamo run
+```
+
+For English to Japanese on host port 8081:
+
+```sh
+./x plamo run --from en --to ja --port 8081
+```
+
+Use `./x plamo run --help` for all options. The default image is
+`localhost/plamo-openai:dev`. To use a separate tag, build with
+`TAG=demo ./x plamo build` and run with
+`./x plamo run --image localhost/plamo-openai:demo`.
+Select an NVIDIA CDI index from `nvidia-ctk cdi list` with `--gpu` (default 0).
+
+The wrapper publishes container port 8080 on `127.0.0.1:8080` by default.
+Only use `--host 0.0.0.0` after restricting access to the unauthenticated
+server. The wrapper resolves the two model files on the host so absolute
+links into the shared cache work. It does not download or replace files.
+The UID mapping lets the non-root server read owner-only files. Podman uses
+`--init` to forward signals so Ctrl+C stops the server. The temporary
+CUDA JIT cache is discarded when the container exits.
+
+The equivalent default Podman command is:
 
 ```sh
 project=projects/plamo-3-translate-0.8b
 weights=$(realpath -e "$project/.local/model.safetensors") || exit 1
-model_dir=$(dirname "$weights")
-podman run --rm -p 127.0.0.1:8080:8080 --device nvidia.com/gpu=0 \
+tokenizer=$(realpath -e "$project/.local/tokenizer.jsonl") || exit 1
+podman run --rm --init -p 127.0.0.1:8080:8080 --device nvidia.com/gpu=0 \
   --userns=keep-id:uid=65532,gid=65532 --read-only \
   --tmpfs /tmp:rw,nosuid,nodev,mode=1777 \
-  -v "$model_dir:/model:ro" \
-  localhost/plamo-openai:dev
+  -v "$weights:/model/model.safetensors:ro" \
+  -v "$tokenizer:/model/tokenizer.jsonl:ro" \
+  localhost/plamo-openai:dev en - 8080
 ```
-
-The example publishes the container port on host loopback. To accept remote
-connections on all host IPv4 interfaces, use `-p 0.0.0.0:8080:8080` after
-restricting access. The default arguments are `en - 8080`. For English to
-Japanese on host port 8081, use `-p 127.0.0.1:8081:8080` and `ja en 8080`.
-The temporary CUDA JIT cache is discarded when the container exits.
 
 ## Request format and limits
 

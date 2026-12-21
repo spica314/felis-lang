@@ -115,3 +115,32 @@
         _ => (tree, item),
     }
 }
+
+// The parser folds a tuple to the left, starting with a singleton.
+// Keep the indices so a pattern can bind each component by its own name.
+#pub #struct PairNodes : Type[0] {
+    #pub first : i32,
+    #pub second : i32,
+}
+#pub #fn pair_nodes : (tree : ParsedTerm) -> (tuple : TermNode) -> (ParsedTerm, Option PairNodes) {
+    #let (tree, left) = child tree tuple.left;
+    #match (tuple.kind, left, tuple.right) {
+        (TermKind::tuple, Option::some _ item, Option::some _ second) =>
+            #match (item.kind, item.left, item.right) {
+                (TermKind::tuple, Option::some _ first, Option::none _) =>
+                    (
+                        tree,
+                        Option::some
+                            PairNodes
+                            (
+                                PairNodes {
+                                    first = first,
+                                    second = second
+                                }
+                            )
+                    ),
+                _ => (tree, Option::none PairNodes),
+            },
+        _ => (tree, Option::none PairNodes),
+    }
+}

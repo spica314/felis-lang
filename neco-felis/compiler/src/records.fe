@@ -1,0 +1,194 @@
+// Struct declarations: scalar or record fields stored in file order.
+#use neco-felis-compiler::ast::child;
+#use neco-felis-compiler::ast::names_equal;
+#use neco-felis-compiler::ast::unwrapped;
+#use std_core::option::Option;
+#use std_core::primitive::bool::bool_not;
+#use std_core::primitive::i32::i32_add;
+#use std_core::primitive::i32::i32_eq;
+#use Vec;
+#use vec_free;
+#use vec_get;
+#use vec_len;
+#use std_felis_parser::ParsedTerm;
+#use std_felis_parser::TermKind;
+#use std_felis_parser::TermNode;
+
+#pub #struct Record : Type[0] {
+    #pub id : i32,
+    #pub declaration : TermNode,
+}
+
+#pub #fn find : (tree : ParsedTerm) -> (name : TermNode) -> (ParsedTerm, Option Record) {
+    #let (tree, root) = std_felis_parser::term_root tree;
+    #let (tree, file) = child tree root;
+    #let file = #match file {
+        Option::some _ file => file,
+        _ =>
+            {
+                #return (tree, Option::none Record);
+            },
+    };
+    #loop (tree : ParsedTerm = tree) (link : Option i32 = file.left) (id : i32 = 0i32) {
+        // Keep nominal type tags inside their range in state.scalar_id.
+        #if i32_eq id 1024i32 {
+            #break (tree, Option::none Record);
+        };
+        #let (tree, node) = child tree link;
+        #let node = #match node {
+            Option::some _ node => node,
+            _ =>
+                {
+                    #break (tree, Option::none Record);
+                },
+        };
+        #let (tree, item) = child tree node.right;
+        #let item = #match item {
+            Option::some _ item => item,
+            _ =>
+                {
+                    #break (tree, Option::none Record);
+                },
+        };
+        #let (tree, inner) = unwrapped tree item;
+        #let (tree, counted) = #match inner.kind {
+            TermKind::struct_item => (tree, true),
+            _ => (tree, false),
+        };
+        #if bool_not counted {
+            #continue tree node.left id;
+        };
+        #let (tree, declared) = neco-felis-compiler::enums::header_of tree inner;
+        #let declared = #match declared {
+            Option::some _ declared => declared,
+            _ =>
+                {
+                    #continue tree node.left (i32_add id 1i32);
+                },
+        };
+        #let (tree, same) = names_equal tree name.span declared.span;
+        #if same {
+            #break (
+                tree,
+                Option::some
+                    Record
+                    (
+                        Record {
+                            id = id,
+                            declaration = inner
+                        }
+                    )
+            );
+        };
+        #continue tree node.left (i32_add id 1i32);
+    }
+}
+
+#pub #fn declaration_at : (tree : ParsedTerm) -> (id : i32) -> (ParsedTerm, Option TermNode) {
+    #let (tree, root) = std_felis_parser::term_root tree;
+    #let (tree, file) = child tree root;
+    #let file = #match file {
+        Option::some _ file => file,
+        _ =>
+            {
+                #return (tree, Option::none TermNode);
+            },
+    };
+    #loop (tree : ParsedTerm = tree) (link : Option i32 = file.left) (at : i32 = 0i32) {
+        #let (tree, node) = child tree link;
+        #let node = #match node {
+            Option::some _ node => node,
+            _ =>
+                {
+                    #break (tree, Option::none TermNode);
+                },
+        };
+        #let (tree, item) = child tree node.right;
+        #let item = #match item {
+            Option::some _ item => item,
+            _ =>
+                {
+                    #break (tree, Option::none TermNode);
+                },
+        };
+        #let (tree, inner) = unwrapped tree item;
+        #match inner.kind {
+            TermKind::struct_item =>
+                {
+                    #if i32_eq at id {
+                        #break (tree, Option::some TermNode inner);
+                    };
+                    #continue tree node.left (i32_add at 1i32);
+                },
+            _ =>
+                {
+                    #continue tree node.left at;
+                },
+        }
+    }
+}
+
+#pub #fn field_count : (tree : ParsedTerm) -> (declaration : TermNode) -> (ParsedTerm, i32) {
+    #let (tree, order) = neco-felis-compiler::enums::members tree declaration;
+    #let (order, count) = vec_len i32 order;
+    vec_free i32 order;
+    (tree, count)
+}
+
+#pub #fn field_index : (tree : ParsedTerm) ->
+    (declaration : TermNode) ->
+    (name : TermNode) ->
+    (ParsedTerm, Option i32) {
+    #let (tree, order) = neco-felis-compiler::enums::members tree declaration;
+    #let (order, count) = vec_len i32 order;
+    #let (tree, order, found) = #loop
+        (tree : ParsedTerm = tree)
+        (order : Vec i32 = order)
+        (i : i32 = 0i32)
+    {
+        #if i32_eq i count {
+            #break (tree, order, Option::none i32);
+        };
+        #let (order, index) = vec_get i32 order i;
+        #let (tree, declared) = neco-felis-compiler::enums::member_name tree index;
+        #let declared = #match declared {
+            Option::some _ declared => declared,
+            _ =>
+                {
+                    #break (tree, order, Option::none i32);
+                },
+        };
+        #let (tree, same) = names_equal tree name.span declared.span;
+        #if same {
+            #break (tree, order, Option::some i32 i);
+        };
+        #continue tree order (i32_add i 1i32);
+    };
+    vec_free i32 order;
+    (tree, found)
+}
+
+#pub #fn field_type : (tree : ParsedTerm) ->
+    (declaration : TermNode) ->
+    (index : i32) ->
+    (ParsedTerm, Option TermNode) {
+    #let (tree, order) = neco-felis-compiler::enums::members tree declaration;
+    #let (order, count) = vec_len i32 order;
+    #let (tree, order, ty) = #loop
+        (tree : ParsedTerm = tree)
+        (order : Vec i32 = order)
+        (i : i32 = 0i32)
+    {
+        #if i32_eq i count {
+            #break (tree, order, Option::none TermNode);
+        };
+        #let (order, member) = vec_get i32 order i;
+        #if i32_eq i index {
+            #let (tree, ty) = neco-felis-compiler::enums::member_type tree member;
+            #break (tree, order, ty);
+        };
+        #continue tree order (i32_add i 1i32);
+    };
+    vec_free i32 order;
+    (tree, ty)
+}

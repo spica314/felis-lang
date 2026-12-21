@@ -155,7 +155,7 @@ corresponding declared results. A call to `Counter::increment s` returns
 flag the second field is the input state and the caller must omit the
 transition. With a true flag an unchanged successor is an enabled self-loop.
 
-The [finite-state checker](../../../../projects/finite-model-checking/README.md)
+The [finite-state checker](https://github.com/spica314/felis-lang/blob/main/projects/finite-model-checking/README.md)
 shows how to adapt these calls to `Model` callbacks. The adapter chooses
 candidate order and provides state equality. `Option` and recoverable
 evaluation errors belong to the adapter's library interface. A trap or

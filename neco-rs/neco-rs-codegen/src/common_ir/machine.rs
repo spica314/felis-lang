@@ -166,18 +166,31 @@ pub(super) fn binary_with_accumulator(
     code: &mut Vec<u8>,
 ) {
     let wide = matches!(other.kind, Scalar::I64 | Scalar::U64);
-    if accumulator_is_lhs {
-        let opcode: &[u8] = if wide {
-            &[0x48, 0x8b, 0x8d]
-        } else {
-            &[0x8b, 0x8d]
-        };
-        memory(opcode, other.offset, code); // Keep the left operand in (r)ax.
+    if accumulator_is_lhs || op != c::BinaryOp::Sub {
+        // ADD/MUL/XOR commute. Keep either producer in (r)ax and let the
+        // instruction read the other operand directly from its frame slot.
+        integer_binary_memory(op, other, code);
     } else {
+        // Subtraction must retain other - accumulator, not reverse its operands.
         code.extend_from_slice(&[0x48, 0x89, 0xc1]);
         load(other, code);
+        integer_binary(op, wide, code);
     }
-    integer_binary(op, wide, code);
+}
+
+fn integer_binary_memory(op: c::BinaryOp, rhs: Slot, code: &mut Vec<u8>) {
+    use c::BinaryOp::*;
+    if matches!(rhs.kind, Scalar::I64 | Scalar::U64) {
+        code.push(0x48);
+    }
+    let opcode: &[u8] = match op {
+        Add => &[0x03, 0x85],
+        Sub => &[0x2b, 0x85],
+        Mul => &[0x0f, 0xaf, 0x85],
+        Xor => &[0x33, 0x85],
+        _ => unreachable!("frame operand arithmetic"),
+    };
+    memory(opcode, rhs.offset, code);
 }
 
 fn integer_binary(op: c::BinaryOp, wide: bool, code: &mut Vec<u8>) {
@@ -210,6 +223,15 @@ pub(super) fn binary(op: c::BinaryOp, lhs: Slot, rhs: Slot, code: &mut Vec<u8>) 
         };
         code.extend_from_slice(&[0xf3, 0x0f, opcode, 0xc1]);
         float_bits(code);
+        return;
+    }
+    if matches!(
+        lhs.kind,
+        Scalar::I32 | Scalar::U32 | Scalar::I64 | Scalar::U64
+    ) && register_arithmetic(op)
+    {
+        load(lhs, code);
+        integer_binary_memory(op, rhs, code);
         return;
     }
     load(rhs, code);

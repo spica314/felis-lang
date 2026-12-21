@@ -76,6 +76,14 @@ local regions use contiguous qword storage per scalar leaf, with a distinct
 address even for an empty value. This internal layout is not an external ABI.
 The verifier's existing provenance limitations described below still apply.
 
+Integer add/subtract/multiply/xor at 32 and 64 bits can use a frame-memory
+operand directly. Adjacent arithmetic results with exactly one use can remain
+in EAX/RAX; subtraction preserves operand order. Other widths and operations
+retain the ordinary materialized path. These emission choices do not change
+IR, stack layouts, ownership operations or trap ordering. See the
+[CPU benchmark notes](../tests/cpu-runtime-benchmarks/README.md#frame-source-integer-arithmetic)
+for their measured tradeoff and native regressions.
+
 The backend emits scalar machine instructions directly from typed SSA operands.
 It has no dependency on `ir::LoweredProgram`, the old operation or expression
 trees, AST values, or `effect::Value`. The frame prologue, jump patching, ELF

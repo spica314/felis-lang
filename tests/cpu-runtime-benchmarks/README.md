@@ -274,3 +274,28 @@ In a separate CPU8 interval, median compiler wall time was 1.554 to 1.533
 seconds for scalar and 1.561 to 1.537 seconds for matrix. Peak RSS differed
 by less than 0.1 MiB in both cases. Executable PT_LOAD sizes were 5180 bytes
 for scalar in both builds and 12175 to 12061 bytes for matrix.
+
+## Frame-source integer arithmetic
+
+For i32/u32/i64/u64 add, subtract, multiply and xor, the CPU emitter reads the
+right operand directly from its frame slot. It removes the separate load and
+register transfer. An adjacent single-use result can remain in EAX/RAX; when
+that result is the right operand of subtraction, the emitter retains the
+order-preserving register path. Narrow arithmetic, floating point, shifts,
+division and remainder retain their previous paths. Stack layout, trap points,
+edge copies and ownership operations are unchanged.
+
+`frame_memory_arithmetic_preserves_width_order_chains_and_shared_values` runs
+320 native cases against Rust wrapping-arithmetic references, covering four
+integer widths/signedness combinations, operand orders, chains and extra uses.
+The benchmark inventory hashes the split compiler's Rust source tree, including
+the driver and codegen submodules, instead of a removed monolithic source file.
+
+On a virtualized Intel Xeon Icelake environment, with runtime children pinned to
+CPU2 and preparation to CPU0, seven alternating before/after rounds at the
+unchanged default inputs reduced the matrix median by 4.10%, while increasing
+the scalar median by 3.39%. Executable PT_LOAD bytes changed from 5180 to 5110
+for scalar and 12061 to 11864 for matrix. These are whole-process timings on one
+environment; unrelated host load was uncontrolled. This change trades a small
+scalar regression for lower matrix cost and smaller executables, and does not
+establish a general CPU speedup.

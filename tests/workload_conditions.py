@@ -61,7 +61,7 @@ def validate(value, started=None, finished=None):
 
 
 def capture(value, started, finished):
-    """Check live sample bytes once; budget import uses immutable stored hashes."""
+    """Check the recorded sample bytes before attaching completed observations."""
     validate(value, started, finished)
     if value['classification'] != 'unknown':
         if utc(value['observed_end']) > datetime.now(timezone.utc):
@@ -87,7 +87,7 @@ def main():
     import json
     import os
     import uuid
-    from full_test_budget import load, digest, report_values
+    from full_test_report import load, digest, report_values
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--report', type=Path, required=True)
     p.add_argument('--evidence', type=Path, required=True)
@@ -102,9 +102,9 @@ def main():
     report['workload'] = evidence
     # Annotations for the original load condition cannot be inherited.
     for row in report['statistics'].values():
-        row['within_budget'] = None
-    report['runner_within_budget'] = None
-    report['budget_comparison'] = 'requires main evaluator review of attached load condition'
+        row.pop('within_budget', None)
+    for key in ('runner_within_budget', 'budget_comparison', 'budget_snapshot', 'budgets'):
+        report.pop(key, None)
     body = json.dumps(report, indent=2, allow_nan=False) + '\n'
     with a.output.open('x') as f:
         f.write(body)

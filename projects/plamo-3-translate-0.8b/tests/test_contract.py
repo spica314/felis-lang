@@ -1,12 +1,11 @@
 """Model-free offline positive/rejection coverage. Run with Python 3.11+."""
 import copy
 import hashlib
-import io
 import json
-import os
 import re
 from pathlib import Path
 import struct
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -14,7 +13,6 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
 import contract_tools as c
-import source_files as s
 from pfml3 import build_prompt
 from tokenizer_oracle import TokenizerOracle
 
@@ -132,129 +130,12 @@ class TensorTests(unittest.TestCase):
 
 
 class SourceTests(unittest.TestCase):
-    def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name)
-        self.stage, self.cache, self.local = [self.root / n for n in ('stage', 'cache', 'local')]
-        self.entries = {}
-        for name, data in [('a.json', b'abc'), ('LICENSE/en', b'license')]:
-            p = self.stage / name
-            p.parent.mkdir(parents=True, exist_ok=True)
-            p.write_bytes(data)
-            self.entries[name] = {'size_bytes':len(data), 'sha256':hashlib.sha256(data).hexdigest(), 'url':'unused'}
-        self.pins = patch.object(s, 'pins', return_value={'files':self.entries})
-        self.pins.start()
-        self.addCleanup(self.pins.stop)
-        self.network = patch('urllib.request.urlopen', side_effect=AssertionError('offline network call'))
-        self.network.start()
-        self.addCleanup(self.network.stop)
-
-    def publish(self):
-        s.publish(self.stage, self.cache)
-
-    def test_publish_restore_and_reuse(self):
-        self.publish()
-        self.publish()
-        s.restore(self.cache, self.local)
-        s.restore(self.cache, self.local)
-        for name in self.entries:
-            p = self.local / name
-            self.assertTrue(p.is_symlink())
-            self.assertEqual(os.readlink(p), str(self.cache / name))
-        self.assertFalse(self.local.is_symlink())
-        self.assertFalse((self.local / 'LICENSE').is_symlink())
-        s.fetch(self.stage)  # Complete verified staging is reusable without network.
-
-    def test_fetch_download_and_reuse(self):
-        empty = self.root / 'download'
-        data = {'a.json':b'abc', 'LICENSE/en':b'license'}
-        entries = {name:{**entry, 'url':name} for name,entry in self.entries.items()}
-        with patch.object(s, 'pins', return_value={'files':entries}), patch('urllib.request.urlopen', side_effect=lambda url,timeout: io.BytesIO(data[url])) as network:
-            s.fetch(empty)
-            self.assertEqual(network.call_count, 2)
-            s.fetch(empty)
-            self.assertEqual(network.call_count, 2)
-        for name, content in data.items():
-            self.assertEqual((empty/name).read_bytes(), content)
-        self.assertEqual(sorted(p.name for p in empty.iterdir()), ['LICENSE','a.json'])
-
-    def test_fetch_rejects_corrupt_download_and_cleans_temporary(self):
-        empty = self.root / 'download'
-        with patch('urllib.request.urlopen', return_value=io.BytesIO(b'bad')):
-            with self.assertRaises(ValueError):
-                s.fetch(empty)
-        self.assertEqual(list(empty.iterdir()), [])
-
-    def test_corrupt_existing_cache_no_publication(self):
-        self.cache.mkdir()
-        (self.cache / 'a.json').write_bytes(b'bad')
-        with self.assertRaises(ValueError):
-            self.publish()
-        self.assertFalse((self.cache / 'LICENSE').exists())
-        self.assertEqual((self.cache / 'a.json').read_bytes(), b'bad')
-
-    def test_invalid_stage_no_cache(self):
-        (self.stage / 'LICENSE/en').write_bytes(b'broken')
-        with self.assertRaises(ValueError):
-            self.publish()
-        self.assertFalse(self.cache.exists())
-
-    def test_source_symlink_and_directory_rejected(self):
-        p = self.stage / 'a.json'
-        p.unlink()
-        p.symlink_to(self.stage / 'LICENSE/en')
-        with self.assertRaises(ValueError):
-            self.publish()
-        p.unlink()
-        p.mkdir()
-        with self.assertRaises(ValueError):
-            s.fetch(self.stage)
-        self.assertFalse(self.cache.exists())
-
-    def test_conflicts_preflight_all_before_links(self):
-        self.publish()
-        for kind in ('file', 'directory', 'relative', 'dangling', 'wrong'):
-            local = self.root / kind
-            occupied = local / 'LICENSE/en'
-            occupied.parent.mkdir(parents=True)
-            if kind == 'file': occupied.write_bytes(b'keep')
-            elif kind == 'directory': occupied.mkdir()
-            elif kind == 'relative': occupied.symlink_to('../../cache/LICENSE/en')
-            elif kind == 'dangling': occupied.symlink_to('/missing/plamo')
-            else: occupied.symlink_to(self.cache / 'a.json')
-            with self.assertRaises(ValueError):
-                s.restore(self.cache, local)
-            self.assertFalse(os.path.lexists(local / 'a.json'))
-            self.assertTrue(os.path.lexists(occupied))
-
-    def test_missing_cache_no_local_mutation(self):
-        with self.assertRaises(FileNotFoundError):
-            s.restore(self.cache, self.local)
-        self.assertFalse(self.local.exists())
-
-    def test_corrupt_cache_no_local_mutation(self):
-        self.publish()
-        (self.cache / 'LICENSE/en').write_bytes(b'changed')
-        with self.assertRaises(ValueError):
-            s.restore(self.cache, self.local)
-        self.assertFalse(self.local.exists())
-
-    def test_symlink_ancestors_rejected(self):
-        self.publish()
-        alias = self.root / 'alias'
-        alias.symlink_to(self.cache, target_is_directory=True)
-        with self.assertRaises(ValueError):
-            s.restore(alias, self.local)
-        self.local.symlink_to(self.cache, target_is_directory=True)
-        with self.assertRaises(ValueError):
-            s.restore(self.cache, self.local)
-        self.local.unlink()
-        self.local.mkdir()
-        (self.local / 'LICENSE').symlink_to(self.cache / 'LICENSE', target_is_directory=True)
-        with self.assertRaises(ValueError):
-            s.restore(self.cache, self.local)
-        self.assertFalse(os.path.lexists(self.local / 'a.json'))
+    def test_shell_acquisition_reuse_and_no_replace_rejections(self):
+        result = subprocess.run(
+            ['bash', str(c.ROOT / 'tests/test_model.sh')],
+            capture_output=True, text=True, timeout=120,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
 class PromptTests(unittest.TestCase):

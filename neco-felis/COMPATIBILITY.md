@@ -1,5 +1,10 @@
 # neco-felis comparison ledger
 
+Current bootstrap instructions use the toolchain selected in the
+[public root](../rust-toolchain.toml), currently Rust 1.100.1. The versions,
+binary hashes and timings below describe historical fixed comparisons; use
+their recorded source revision and Rust 1.99.1 when reproducing those results.
+
 ## Baseline
 
 The earlier owned-declaration comparison used [`neco-rs`](../neco-rs/README.md) built
@@ -135,6 +140,116 @@ Loop labels resolve forward breaks and backward continues. The emitter
 updates parameter slots in place and removes body locals before restarting.
 Tests cover swapping parameters, nested loops, a long-running counter,
 initialization scope, boolean results and inconsistent argument or break types.
+
+## Terminating branches
+
+A loop body can end with `#match` or `#if` instead of a literal transfer.
+The checker accepts it only when every arm returns, breaks or continues, so
+the statements before the branch run and no path falls through the body.
+Nested branches, early returns, prefix bindings and mixed break/continue
+arms are compared with the native compiler. The checker is syntactic:
+it still rejects a value arm that no run reaches, which the native compiler
+accepts.
+
+## Unsigned 64-bit words
+
+Stage 1 accepts `u64` literals in decimal or `0x` notation and the
+arithmetic, bitwise, shift and comparison operations from
+`std_core::primitive::u64`. A literal is stored as eight little-endian
+bytes in the read-only segment and loaded with one instruction. Values
+wrap to 64 bits, shift counts use the low six bits, and comparisons use
+the unsigned condition codes. `u64_from_i32` sign-extends,
+`i32_from_u64` keeps the low 32 bits, and the byte conversions truncate
+or extend. Division or remainder by zero writes nothing and exits with
+status 101, which is the native compiler's panic path.
+
+The runner compares literals at both ends of the range, wrapping
+arithmetic, masked shifts, unsigned ordering, conversions and the
+division traps with the native compiler. Negative or out-of-range
+literals, mixed operand types and annotated mismatches are rejected.
+`Option u64`, `i64`, `u32` and the remaining conversions stay outside
+this subset; a space between the digits and a suffix is also rejected.
+
+## Enums
+
+Each `#type` declaration receives a file-order id and each member a tag.
+A nullary constructor compiles to a tag constant, and a payload
+constructor shifts its scalar argument into the high 32 bits and adds the
+tag. `#match` duplicates the scrutinee, truncates it to the low 32 bits
+for the tag test and extracts a bound payload with a 63-bit shift, so arm
+locals keep their stack slots. `Option` of an enum keeps its presence bit
+at bit 63, which preserves payload bits below it.
+
+The runner compares parameters and results, loop parameters, shadowing,
+annotations, `bool`, `StaticBytes` and `Option` arm values, nested
+matches, out-of-order arms, payload constructors of `i32`, `u8` and `bool`
+values (including negative and zero payloads), payload wildcards and
+`Option` of a payload-bearing enum with the native compiler. Missing,
+duplicate, unknown, wrong-type and arity-mismatched arms are rejected, as
+is matching a value that is not an enum.
+
+A deterministic generator builds 40 enum programs with random member
+kinds, arm order, wildcards, payload values and optional wrappers, and
+compares the generated binaries with the native compiler. The runner also
+compiles the compiler's own `limits.cost`,
+`state.scalar_id`, `state.scalar_at`, `state.optional`, `state.payload`
+and `ir.decode` against the real `TermKind`, `Scalar` and `Instruction`
+declarations.
+Payload arguments are limited to one scalar that fits in 32 bits; 64-bit
+payloads, struct payloads and optionals with more than one payload remain
+outside the subset. Option of an enum assumes its id fits below bit 63.
+
+## Structs
+
+Stage 1 accepts `#struct` items with at most 16 fields, builds literals
+with `alloc` and `store_field`, and reads fields with `load_field`. A
+value is one slot holding a pointer into a 64 MiB arena created with
+`mmap` at program start; a program using neither structs nor pairs keeps the
+previous code layout and immediate-exit form. Field order in a literal
+is free, every field must appear exactly once, and nested structs,
+enum-typed fields and `Option` of a struct use the same one-slot
+representation.
+
+The runner compares literals, field access, shadowing, parameters,
+returns, nested structs and `Option` of a struct with the native
+compiler, and rejects unknown, missing, duplicate or mismatched fields,
+field access on non-structs, and declarations above 16 fields. It also
+compiles the compiler's own `state.error_at` with the real `Diagnostic`
+and `ErrorKind` declarations. The parser's `span_through` decomposes two
+real `Span` values and constructs a third. The driver passes that span
+to `patterns.wildcard` inside the parser's `TermNode` and checks the end
+offset with a nested pattern. Drops and arena reuse remain open.
+
+## Pair values and patterns
+
+The two fields of a pair occupy an arena block. Helpers pass and return
+one pointer. A pair type records two ordered 12-bit component tags.
+Enum IDs 0–1007 and struct IDs 0–1023 fit their respective tag ranges.
+A pair or an optional pair needs a larger tag, so each local keeps its
+AST index and type in separate entries. Direct nesting of pairs and
+tuples with other arities remain unsupported.
+
+The runner compiles `elf.binary` and `elf.width` with the real `Instruction`
+declaration. It checks the 64-bit remainder encoding and the sizes of
+three instructions, covering a pair return, a wildcard arm and a payload
+constructor. Additional cases cover annotated bindings, shadowing,
+wildcards, nested patterns, loop and branch scope, and both variants
+of `Option (A, B)`. The checker rejects duplicate names within a pattern,
+wrong arity, mismatched components and enum payloads that would truncate
+an arena pointer. Field initializers may create locals while the address
+of the enclosing value is still on the stack.
+
+The runner also checks 14 nested pair calls, 10 nested round trips
+through `u8`, and five nested loops. During development, the first
+implementation exhausted an 8 MiB stack on an existing nested loop.
+Keeping expression dispatch in a tail match lets stage 0 emit calls
+instead of expanding each expression kind in recursive callers. Loop
+bodies always transfer control, so they use the terminating statement
+path directly. On Linux x86-64, a stage-0 build with a source map
+took about 208 seconds including 138 seconds for `ssa-emission`.
+This measurement depends on the host and compiler version. The tests
+cover the specified depths and do not establish a stack bound for all
+inputs allowed by the parser.
 
 ## Covered behavior
 

@@ -3,6 +3,11 @@
 Explicit development tool; no instrumentation in the compiler or standard library.
 Only syscalls made from executable ELF segments belong to the measured program.
 """
+
+from pathlib import Path as _Path
+import sys as _sys
+_sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))
+from ptrace_support import LIBC, Registers, trace
 import ctypes
 import os
 import platform
@@ -14,21 +19,6 @@ from pathlib import Path
 
 BEGIN = b"FELIS:BEGIN\n"
 END = b"FELIS:END\n"
-LIBC = ctypes.CDLL(None, use_errno=True)
-LIBC.ptrace.restype = ctypes.c_long
-
-
-class Registers(ctypes.Structure):
-    _fields_ = [(n, ctypes.c_ulonglong) for n in (
-        "r15 r14 r13 r12 rbp rbx r11 r10 r9 r8 rax rcx rdx rsi rdi "
-        "orig_rax rip cs eflags rsp ss fs_base gs_base ds es fs gs").split()]
-
-
-def trace(request, pid, address=0, data=0):
-    result = LIBC.ptrace(request, pid, ctypes.c_void_p(address), data)
-    if result == -1:
-        raise OSError(ctypes.get_errno(), "ptrace")
-    return result
 
 
 def code_ranges(binary):

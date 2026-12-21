@@ -46,6 +46,7 @@
         ErrorKind::type_mismatch => print_error "neco-felis: scalar type mismatch at byte ",
         ErrorKind::unknown_local => print_error "neco-felis: unknown local at byte ",
         ErrorKind::byte_literal => print_error "neco-felis: invalid u8 literal at byte ",
+        ErrorKind::long_literal => print_error "neco-felis: invalid u64 literal at byte ",
         ErrorKind::exit_literal =>
             print_error "neco-felis: expected a signed decimal i32 exit status at byte ",
     };
