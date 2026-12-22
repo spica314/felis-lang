@@ -1,3 +1,4 @@
+#use std_core::ptx::max_f32;
 #use std_core::primitive::f32::f32;
 #use std_core::primitive::i32::i32;
 #use std_core::ptx::lane_id;
@@ -410,7 +411,7 @@
     (DeviceView f32, DeviceView f32)
     #with PTX
 {
-    #let scratch <- shared_f32 128i32;
+    #let scratch <- shared_f32 256i32;
     #let (partial, out, scratch) <- plamo-math::inference_ptx::context_tile_merge_width
         partial
         out
@@ -943,13 +944,15 @@
     (history : SharedView f32) ->
     (query_cache : SharedView i32) ->
     (fast : bool) ->
+    (query_start : i32) ->
     (DeviceView f32, DeviceView f32, DeviceView f32, SharedView f32, SharedView f32, SharedView i32)
     #with PTX
 {
     #let width = #if fast { 128i32 } #else { 64i32 };
     #let group = i32_div ctaid_x 4i32;
     #let head = i32_mul (i32_mod ctaid_x 4i32) 4i32;
-    #let start = i32_mul group 4i32;
+    #let local = i32_mul group 4i32;
+    #let start = i32_add query_start local;
     #let stride = i32_add width 2i32;
     #let tiles = i32_add (i32_div start width) 1i32;
     #let (q, k, out, s, history, query_cache) <- #if i32_lt start count {
@@ -1182,6 +1185,8 @@
         #let (history, mass0) <- shared_get history (i32_add g 16i32);
         #let (history, mass1) <- shared_get history (i32_add g 24i32);
         #let col = i32_add (i32_mul warp 32i32) t;
+        #let start = local;
+        #let count = i32_sub count query_start;
         #let out <- #if fast {
             #let out <- online_output_half out start head g count col v0 mass0 mass1;
             #let out <- online_output_half out start head g count (i32_add col 8i32) v1 mass0 mass1;
@@ -1204,7 +1209,7 @@
         };
         (q, k, out, s, history, query_cache)
     } #else {
-        #let out <- #if fast { zero_half_outputs out start head } #else { out };
+        #let out <- #if fast { zero_half_outputs out local head } #else { out };
         (q, k, out, s, history, query_cache)
     };
     (q, k, out, s, history, query_cache)
@@ -1225,7 +1230,16 @@
     #let s <- shared_f32 1056i32;
     #let history <- shared_f32 64i32;
     #let queries <- shared_i32 2048i32;
-    #let (q, k, out, s, history, queries) <- prefill_tile q k out count s history queries false;
+    #let (q, k, out, s, history, queries) <- prefill_tile
+        q
+        k
+        out
+        count
+        s
+        history
+        queries
+        false
+        0i32;
     #let _ <- shared_end s;
     #let _ <- shared_end history;
     #let _ <- shared_end queries;
@@ -1237,13 +1251,23 @@
     (k : DeviceView f32) ->
     (out : DeviceView f32) ->
     (count : i32) ->
+    (query_start : i32) ->
     (DeviceView f32, DeviceView f32, DeviceView f32)
     #with PTX
 {
     #let s <- shared_f32 2080i32;
     #let history <- shared_f32 64i32;
     #let queries <- shared_i32 1024i32;
-    #let (q, k, out, s, history, queries) <- prefill_tile q k out count s history queries true;
+    #let (q, k, out, s, history, queries) <- prefill_tile
+        q
+        k
+        out
+        count
+        s
+        history
+        queries
+        true
+        query_start;
     #let _ <- shared_end s;
     #let _ <- shared_end history;
     #let _ <- shared_end queries;
@@ -1264,22 +1288,25 @@
 // contexts and logits. The compensated path keeps its original grouping.
 #type_alias WarpAcc = (f32, f32, f32, f32);
 
-#fn warp_attn_word : (view : DeviceView f32) -> (at : i32) -> (DeviceView f32, u32) #with PTX {
-    #let (view, value) <- device_get view at;
-    (view, u32_from_i32 (i32_bits_from_f32 value))
-}
-
-#fn warp_attn_q : (q : DeviceView f32) ->
-    (at_top : i32) ->
-    (at_bottom : i32) ->
-    (DeviceView f32, (u32, u32, u32, u32))
+// This path has only one value component. Avoid the compensated
+// path's addition of a zero residual for every output channel.
+#fn warp_combine : (old : WarpAcc) ->
+    (tile : WarpAcc) ->
+    (a0 : f32) ->
+    (a1 : f32) ->
+    (b0 : f32) ->
+    (b1 : f32) ->
+    WarpAcc
     #with PTX
 {
-    #let (q, a) <- warp_attn_word q at_top;
-    #let (q, b) <- warp_attn_word q at_bottom;
-    #let (q, c) <- warp_attn_word q (i32_add at_top 4i32);
-    #let (q, d) <- warp_attn_word q (i32_add at_bottom 4i32);
-    (q, (a, b, c, d))
+    #let (a, b, c, d) = old;
+    #let (x, y, z, w) = tile;
+    (
+        f32_add (f32_mul a a0) (f32_mul b0 x),
+        f32_add (f32_mul b a0) (f32_mul b0 y),
+        f32_add (f32_mul c a1) (f32_mul b1 z),
+        f32_add (f32_mul d a1) (f32_mul b1 w)
+    )
 }
 
 #fn warp_attn_score : (score : f32) -> (key : i32) -> (query : i32) -> (window : i32) -> f32
@@ -1291,6 +1318,11 @@
     } #else { neg }
 }
 
+#fn warp_scale : (v : WarpAcc) -> WarpAcc #with PTX {
+    #let (a, b, c, d) = v;
+    #let scale = 0.08838834764831845f32;
+    (f32_mul a scale, f32_mul b scale, f32_mul c scale, f32_mul d scale)
+}
 #fn warp_attn_mask : (v : WarpAcc) ->
     (key : i32) ->
     (top : i32) ->
@@ -1309,16 +1341,17 @@
     )
 }
 
+// Warp-owned prefill reduces finite scores and the finite mask sentinel.
 #fn warp_attn_max_local : (v : WarpAcc) -> (top : f32) -> (bottom : f32) -> (f32, f32) #with PTX {
     #let (a, b, c, d) = v;
-    (prefix_max top (prefix_max a b), prefix_max bottom (prefix_max c d))
+    (max_f32 top (max_f32 a b), max_f32 bottom (max_f32 c d))
 }
 
 #fn warp_attn_local_max : (x : f32) -> f32 #with PTX {
     #let a <- warp_shuffle_xor_f32 x 1i32;
-    #let x = prefix_max a x;
+    #let x = max_f32 a x;
     #let b <- warp_shuffle_xor_f32 x 2i32;
-    prefix_max b x
+    max_f32 b x
 }
 
 #fn warp_attn_local_sum : (x : f32) -> f32 #with PTX {
@@ -1339,6 +1372,17 @@
     #let first <- pack_f16x2 a b;
     #let second <- pack_f16x2 c d;
     (first, second, f32_add a b, f32_add c d)
+}
+
+// Four consecutive words per row, grouped by 32 rows for output MMA.
+#fn output_word : (row : i32) -> (base : i32) -> (col : i32) -> i32 #with PTX {
+    #let tile = i32_shr row 5i32;
+    #let local = i32_sub row (i32_mul tile 32i32);
+    #let group = i32_shr col 2i32;
+    #let lane = i32_sub col (i32_mul group 4i32);
+    i32_add
+        (i32_add (i32_mul tile 32768i32) (i32_mul base 32i32))
+        (i32_add (i32_mul group 128i32) (i32_add (i32_mul local 4i32) lane))
 }
 
 #fn warp_attn_write : (out : DeviceView f32) ->
@@ -1362,102 +1406,140 @@
     };
     #let out <- device_set
         out
-        (i32_add (i32_add (i32_mul row0 1024i32) base) col)
+        (output_word row0 base col)
         (f32_from_bits_i32 (i32_from_u32 top));
     device_set
         out
-        (i32_add (i32_add (i32_mul row1 1024i32) base) col)
+        (output_word row1 base col)
         (f32_from_bits_i32 (i32_from_u32 bottom))
-}
-
-#fn warp_pair_p : (s : SharedView f32) -> (at : i32) -> (SharedView f32, (u32, u32, u32, u32))
-    #with PTX
-{
-    #let (s, a) <- probability_pair_half s at;
-    #let (s, b) <- probability_pair_half s (i32_add at 32i32);
-    #let (s, c) <- probability_pair_half s (i32_add at 64i32);
-    #let (s, d) <- probability_pair_half s (i32_add at 96i32);
-    (s, (a, b, c, d))
 }
 
 #use std_core::primitive::i32::i32_shr;
 
-#fn warp_pair_words : (k : DeviceView f32) ->
-    (base : i32) ->
-    (stride : i32) ->
-    (DeviceView f32, (u32, u32))
+#use std_core::ptx::device_get_v4;
+
+// Each lane reads two Q/K depth fragments or four V channel fragments.
+#fn warp_quad : (k : DeviceView f32) -> (base : i32) -> (DeviceView f32, (u32, u32, u32, u32))
     #with PTX
 {
-    #let (k, a) <- warp_attn_word k base;
-    #let (k, b) <- warp_attn_word k (i32_add base stride);
-    (k, (a, b))
+    #let (k, (a, b, c, d)) <- device_get_v4 k base;
+    (
+        k,
+        (
+            u32_from_i32 (i32_bits_from_f32 a),
+            u32_from_i32 (i32_bits_from_f32 b),
+            u32_from_i32 (i32_bits_from_f32 c),
+            u32_from_i32 (i32_bits_from_f32 d)
+        )
+    )
+}
+#type_alias WarpQuad = (WarpAcc, WarpAcc, WarpAcc, WarpAcc);
+#use std_core::ptx::shared_ldmatrix_x4;
+#use std_core::ptx::copy_to_shared_v4_async;
+#use std_core::ptx::block_barrier_wait_async;
+// A plane is eight groups of either K (offset 0) or V (offset 512).
+#fn stage_plane : (k : DeviceView f32) ->
+    (stage : SharedView i32) ->
+    (offset : i32) ->
+    (plane : i32) ->
+    (DeviceView f32, SharedView i32)
+    #with PTX
+{
+    #let base = i32_mul offset 128i32;
+    #let start = i32_add plane (i32_mul tid_x 4i32);
+    #let word = i32_add start 0i32;
+    #let (k, stage) <- copy_to_shared_v4_async k (i32_add base word) stage word;
+    #let word = i32_add start 1024i32;
+    #let (k, stage) <- copy_to_shared_v4_async k (i32_add base word) stage word;
+    #let word = i32_add start 2048i32;
+    #let (k, stage) <- copy_to_shared_v4_async k (i32_add base word) stage word;
+    #let word = i32_add start 3072i32;
+    #let (k, stage) <- copy_to_shared_v4_async k (i32_add base word) stage word;
+    #let word = i32_add start 4096i32;
+    #let (k, stage) <- copy_to_shared_v4_async k (i32_add base word) stage word;
+    #let word = i32_add start 5120i32;
+    #let (k, stage) <- copy_to_shared_v4_async k (i32_add base word) stage word;
+    #let word = i32_add start 6144i32;
+    #let (k, stage) <- copy_to_shared_v4_async k (i32_add base word) stage word;
+    #let word = i32_add start 7168i32;
+    #let (k, stage) <- copy_to_shared_v4_async k (i32_add base word) stage word;
+    (k, stage)
 }
 
-#fn warp_pair_pv : (k : DeviceView f32) ->
+#fn warp_pv_step : (k : SharedView i32) ->
     (p : (u32, u32, u32, u32)) ->
     (row0 : i32) ->
     (row1 : i32) ->
     (channel : i32) ->
-    (c : WarpAcc) ->
-    (DeviceView f32, WarpAcc)
+    (acc : WarpQuad) ->
+    (SharedView i32, WarpQuad)
     #with PTX
 {
-    #let (k, a) <- warp_attn_word k (i32_add row0 channel);
-    #let (k, b) <- warp_attn_word k (i32_add row1 channel);
-    #let c <- mma_f16 p (a, b) c;
-    (k, c)
+    #let (c0, c1, c2, c3) = acc;
+    #let (k, (a0, a1, a2, a3)) <- shared_ldmatrix_x4 k (i32_add row0 channel);
+    #let (k, (b0, b1, b2, b3)) <- shared_ldmatrix_x4 k (i32_add row1 channel);
+    #let c0 <- mma_f16 p (a0, b0) c0;
+    #let c1 <- mma_f16 p (a1, b1) c1;
+    #let c2 <- mma_f16 p (a2, b2) c2;
+    #let c3 <- mma_f16 p (a3, b3) c3;
+    (k, (c0, c1, c2, c3))
 }
 
-// Score all 64 keys in the producer warp. The eight fixed depth steps are
-// explicit so both warp roles can be proven to rejoin at the CTA barrier.
+// Score 64 keys in four pairs of depth steps.
 #type_alias WarpScores = (WarpAcc, WarpAcc, WarpAcc, WarpAcc, WarpAcc, WarpAcc, WarpAcc, WarpAcc);
 #type_alias WarpKeyRows = (i32, i32, i32, i32, i32, i32, i32, i32);
-#fn warp_pair_qk_step : (q : DeviceView f32) ->
-    (k : DeviceView f32) ->
+#use std_core::primitive::u32::u32;
+#type_alias QueryDepth = ((u32, u32, u32, u32), (u32, u32, u32, u32));
+
+#fn load_query_depth : (q : DeviceView f32) ->
     (q0 : i32) ->
     (q1 : i32) ->
-    (word : i32) ->
-    (rows : WarpKeyRows) ->
-    (scores : WarpScores) ->
-    (DeviceView f32, DeviceView f32, WarpScores)
+    (at : i32) ->
+    (DeviceView f32, QueryDepth)
     #with PTX
 {
-    #let (k0, k1, k2, k3, k4, k5, k6, k7) = rows;
-    #let (s0, s1, s2, s3, s4, s5, s6, s7) = scores;
-    #let (q, a) <- warp_attn_q q (i32_add q0 word) (i32_add q1 word);
-    #let (k, b) <- warp_pair_words k (i32_add k0 word) 4i32;
-    #let s0 <- mma_f16 a b s0;
-    #let (k, b) <- warp_pair_words k (i32_add k1 word) 4i32;
-    #let s1 <- mma_f16 a b s1;
-    #let (k, b) <- warp_pair_words k (i32_add k2 word) 4i32;
-    #let s2 <- mma_f16 a b s2;
-    #let (k, b) <- warp_pair_words k (i32_add k3 word) 4i32;
-    #let s3 <- mma_f16 a b s3;
-    #let (k, b) <- warp_pair_words k (i32_add k4 word) 4i32;
-    #let s4 <- mma_f16 a b s4;
-    #let (k, b) <- warp_pair_words k (i32_add k5 word) 4i32;
-    #let s5 <- mma_f16 a b s5;
-    #let (k, b) <- warp_pair_words k (i32_add k6 word) 4i32;
-    #let s6 <- mma_f16 a b s6;
-    #let (k, b) <- warp_pair_words k (i32_add k7 word) 4i32;
-    #let s7 <- mma_f16 a b s7;
-    (q, k, (s0, s1, s2, s3, s4, s5, s6, s7))
+    #let (q, (a0, a1, a2, a3)) <- warp_quad q (i32_add q0 at);
+    #let (q, (b0, b1, b2, b3)) <- warp_quad q (i32_add q1 at);
+    (q, ((a0, b0, a1, b1), (a2, b2, a3, b3)))
 }
 
-#fn warp_pair_save_p : (shared : SharedView f32) ->
-    (at : i32) ->
-    (v : WarpAcc) ->
-    (top : f32) ->
-    (bottom : f32) ->
-    (sum0 : f32) ->
-    (sum1 : f32) ->
-    (SharedView f32, f32, f32)
+#fn warp_qk_step : (k : SharedView i32) ->
+    (query : QueryDepth) ->
+    (depth : i32) ->
+    (rows : WarpKeyRows) ->
+    (scores : WarpScores) ->
+    (SharedView i32, WarpScores)
     #with PTX
 {
-    #let (p0, p1, j0, j1) <- warp_attn_exponents v top bottom;
-    #let shared <- shared_set shared at (f32_from_bits_i32 (i32_from_u32 p0));
-    #let shared <- shared_set shared (i32_add at 32i32) (f32_from_bits_i32 (i32_from_u32 p1));
-    (shared, f32_add sum0 j0, f32_add sum1 j1)
+    #let (a, b) = query;
+    #let (k0, k1, k2, k3, k4, k5, k6, k7) = rows;
+    #let (s0, s1, s2, s3, s4, s5, s6, s7) = scores;
+    #let at = i32_add (i32_mul depth 8i32) (i32_mul lane_id 4i32);
+    #let (k, (x, y, z, w)) <- shared_ldmatrix_x4 k (i32_add k0 at);
+    #let s0 <- mma_f16 a (x, y) s0;
+    #let s0 <- mma_f16 b (z, w) s0;
+    #let (k, (x, y, z, w)) <- shared_ldmatrix_x4 k (i32_add k1 at);
+    #let s1 <- mma_f16 a (x, y) s1;
+    #let s1 <- mma_f16 b (z, w) s1;
+    #let (k, (x, y, z, w)) <- shared_ldmatrix_x4 k (i32_add k2 at);
+    #let s2 <- mma_f16 a (x, y) s2;
+    #let s2 <- mma_f16 b (z, w) s2;
+    #let (k, (x, y, z, w)) <- shared_ldmatrix_x4 k (i32_add k3 at);
+    #let s3 <- mma_f16 a (x, y) s3;
+    #let s3 <- mma_f16 b (z, w) s3;
+    #let (k, (x, y, z, w)) <- shared_ldmatrix_x4 k (i32_add k4 at);
+    #let s4 <- mma_f16 a (x, y) s4;
+    #let s4 <- mma_f16 b (z, w) s4;
+    #let (k, (x, y, z, w)) <- shared_ldmatrix_x4 k (i32_add k5 at);
+    #let s5 <- mma_f16 a (x, y) s5;
+    #let s5 <- mma_f16 b (z, w) s5;
+    #let (k, (x, y, z, w)) <- shared_ldmatrix_x4 k (i32_add k6 at);
+    #let s6 <- mma_f16 a (x, y) s6;
+    #let s6 <- mma_f16 b (z, w) s6;
+    #let (k, (x, y, z, w)) <- shared_ldmatrix_x4 k (i32_add k7 at);
+    #let s7 <- mma_f16 a (x, y) s7;
+    #let s7 <- mma_f16 b (z, w) s7;
+    (k, (s0, s1, s2, s3, s4, s5, s6, s7))
 }
 
 #pub #fn prefill_tile_warp_fp16 : (q : DeviceView f32) ->
@@ -1465,43 +1547,49 @@
     (out : DeviceView f32) ->
     (count : i32) ->
     (window : i32) ->
+    (query_start : i32) ->
     (DeviceView f32, DeviceView f32, DeviceView f32)
     #with PTX
 {
-    #let shared <- shared_f32 1120i32;
-    #let start = i32_mul (i32_shr ctaid_x 3i32) 16i32;
+
+    // Each warp completes one 16-row query fragment for one head. Keep
+    // probabilities in the QK accumulator layout and reuse them for PV.
+    #let stage <- shared_i32 8192i32;
+    // Start with the longest causal rows. The grid covers only the
+    // requested suffix, so its last block group starts at query_start.
     #let padded = i32_mul (i32_shr (i32_add count 31i32) 5i32) 32i32;
-    #let (q, k, out, shared) <- #if i32_lt start padded {
-        #let warp = warp_index;
-        #let slot = i32_shr warp 1i32;
-        #let member = i32_sub warp (i32_mul slot 2i32);
-        #let head = i32_add
-            (i32_mul (i32_sub ctaid_x (i32_mul (i32_shr ctaid_x 3i32) 8i32)) 2i32)
-            slot;
-        #let at = i32_mul slot 560i32;
-        #let lane = i32_add at lane_id;
-        #let g = i32_shr lane_id 2i32;
-        #let t = i32_sub lane_id (i32_mul g 4i32);
-        #let factors = i32_add (i32_add at 512i32) g;
-        #let row0 = i32_add start g;
-        #let row1 = i32_add row0 8i32;
-        #let top = tensor_bound row0 (i32_sub count 1i32);
-        #let bottom = tensor_bound row1 (i32_sub count 1i32);
-        #let q0 = i32_add (i32_mul top 1024i32) (i32_mul head 64i32);
-        #let q1 = i32_add (i32_mul bottom 1024i32) (i32_mul head 64i32);
-        // Skip entire invisible 64-key tiles. Mask the leading partial tile per query.
-        #let first = #if i32_lt start window { 0i32 } #else {
-            i32_mul (i32_shr (i32_sub start window) 6i32) 64i32
-        };
-        #let upper = tensor_bound (i32_add start 16i32) count;
-        #let last = i32_sub count 1i32;
-        #let last_even = i32_mul (i32_shr last 1i32) 2i32;
-        #let zero = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
-        #let lower = -340282346638528859811704183484516925440.0f32;
-        #let (q, k, shared, m0, m1, v0, v1, v2, v3, v4, v5, v6, v7) <- #loop
-            (q : DeviceView f32 = q)
+    #let start = i32_sub (i32_sub padded 16i32) (i32_mul (i32_shr ctaid_x 2i32) 16i32);
+    #let head = i32_add (i32_mul (i32_mod ctaid_x 4i32) 4i32) warp_index;
+    #let g = i32_shr lane_id 2i32;
+    #let t = i32_sub lane_id (i32_mul g 4i32);
+
+    #let row0 = i32_add start g;
+    #let row1 = i32_add row0 8i32;
+    #let top = tensor_bound row0 (i32_sub count 1i32);
+    #let bottom = tensor_bound row1 (i32_sub count 1i32);
+    #let q0 = i32_add (i32_mul top 1024i32) (i32_mul head 64i32);
+    #let q1 = i32_add (i32_mul bottom 1024i32) (i32_mul head 64i32);
+    // Every key tile uses the same query fragments. Load them once per warp.
+    #let word = i32_mul t 4i32;
+    #let (q, query0) <- load_query_depth q q0 q1 (i32_add word 0i32);
+    #let (q, query1) <- load_query_depth q q0 q1 (i32_add word 16i32);
+    #let (q, query2) <- load_query_depth q q0 q1 (i32_add word 32i32);
+    #let (q, query3) <- load_query_depth q q0 q1 (i32_add word 48i32);
+    // Skip entire invisible 64-key tiles. Mask the leading partial tile per query.
+    #let first = #if i32_lt start window { 0i32 } #else {
+        i32_mul (i32_shr (i32_sub start window) 6i32) 64i32
+    };
+    #let upper = tensor_bound (i32_add start 16i32) count;
+    // Stage the first K plane before entering the 64-key loop.
+    #let (k, stage) <- #if i32_lt first upper { stage_plane k stage first 0i32 } #else {
+        (k, stage)
+    };
+    #let zero = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+    #let lower = -340282346638528859811704183484516925440.0f32;
+    #let (k, stage, m0, m1, v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15) <-
+        #loop
             (k : DeviceView f32 = k)
-            (shared : SharedView f32 = shared)
+            (stage : SharedView i32 = stage)
             (offset : i32 = first)
             (top_max : f32 = lower)
             (bottom_max : f32 = lower)
@@ -1515,287 +1603,239 @@
             (v5 : WarpAcc = zero)
             (v6 : WarpAcc = zero)
             (v7 : WarpAcc = zero)
-        {
-            #if i32_lt offset upper {
-                #let (q, k, shared, top_next, bottom_next, next_m0, next_m1) <- #if i32_lt
-                    member
-                    1i32 {
-                    #let row = i32_add offset g;
-                    #let k0 = i32_mul (tensor_bound (i32_add row 0i32) last) 256i32;
-                    #let k1 = i32_mul (tensor_bound (i32_add row 8i32) last) 256i32;
-                    #let k2 = i32_mul (tensor_bound (i32_add row 16i32) last) 256i32;
-                    #let k3 = i32_mul (tensor_bound (i32_add row 24i32) last) 256i32;
-                    #let k4 = i32_mul (tensor_bound (i32_add row 32i32) last) 256i32;
-                    #let k5 = i32_mul (tensor_bound (i32_add row 40i32) last) 256i32;
-                    #let k6 = i32_mul (tensor_bound (i32_add row 48i32) last) 256i32;
-                    #let k7 = i32_mul (tensor_bound (i32_add row 56i32) last) 256i32;
-                    #let rows = (k0, k1, k2, k3, k4, k5, k6, k7);
-                    #let scores = (zero, zero, zero, zero, zero, zero, zero, zero);
-                    #let (q, k, scores) <- warp_pair_qk_step q k q0 q1 (i32_add t 0i32) rows scores;
-                    #let (q, k, scores) <- warp_pair_qk_step q k q0 q1 (i32_add t 8i32) rows scores;
-                    #let (q, k, scores) <- warp_pair_qk_step
-                        q
-                        k
-                        q0
-                        q1
-                        (i32_add t 16i32)
-                        rows
-                        scores;
-                    #let (q, k, scores) <- warp_pair_qk_step
-                        q
-                        k
-                        q0
-                        q1
-                        (i32_add t 24i32)
-                        rows
-                        scores;
-                    #let (q, k, scores) <- warp_pair_qk_step
-                        q
-                        k
-                        q0
-                        q1
-                        (i32_add t 32i32)
-                        rows
-                        scores;
-                    #let (q, k, scores) <- warp_pair_qk_step
-                        q
-                        k
-                        q0
-                        q1
-                        (i32_add t 40i32)
-                        rows
-                        scores;
-                    #let (q, k, scores) <- warp_pair_qk_step
-                        q
-                        k
-                        q0
-                        q1
-                        (i32_add t 48i32)
-                        rows
-                        scores;
-                    #let (q, k, scores) <- warp_pair_qk_step
-                        q
-                        k
-                        q0
-                        q1
-                        (i32_add t 56i32)
-                        rows
-                        scores;
-                    #let (s0, s1, s2, s3, s4, s5, s6, s7) = scores;
-                    #let mask_at = i32_add offset (i32_mul t 2i32);
-                    #let tile0 = lower;
-                    #let tile1 = lower;
-                    #let s0 = warp_attn_mask s0 (i32_add mask_at 0i32) top bottom window;
-                    #let (tile0, tile1) = warp_attn_max_local s0 tile0 tile1;
-                    #let s1 = warp_attn_mask s1 (i32_add mask_at 8i32) top bottom window;
-                    #let (tile0, tile1) = warp_attn_max_local s1 tile0 tile1;
-                    #let s2 = warp_attn_mask s2 (i32_add mask_at 16i32) top bottom window;
-                    #let (tile0, tile1) = warp_attn_max_local s2 tile0 tile1;
-                    #let s3 = warp_attn_mask s3 (i32_add mask_at 24i32) top bottom window;
-                    #let (tile0, tile1) = warp_attn_max_local s3 tile0 tile1;
-                    #let s4 = warp_attn_mask s4 (i32_add mask_at 32i32) top bottom window;
-                    #let (tile0, tile1) = warp_attn_max_local s4 tile0 tile1;
-                    #let s5 = warp_attn_mask s5 (i32_add mask_at 40i32) top bottom window;
-                    #let (tile0, tile1) = warp_attn_max_local s5 tile0 tile1;
-                    #let s6 = warp_attn_mask s6 (i32_add mask_at 48i32) top bottom window;
-                    #let (tile0, tile1) = warp_attn_max_local s6 tile0 tile1;
-                    #let s7 = warp_attn_mask s7 (i32_add mask_at 56i32) top bottom window;
-                    #let (tile0, tile1) = warp_attn_max_local s7 tile0 tile1;
-                    #let tile0 <- warp_attn_local_max tile0;
-                    #let tile1 <- warp_attn_local_max tile1;
-                    #let sum0 = 0.0f32;
-                    #let sum1 = 0.0f32;
-                    #let (shared, sum0, sum1) <- warp_pair_save_p
-                        shared
-                        (i32_add lane 0i32)
-                        s0
-                        tile0
-                        tile1
-                        sum0
-                        sum1;
-                    #let (shared, sum0, sum1) <- warp_pair_save_p
-                        shared
-                        (i32_add lane 64i32)
-                        s1
-                        tile0
-                        tile1
-                        sum0
-                        sum1;
-                    #let (shared, sum0, sum1) <- warp_pair_save_p
-                        shared
-                        (i32_add lane 128i32)
-                        s2
-                        tile0
-                        tile1
-                        sum0
-                        sum1;
-                    #let (shared, sum0, sum1) <- warp_pair_save_p
-                        shared
-                        (i32_add lane 192i32)
-                        s3
-                        tile0
-                        tile1
-                        sum0
-                        sum1;
-                    #let (shared, sum0, sum1) <- warp_pair_save_p
-                        shared
-                        (i32_add lane 256i32)
-                        s4
-                        tile0
-                        tile1
-                        sum0
-                        sum1;
-                    #let (shared, sum0, sum1) <- warp_pair_save_p
-                        shared
-                        (i32_add lane 320i32)
-                        s5
-                        tile0
-                        tile1
-                        sum0
-                        sum1;
-                    #let (shared, sum0, sum1) <- warp_pair_save_p
-                        shared
-                        (i32_add lane 384i32)
-                        s6
-                        tile0
-                        tile1
-                        sum0
-                        sum1;
-                    #let (shared, sum0, sum1) <- warp_pair_save_p
-                        shared
-                        (i32_add lane 448i32)
-                        s7
-                        tile0
-                        tile1
-                        sum0
-                        sum1;
-                    #let sum0 <- warp_attn_local_sum sum0;
-                    #let sum1 <- warp_attn_local_sum sum1;
-                    #let top_next = prefix_max top_max tile0;
-                    #let bottom_next = prefix_max bottom_max tile1;
-                    #let old0 <- prefix_exp_fast (f32_sub top_max top_next);
-                    #let old1 <- prefix_exp_fast (f32_sub bottom_max bottom_next);
-                    #let now0 <- prefix_exp_fast (f32_sub tile0 top_next);
-                    #let now1 <- prefix_exp_fast (f32_sub tile1 bottom_next);
-                    #let next_m0 = f32_add (f32_mul m0 old0) (f32_mul sum0 now0);
-                    #let next_m1 = f32_add (f32_mul m1 old1) (f32_mul sum1 now1);
-                    // Each four-lane group has identical softmax factors.
-                    #let shared <- #if i32_lt t 1i32 {
-                        #let shared <- shared_set shared factors old0;
-                        #let shared <- shared_set shared (i32_add factors 8i32) old1;
-                        #let shared <- shared_set shared (i32_add factors 16i32) now0;
-                        #let shared <- shared_set shared (i32_add factors 24i32) now1;
-                        #let shared <- shared_set shared (i32_add factors 32i32) next_m0;
-                        shared_set shared (i32_add factors 40i32) next_m1
-                    } #else { shared };
-                    (q, k, shared, top_next, bottom_next, next_m0, next_m1)
-                } #else { (q, k, shared, top_max, bottom_max, m0, m1) };
-                #let _ <- block_barrier ();
-                #let (shared, old0) <- shared_get shared factors;
-                #let (shared, old1) <- shared_get shared (i32_add factors 8i32);
-                #let (shared, now0) <- shared_get shared (i32_add factors 16i32);
-                #let (shared, now1) <- shared_get shared (i32_add factors 24i32);
-                #let (shared, p0) <- warp_pair_p shared lane;
-                #let (shared, p1) <- warp_pair_p shared (i32_add lane 128i32);
-                #let (shared, p2) <- warp_pair_p shared (i32_add lane 256i32);
-                #let (shared, p3) <- warp_pair_p shared (i32_add lane 384i32);
-                #let key = i32_add offset (i32_mul t 2i32);
-                #let col = i32_add (i32_add (i32_mul member 64i32) g) 128i32;
-                #let vrow0 = i32_mul (tensor_bound (i32_add key 0i32) last_even) 256i32;
-                #let vrow1 = i32_mul (tensor_bound (i32_add key 8i32) last_even) 256i32;
-                #let vrow2 = i32_mul (tensor_bound (i32_add key 16i32) last_even) 256i32;
-                #let vrow3 = i32_mul (tensor_bound (i32_add key 24i32) last_even) 256i32;
-                #let vrow4 = i32_mul (tensor_bound (i32_add key 32i32) last_even) 256i32;
-                #let vrow5 = i32_mul (tensor_bound (i32_add key 40i32) last_even) 256i32;
-                #let vrow6 = i32_mul (tensor_bound (i32_add key 48i32) last_even) 256i32;
-                #let vrow7 = i32_mul (tensor_bound (i32_add key 56i32) last_even) 256i32;
-                #let accum = zero;
-                #let (k, accum) <- warp_pair_pv k p0 vrow0 vrow1 (i32_add col 0i32) accum;
-                #let (k, accum) <- warp_pair_pv k p1 vrow2 vrow3 (i32_add col 0i32) accum;
-                #let (k, accum) <- warp_pair_pv k p2 vrow4 vrow5 (i32_add col 0i32) accum;
-                #let (k, accum) <- warp_pair_pv k p3 vrow6 vrow7 (i32_add col 0i32) accum;
-                #let v0 = online_add v0 accum zero old0 old1 now0 now1;
-                #let accum = zero;
-                #let (k, accum) <- warp_pair_pv k p0 vrow0 vrow1 (i32_add col 8i32) accum;
-                #let (k, accum) <- warp_pair_pv k p1 vrow2 vrow3 (i32_add col 8i32) accum;
-                #let (k, accum) <- warp_pair_pv k p2 vrow4 vrow5 (i32_add col 8i32) accum;
-                #let (k, accum) <- warp_pair_pv k p3 vrow6 vrow7 (i32_add col 8i32) accum;
-                #let v1 = online_add v1 accum zero old0 old1 now0 now1;
-                #let accum = zero;
-                #let (k, accum) <- warp_pair_pv k p0 vrow0 vrow1 (i32_add col 16i32) accum;
-                #let (k, accum) <- warp_pair_pv k p1 vrow2 vrow3 (i32_add col 16i32) accum;
-                #let (k, accum) <- warp_pair_pv k p2 vrow4 vrow5 (i32_add col 16i32) accum;
-                #let (k, accum) <- warp_pair_pv k p3 vrow6 vrow7 (i32_add col 16i32) accum;
-                #let v2 = online_add v2 accum zero old0 old1 now0 now1;
-                #let accum = zero;
-                #let (k, accum) <- warp_pair_pv k p0 vrow0 vrow1 (i32_add col 24i32) accum;
-                #let (k, accum) <- warp_pair_pv k p1 vrow2 vrow3 (i32_add col 24i32) accum;
-                #let (k, accum) <- warp_pair_pv k p2 vrow4 vrow5 (i32_add col 24i32) accum;
-                #let (k, accum) <- warp_pair_pv k p3 vrow6 vrow7 (i32_add col 24i32) accum;
-                #let v3 = online_add v3 accum zero old0 old1 now0 now1;
-                #let accum = zero;
-                #let (k, accum) <- warp_pair_pv k p0 vrow0 vrow1 (i32_add col 32i32) accum;
-                #let (k, accum) <- warp_pair_pv k p1 vrow2 vrow3 (i32_add col 32i32) accum;
-                #let (k, accum) <- warp_pair_pv k p2 vrow4 vrow5 (i32_add col 32i32) accum;
-                #let (k, accum) <- warp_pair_pv k p3 vrow6 vrow7 (i32_add col 32i32) accum;
-                #let v4 = online_add v4 accum zero old0 old1 now0 now1;
-                #let accum = zero;
-                #let (k, accum) <- warp_pair_pv k p0 vrow0 vrow1 (i32_add col 40i32) accum;
-                #let (k, accum) <- warp_pair_pv k p1 vrow2 vrow3 (i32_add col 40i32) accum;
-                #let (k, accum) <- warp_pair_pv k p2 vrow4 vrow5 (i32_add col 40i32) accum;
-                #let (k, accum) <- warp_pair_pv k p3 vrow6 vrow7 (i32_add col 40i32) accum;
-                #let v5 = online_add v5 accum zero old0 old1 now0 now1;
-                #let accum = zero;
-                #let (k, accum) <- warp_pair_pv k p0 vrow0 vrow1 (i32_add col 48i32) accum;
-                #let (k, accum) <- warp_pair_pv k p1 vrow2 vrow3 (i32_add col 48i32) accum;
-                #let (k, accum) <- warp_pair_pv k p2 vrow4 vrow5 (i32_add col 48i32) accum;
-                #let (k, accum) <- warp_pair_pv k p3 vrow6 vrow7 (i32_add col 48i32) accum;
-                #let v6 = online_add v6 accum zero old0 old1 now0 now1;
-                #let accum = zero;
-                #let (k, accum) <- warp_pair_pv k p0 vrow0 vrow1 (i32_add col 56i32) accum;
-                #let (k, accum) <- warp_pair_pv k p1 vrow2 vrow3 (i32_add col 56i32) accum;
-                #let (k, accum) <- warp_pair_pv k p2 vrow4 vrow5 (i32_add col 56i32) accum;
-                #let (k, accum) <- warp_pair_pv k p3 vrow6 vrow7 (i32_add col 56i32) accum;
-                #let v7 = online_add v7 accum zero old0 old1 now0 now1;
-                #let _ <- block_barrier ();
-                #continue
-                    q
-                    k
-                    shared
-                    (i32_add offset 64i32)
-                    top_next
-                    bottom_next
-                    next_m0
-                    next_m1
-                    v0
-                    v1
-                    v2
-                    v3
-                    v4
-                    v5
-                    v6
-                    v7;
+            (v8 : WarpAcc = zero)
+            (v9 : WarpAcc = zero)
+            (v10 : WarpAcc = zero)
+            (v11 : WarpAcc = zero)
+            (v12 : WarpAcc = zero)
+            (v13 : WarpAcc = zero)
+            (v14 : WarpAcc = zero)
+            (v15 : WarpAcc = zero)
+
+    {
+        #if i32_lt offset upper {
+            // K is ready and all four warps have finished reading the previous
+            // V plane. Copy this tile's V while computing QK and the row maxima.
+            #let _ <- block_barrier_wait_async ();
+            #let (k, stage) <- stage_plane k stage offset 512i32;
+            #let rows = (0i32, 1024i32, 2048i32, 3072i32, 4096i32, 5120i32, 6144i32, 7168i32);
+            #let scores = (zero, zero, zero, zero, zero, zero, zero, zero);
+            #let (stage, scores) <- warp_qk_step stage query0 0i32 rows scores;
+            #let (stage, scores) <- warp_qk_step stage query1 16i32 rows scores;
+            #let (stage, scores) <- warp_qk_step stage query2 32i32 rows scores;
+            #let (stage, scores) <- warp_qk_step stage query3 48i32 rows scores;
+            #let (s0, s1, s2, s3, s4, s5, s6, s7) = scores;
+            // All 16 queries see all 64 keys only inside both window edges.
+            #let full = #if i32_lt (i32_add offset 63i32) start {
+                i32_lt (i32_sub (i32_add start 15i32) offset) window
+            } #else { false };
+            #let (s0, s1, s2, s3, s4, s5, s6, s7) = #if full {
+                (
+                    warp_scale s0,
+                    warp_scale s1,
+                    warp_scale s2,
+                    warp_scale s3,
+                    warp_scale s4,
+                    warp_scale s5,
+                    warp_scale s6,
+                    warp_scale s7
+                )
             } #else {
-                #break (q, k, shared, m0, m1, v0, v1, v2, v3, v4, v5, v6, v7);
+                #let mask_at = i32_add offset (i32_mul t 2i32);
+                #let s0 = warp_attn_mask s0 (i32_add mask_at 0i32) top bottom window;
+                #let s1 = warp_attn_mask s1 (i32_add mask_at 8i32) top bottom window;
+                #let s2 = warp_attn_mask s2 (i32_add mask_at 16i32) top bottom window;
+                #let s3 = warp_attn_mask s3 (i32_add mask_at 24i32) top bottom window;
+                #let s4 = warp_attn_mask s4 (i32_add mask_at 32i32) top bottom window;
+                #let s5 = warp_attn_mask s5 (i32_add mask_at 40i32) top bottom window;
+                #let s6 = warp_attn_mask s6 (i32_add mask_at 48i32) top bottom window;
+                #let s7 = warp_attn_mask s7 (i32_add mask_at 56i32) top bottom window;
+                (s0, s1, s2, s3, s4, s5, s6, s7)
             };
+            #let tile0 = lower;
+            #let tile1 = lower;
+            #let (tile0, tile1) = warp_attn_max_local s0 tile0 tile1;
+            #let (tile0, tile1) = warp_attn_max_local s1 tile0 tile1;
+            #let (tile0, tile1) = warp_attn_max_local s2 tile0 tile1;
+            #let (tile0, tile1) = warp_attn_max_local s3 tile0 tile1;
+            #let (tile0, tile1) = warp_attn_max_local s4 tile0 tile1;
+            #let (tile0, tile1) = warp_attn_max_local s5 tile0 tile1;
+            #let (tile0, tile1) = warp_attn_max_local s6 tile0 tile1;
+            #let (tile0, tile1) = warp_attn_max_local s7 tile0 tile1;
+            #let tile0 <- warp_attn_local_max tile0;
+            #let tile1 <- warp_attn_local_max tile1;
+            // V is ready. Reuse the K plane for the next tile while computing PV.
+            #let _ <- block_barrier_wait_async ();
+            #let next = i32_add offset 64i32;
+            #let (k, stage) <- #if i32_lt next upper { stage_plane k stage next 0i32 } #else {
+                (k, stage)
+            };
+            #let sum0 = 0.0f32;
+            #let sum1 = 0.0f32;
+            // The probability pairs already have the operand order for the value MMAs.
+            #let (a0, b0, u0, w0) <- warp_attn_exponents s0 tile0 tile1;
+            #let sum0 = f32_add sum0 u0;
+            #let sum1 = f32_add sum1 w0;
+            #let (a1, b1, u1, w1) <- warp_attn_exponents s1 tile0 tile1;
+            #let sum0 = f32_add sum0 u1;
+            #let sum1 = f32_add sum1 w1;
+            #let (a2, b2, u2, w2) <- warp_attn_exponents s2 tile0 tile1;
+            #let sum0 = f32_add sum0 u2;
+            #let sum1 = f32_add sum1 w2;
+            #let (a3, b3, u3, w3) <- warp_attn_exponents s3 tile0 tile1;
+            #let sum0 = f32_add sum0 u3;
+            #let sum1 = f32_add sum1 w3;
+            #let (a4, b4, u4, w4) <- warp_attn_exponents s4 tile0 tile1;
+            #let sum0 = f32_add sum0 u4;
+            #let sum1 = f32_add sum1 w4;
+            #let (a5, b5, u5, w5) <- warp_attn_exponents s5 tile0 tile1;
+            #let sum0 = f32_add sum0 u5;
+            #let sum1 = f32_add sum1 w5;
+            #let (a6, b6, u6, w6) <- warp_attn_exponents s6 tile0 tile1;
+            #let sum0 = f32_add sum0 u6;
+            #let sum1 = f32_add sum1 w6;
+            #let (a7, b7, u7, w7) <- warp_attn_exponents s7 tile0 tile1;
+            #let sum0 = f32_add sum0 u7;
+            #let sum1 = f32_add sum1 w7;
+            #let p0 = (a0, b0, a1, b1);
+            #let p1 = (a2, b2, a3, b3);
+            #let p2 = (a4, b4, a5, b5);
+            #let p3 = (a6, b6, a7, b7);
+            #let sum0 <- warp_attn_local_sum sum0;
+            #let sum1 <- warp_attn_local_sum sum1;
+            #let top_next = max_f32 top_max tile0;
+            #let bottom_next = max_f32 bottom_max tile1;
+            #let old0 <- prefix_exp_fast (f32_sub top_max top_next);
+            #let old1 <- prefix_exp_fast (f32_sub bottom_max bottom_next);
+            #let now0 <- prefix_exp_fast (f32_sub tile0 top_next);
+            #let now1 <- prefix_exp_fast (f32_sub tile1 bottom_next);
+            #let next_m0 = f32_add (f32_mul m0 old0) (f32_mul sum0 now0);
+            #let next_m1 = f32_add (f32_mul m1 old1) (f32_mul sum1 now1);
+            #let col = i32_mul lane_id 4i32;
+            #let vrow0 = 512i32;
+            #let vrow1 = 1536i32;
+            #let vrow2 = 2560i32;
+            #let vrow3 = 3584i32;
+            #let vrow4 = 4608i32;
+            #let vrow5 = 5632i32;
+            #let vrow6 = 6656i32;
+            #let vrow7 = 7680i32;
+            // Accumulate 32 output channels before updating their running values.
+            #let accum = (zero, zero, zero, zero);
+            #let (stage, accum) <- warp_pv_step stage p0 vrow0 vrow1 (i32_add col 0i32) accum;
+            #let (stage, accum) <- warp_pv_step stage p1 vrow2 vrow3 (i32_add col 0i32) accum;
+            #let (stage, accum) <- warp_pv_step stage p2 vrow4 vrow5 (i32_add col 0i32) accum;
+            #let (stage, accum) <- warp_pv_step stage p3 vrow6 vrow7 (i32_add col 0i32) accum;
+            #let (a, b, c, d) = accum;
+            #let v0 = warp_combine v0 a old0 old1 now0 now1;
+            #let v1 = warp_combine v1 b old0 old1 now0 now1;
+            #let v2 = warp_combine v2 c old0 old1 now0 now1;
+            #let v3 = warp_combine v3 d old0 old1 now0 now1;
+            #let accum = (zero, zero, zero, zero);
+            #let (stage, accum) <- warp_pv_step stage p0 vrow0 vrow1 (i32_add col 128i32) accum;
+            #let (stage, accum) <- warp_pv_step stage p1 vrow2 vrow3 (i32_add col 128i32) accum;
+            #let (stage, accum) <- warp_pv_step stage p2 vrow4 vrow5 (i32_add col 128i32) accum;
+            #let (stage, accum) <- warp_pv_step stage p3 vrow6 vrow7 (i32_add col 128i32) accum;
+            #let (a, b, c, d) = accum;
+            #let v4 = warp_combine v4 a old0 old1 now0 now1;
+            #let v5 = warp_combine v5 b old0 old1 now0 now1;
+            #let v6 = warp_combine v6 c old0 old1 now0 now1;
+            #let v7 = warp_combine v7 d old0 old1 now0 now1;
+            #let accum = (zero, zero, zero, zero);
+            #let (stage, accum) <- warp_pv_step stage p0 vrow0 vrow1 (i32_add col 256i32) accum;
+            #let (stage, accum) <- warp_pv_step stage p1 vrow2 vrow3 (i32_add col 256i32) accum;
+            #let (stage, accum) <- warp_pv_step stage p2 vrow4 vrow5 (i32_add col 256i32) accum;
+            #let (stage, accum) <- warp_pv_step stage p3 vrow6 vrow7 (i32_add col 256i32) accum;
+            #let (a, b, c, d) = accum;
+            #let v8 = warp_combine v8 a old0 old1 now0 now1;
+            #let v9 = warp_combine v9 b old0 old1 now0 now1;
+            #let v10 = warp_combine v10 c old0 old1 now0 now1;
+            #let v11 = warp_combine v11 d old0 old1 now0 now1;
+            #let accum = (zero, zero, zero, zero);
+            #let (stage, accum) <- warp_pv_step stage p0 vrow0 vrow1 (i32_add col 384i32) accum;
+            #let (stage, accum) <- warp_pv_step stage p1 vrow2 vrow3 (i32_add col 384i32) accum;
+            #let (stage, accum) <- warp_pv_step stage p2 vrow4 vrow5 (i32_add col 384i32) accum;
+            #let (stage, accum) <- warp_pv_step stage p3 vrow6 vrow7 (i32_add col 384i32) accum;
+            #let (a, b, c, d) = accum;
+            #let v12 = warp_combine v12 a old0 old1 now0 now1;
+            #let v13 = warp_combine v13 b old0 old1 now0 now1;
+            #let v14 = warp_combine v14 c old0 old1 now0 now1;
+            #let v15 = warp_combine v15 d old0 old1 now0 now1;
+
+            #continue
+                k
+                stage
+                next
+                top_next
+                bottom_next
+                next_m0
+                next_m1
+                v0
+                v1
+                v2
+                v3
+                v4
+                v5
+                v6
+                v7
+                v8
+                v9
+                v10
+                v11
+                v12
+                v13
+                v14
+                v15;
+        } #else {
+            #break
+                (
+                    k,
+                    stage,
+                    m0,
+                    m1,
+                    v0,
+                    v1,
+                    v2,
+                    v3,
+                    v4,
+                    v5,
+                    v6,
+                    v7,
+                    v8,
+                    v9,
+                    v10,
+                    v11,
+                    v12,
+                    v13,
+                    v14,
+                    v15
+                );
         };
-        #let (shared, m0) <- shared_get shared (i32_add factors 32i32);
-        #let (shared, m1) <- shared_get shared (i32_add factors 40i32);
-        #let inv0 <- std_core::ptx::div_approx_f32 1.0f32 m0;
-        #let inv1 <- std_core::ptx::div_approx_f32 1.0f32 m1;
-        #let base = i32_mul head 64i32;
-        #let col = i32_add (i32_mul member 32i32) t;
-        #let out <- warp_attn_write out base (i32_add col 0i32) row0 row1 count v0 inv0 inv1;
-        #let out <- warp_attn_write out base (i32_add col 4i32) row0 row1 count v1 inv0 inv1;
-        #let out <- warp_attn_write out base (i32_add col 8i32) row0 row1 count v2 inv0 inv1;
-        #let out <- warp_attn_write out base (i32_add col 12i32) row0 row1 count v3 inv0 inv1;
-        #let out <- warp_attn_write out base (i32_add col 16i32) row0 row1 count v4 inv0 inv1;
-        #let out <- warp_attn_write out base (i32_add col 20i32) row0 row1 count v5 inv0 inv1;
-        #let out <- warp_attn_write out base (i32_add col 24i32) row0 row1 count v6 inv0 inv1;
-        #let out <- warp_attn_write out base (i32_add col 28i32) row0 row1 count v7 inv0 inv1;
-        (q, k, out, shared)
-    } #else { (q, k, out, shared) };
-    #let _ <- shared_end shared;
+    };
+    #let _ <- shared_end stage;
+    #let inv0 <- std_core::ptx::div_approx_f32 1.0f32 m0;
+    #let inv1 <- std_core::ptx::div_approx_f32 1.0f32 m1;
+    // The last layer writes its query suffix at the start of the workspace.
+    #let row0 = i32_sub row0 query_start;
+    #let row1 = i32_sub row1 query_start;
+    #let count = i32_sub count query_start;
+    #let base = i32_mul head 64i32;
+    #let out <- warp_attn_write out base (i32_add t 0i32) row0 row1 count v0 inv0 inv1;
+    #let out <- warp_attn_write out base (i32_add t 4i32) row0 row1 count v1 inv0 inv1;
+    #let out <- warp_attn_write out base (i32_add t 8i32) row0 row1 count v2 inv0 inv1;
+    #let out <- warp_attn_write out base (i32_add t 12i32) row0 row1 count v3 inv0 inv1;
+    #let out <- warp_attn_write out base (i32_add t 16i32) row0 row1 count v4 inv0 inv1;
+    #let out <- warp_attn_write out base (i32_add t 20i32) row0 row1 count v5 inv0 inv1;
+    #let out <- warp_attn_write out base (i32_add t 24i32) row0 row1 count v6 inv0 inv1;
+    #let out <- warp_attn_write out base (i32_add t 28i32) row0 row1 count v7 inv0 inv1;
+    #let out <- warp_attn_write out base (i32_add t 32i32) row0 row1 count v8 inv0 inv1;
+    #let out <- warp_attn_write out base (i32_add t 36i32) row0 row1 count v9 inv0 inv1;
+    #let out <- warp_attn_write out base (i32_add t 40i32) row0 row1 count v10 inv0 inv1;
+    #let out <- warp_attn_write out base (i32_add t 44i32) row0 row1 count v11 inv0 inv1;
+    #let out <- warp_attn_write out base (i32_add t 48i32) row0 row1 count v12 inv0 inv1;
+    #let out <- warp_attn_write out base (i32_add t 52i32) row0 row1 count v13 inv0 inv1;
+    #let out <- warp_attn_write out base (i32_add t 56i32) row0 row1 count v14 inv0 inv1;
+    #let out <- warp_attn_write out base (i32_add t 60i32) row0 row1 count v15 inv0 inv1;
     (q, k, out)
 }
 #compile_ptx prefill_tile_warp_fp16 #to prefill_tile_warp_fp16_ptx #with sm_80 #block_x 128;

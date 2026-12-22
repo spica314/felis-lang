@@ -1173,9 +1173,11 @@
     pack_expanded_projection_pairs source 1572864i32 12288i32
 }
 
-// Marshal the combined launch while the validated packed weight owners remain private.
-#pub #fn uses_fused_context : (count : i32) -> bool { bool_not (i32_lt count 128i32) }
+// Keep the scratch allocation and both launch entry points on the same
+// cutoff. A partial 64-key tile still writes all 130 words per head.
+#pub #fn uses_fused_context : (count : i32) -> bool { bool_not (i32_lt count 16i32) }
 
+// Marshal the combined launch while the validated packed weight owners remain private.
 #pub #fn launch_packed_layer : (input : ArrayVLPTX f32) ->
     (weight : ArrayVLPTX u32) ->
     (projection : ArrayVLPTX f32) ->
@@ -1213,7 +1215,7 @@
     (layer_out : ArrayVLPTX f32) ->
     (hidden : i32) ->
     (heads : i32) ->
-    (used : i32) ->
+    (source_rows : i32) ->
     (keep : i32) ->
     (window : i32) ->
     (width : i32) ->
@@ -1285,6 +1287,9 @@
     #match (gate, down) {
         (Weight::weight gi go gn gt gate, Weight::weight di do dn dt down) =>
             {
+                // Only prefill uses a separate append launch. With no source
+                // rows the destination already holds the retained prefix.
+                #let append_grid = #if i32_eq source_rows 0i32 { 1i32 } #else { count };
                 #let fused_context = uses_fused_context count;
                 #let softmax_grid = #if fused_context {
                     i32_mul heads (i32_div (i32_add count 63i32) 64i32)
@@ -1389,7 +1394,7 @@
                             layer_out,
                             hidden,
                             heads,
-                            used,
+                            source_rows,
                             keep,
                             window,
                             width,
@@ -1398,7 +1403,7 @@
                         1i32
                         project_grid
                         (i32_add heads 2i32)
-                        count
+                        append_grid
                         rotation_grid
                         128i32
                         1i32
@@ -1465,7 +1470,7 @@
                                 layer_out,
                                 hidden,
                                 heads,
-                                used,
+                                source_rows,
                                 keep,
                                 window,
                                 width,
@@ -1474,7 +1479,7 @@
                             1i32
                             project_grid
                             (i32_add heads 2i32)
-                            count
+                            append_grid
                             rotation_grid
                             softmax_grid
                             context_grid
@@ -1547,7 +1552,7 @@
                                 layer_out,
                                 hidden,
                                 heads,
-                                used,
+                                source_rows,
                                 keep,
                                 window,
                                 width,
@@ -1556,7 +1561,7 @@
                             1i32
                             project_grid
                             (i32_add heads 2i32)
-                            count
+                            append_grid
                             rotation_grid
                             score_grid
                             (#if parallel_path { softmax_grid } #else { score_grid })
@@ -1570,12 +1575,11 @@
                             wait
                     }
                 } #else #if fused_context {
-                    IO::cu_launch_loaded_sequence14_wait
+                    IO::cu_launch_loaded_sequence13_wait
                         plamo-math::inference_ptx::joined_pre_norm
                         plamo-math::packed_ptx::joined_qkv
                         plamo-math::inference_ptx::joined_split_norm
-                        plamo-math::inference_ptx::joined_append
-                        plamo-math::inference_ptx::joined_rotate
+                        plamo-math::inference_ptx::joined_cache_rotate
                         plamo-math::inference_ptx::joined_softmax_context_tile
                         plamo-math::inference_ptx::joined_softmax_context_merge
                         plamo-math::packed_ptx::joined_projection
@@ -1588,7 +1592,6 @@
                         pre_norm_entry
                         qkv_entry
                         split_norm_entry
-                        append_entry
                         rotate_entry
                         parallel_entry
                         context_entry
@@ -1637,7 +1640,7 @@
                             layer_out,
                             hidden,
                             heads,
-                            used,
+                            source_rows,
                             keep,
                             window,
                             width,
@@ -1646,7 +1649,6 @@
                         1i32
                         project_grid
                         (i32_add heads 2i32)
-                        count
                         rotation_grid
                         softmax_grid
                         context_grid
@@ -1662,12 +1664,11 @@
                         1i32
                         wait
                 } #else #if parallel_path {
-                    IO::cu_launch_loaded_sequence15_wait
+                    IO::cu_launch_loaded_sequence14_wait
                         plamo-math::inference_ptx::joined_pre_norm
                         plamo-math::packed_ptx::joined_qkv
                         plamo-math::inference_ptx::joined_split_norm
-                        plamo-math::inference_ptx::joined_append
-                        plamo-math::inference_ptx::joined_rotate
+                        plamo-math::inference_ptx::joined_cache_rotate
                         plamo-math::inference_ptx::joined_scores
                         plamo-math::inference_ptx::joined_parallel
                         plamo-math::inference_ptx::joined_context
@@ -1681,7 +1682,6 @@
                         pre_norm_entry
                         qkv_entry
                         split_norm_entry
-                        append_entry
                         rotate_entry
                         scores_entry
                         parallel_entry
@@ -1731,7 +1731,7 @@
                             layer_out,
                             hidden,
                             heads,
-                            used,
+                            source_rows,
                             keep,
                             window,
                             width,
@@ -1740,7 +1740,6 @@
                         1i32
                         project_grid
                         (i32_add heads 2i32)
-                        count
                         rotation_grid
                         score_grid
                         softmax_grid
@@ -1757,12 +1756,11 @@
                         1i32
                         wait
                 } #else {
-                    IO::cu_launch_loaded_sequence15_wait
+                    IO::cu_launch_loaded_sequence14_wait
                         plamo-math::inference_ptx::joined_pre_norm
                         plamo-math::packed_ptx::joined_qkv
                         plamo-math::inference_ptx::joined_split_norm
-                        plamo-math::inference_ptx::joined_append
-                        plamo-math::inference_ptx::joined_rotate
+                        plamo-math::inference_ptx::joined_cache_rotate
                         plamo-math::inference_ptx::joined_scores
                         plamo-math::inference_ptx::joined_scalar
                         plamo-math::inference_ptx::joined_context
@@ -1776,7 +1774,6 @@
                         pre_norm_entry
                         qkv_entry
                         split_norm_entry
-                        append_entry
                         rotate_entry
                         scores_entry
                         scalar_entry
@@ -1826,7 +1823,7 @@
                             layer_out,
                             hidden,
                             heads,
-                            used,
+                            source_rows,
                             keep,
                             window,
                             width,
@@ -1835,7 +1832,6 @@
                         1i32
                         project_grid
                         (i32_add heads 2i32)
-                        count
                         rotation_grid
                         score_grid
                         score_grid
@@ -1980,6 +1976,7 @@
     (gate : Weight) ->
     (down : Weight) ->
     (post : Buffer) ->
+    (next : Option Buffer) ->
     (gpu : plamo-math::prefix::Entries) ->
     (count : i32) ->
     (layer : i32) ->
@@ -1990,6 +1987,7 @@
         Weight,
         Weight,
         Buffer,
+        Option Buffer,
         Option (ArrayVLPTX f32),
         Option (ArrayVLPTX f32)
     )
@@ -1998,12 +1996,13 @@
     #match (gate, down) {
         (Weight::weight gi go gn gt g, Weight::weight di do dn dt d) =>
             {
-                #let (chunk, g, d, post, gate_cache, down_cache) <-
+                #let (chunk, g, d, post, next, gate_cache, down_cache) <-
                     plamo-math::prefix::mlp_with_weight_cache
                         chunk
                         g
                         d
                         post
+                        next
                         gpu
                         count
                         layer
@@ -2014,6 +2013,7 @@
                     Weight::weight gi go gn gt g,
                     Weight::weight di do dn dt d,
                     post,
+                    next,
                     gate_cache,
                     down_cache
                 )

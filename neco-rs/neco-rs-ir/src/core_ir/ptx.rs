@@ -39,6 +39,7 @@ pub fn declaration(
         && !matches!(
             name,
             "device_get"
+                | "device_get_streaming"
                 | "device_set"
                 | "mma_bf16"
                 | "mma_f16"
@@ -51,10 +52,12 @@ pub fn declaration(
                 | "shared_set"
                 | "copy_to_shared_v4"
                 | "copy_to_shared_v4_async"
+                | "copy_to_shared_v4_async_ca"
                 | "device_get_v4"
                 | "device_set_v4"
                 | "exp2_approx_f32"
                 | "div_approx_f32"
+                | "max_f32"
                 | "shared_end"
                 | "block_barrier"
                 | "block_barrier_wait_async"
@@ -84,10 +87,12 @@ pub fn declaration(
                 || matches!(
                     name,
                     "device_get"
+                        | "device_get_streaming"
                         | "device_get_v4"
                         | "shared_get"
                         | "copy_to_shared_v4"
                         | "copy_to_shared_v4_async"
+                        | "copy_to_shared_v4_async_ca"
                         | "block_barrier"
                         | "block_barrier_wait_async"
                 ),
@@ -98,17 +103,20 @@ pub fn declaration(
                     | "shared_set"
                     | "copy_to_shared_v4"
                     | "copy_to_shared_v4_async"
+                    | "copy_to_shared_v4_async_ca"
                     | "block_barrier"
                     | "block_barrier_wait_async"
             ),
             may_trap: matches!(
                 name,
                 "device_get"
+                    | "device_get_streaming"
                     | "device_set"
                     | "device_get_v4"
                     | "device_set_v4"
                     | "copy_to_shared_v4"
                     | "copy_to_shared_v4_async"
+                    | "copy_to_shared_v4_async_ca"
             ),
             ..Effects::default()
         },
@@ -169,7 +177,7 @@ pub fn decode<'a>(m: &Module, d: &'a Intrinsic) -> Option<&'a str> {
             && m.types.get(r.0) == Some(&Type::U32))
         .then_some(name);
     }
-    if matches!(name, "exp2_approx_f32" | "div_approx_f32") {
+    if matches!(name, "exp2_approx_f32" | "div_approx_f32" | "max_f32") {
         let arity = if name == "exp2_approx_f32" { 1 } else { 2 };
         return (p.len() == arity
             && p.iter().all(|ty| m.types.get(ty.0) == Some(&Type::F32))
@@ -209,7 +217,10 @@ pub fn decode<'a>(m: &Module, d: &'a Intrinsic) -> Option<&'a str> {
             && tuple(r, Type::F32, 4))
         .then_some(name);
     }
-    if matches!(name, "copy_to_shared_v4" | "copy_to_shared_v4_async") {
+    if matches!(
+        name,
+        "copy_to_shared_v4" | "copy_to_shared_v4_async" | "copy_to_shared_v4_async_ca"
+    ) {
         let view = |ty: TypeId, expected| {
             matches!(m.types.get(ty.0), Some(Type::Resource { kind, arguments })
                 if *kind == expected && matches!(arguments.as_slice(), [element]
@@ -266,7 +277,7 @@ pub fn decode<'a>(m: &Module, d: &'a Intrinsic) -> Option<&'a str> {
         };
     }
     match name {
-        "device_get" | "shared_get"
+        "device_get" | "device_get_streaming" | "shared_get"
             if p.len() == 2 && m.types.get(r.0) == Some(&Type::Tuple(vec![p[0], *element])) =>
         {
             Some(name)

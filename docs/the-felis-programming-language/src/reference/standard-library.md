@@ -544,6 +544,15 @@ out-of-array lengths return `invalid_length` before allocating; a `3*n` capacity
 above i32 returns `size_overflow`. `utf8_replacement_capacity n` exposes the same
 checked capacity calculation without allocation.
 
+`json_cursor_bytes_into source start out` returns
+`(source, next, out, used, status)`. Validate the source with
+`json_cursor_source` first. Supply the opening quote's byte index and a
+reusable byte array. Its length is the decoded byte limit. Status 0 means
+success, 1 indicates invalid input or index, and 2 indicates insufficient
+capacity. On success, `next` follows the closing quote and only the first
+`used` bytes of `out` belong to the decoded string. On failure the buffer
+may contain partial output. Both arrays remain available for reuse.
+
 `json_cursor_bytes_with_limits source start max_decoded remaining_total`
 returns `(source, Result (next, decoded, used, remaining_total) JsonStringError)`.
 Validate the complete source with `json_cursor_source` first. `start` must point

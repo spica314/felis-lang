@@ -21,7 +21,7 @@
 #use std_core::io::IO;
 #use std_core::string::String;
 #use std_core::utf8::utf8_next;
-#use std_json::json_cursor_bytes;
+#use std_json::json_cursor_bytes_into;
 #use plamo-tokenizer::io::read_bytes;
 
 // The SHA-256 check precedes all parsing. These sizes are for the pinned
@@ -170,15 +170,17 @@
         (tree : ArrayVL i32 = tree)
         (count : i32 = 1i32)
         (out : ArrayVL u8 = out)
+        (piece : ArrayVL u8 = arrayvl_new u8 512i32)
         (raw : i32 = 0i32)
     {
         #let out = put out (i32_add (offsets ()) token) raw;
         #if i32_eq p n {
             array_free data;
+            array_free piece;
             #break (tree, out, count, token, raw);
         };
         // Each verified line is [JSON string, decimal, "KIND"] followed by LF.
-        #let (data, end, piece, len, status) = json_cursor_bytes data (i32_add p 1i32);
+        #let (data, end, piece, len, status) = json_cursor_bytes_into data (i32_add p 1i32) piece;
         #if bool_not (i32_eq status 0i32) {
             #let _ <- IO::panic "invalid vocabulary piece\n";
         };
@@ -196,7 +198,6 @@
         #if i32_eq (i32_from_u8 b) 66i32 {
             #let (piece, hi) = array_get piece 3i32;
             #let (piece, lo) = array_get piece 4i32;
-            array_free piece;
             #let value = i32_add (i32_mul (hex_digit hi) 16i32) (hex_digit lo);
             #let out = put out (i32_add (bytes_map ()) value) token;
             #continue
@@ -206,18 +207,18 @@
                 tree
                 count
                 (array_set out pos (u8_from_i32 value))
+                piece
                 (i32_add raw 1i32);
         };
         #let (tree, count, piece) = insert_piece tree count piece len token score;
-        #let out = #loop (piece : ArrayVL u8 = piece) (out : ArrayVL u8 = out) (j : i32 = 0i32) {
+        #let (out, piece) = #loop (piece : ArrayVL u8 = piece) (out : ArrayVL u8 = out) (j : i32 = 0i32) {
             #if i32_eq j len {
-                array_free piece;
-                #break out;
+                #break (out, piece);
             };
             #let (piece, c) = array_get piece j;
             #continue piece (array_set out (i32_add pos j) c) (i32_add j 1i32);
         };
-        #continue data next (i32_add token 1i32) tree count out (i32_add raw len);
+        #continue data next (i32_add token 1i32) tree count out piece (i32_add raw len);
     }
 }
 

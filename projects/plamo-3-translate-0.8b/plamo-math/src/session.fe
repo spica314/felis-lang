@@ -111,10 +111,15 @@
         PrefixScratchCache ->
         Session,
 }
+// Retain at most two module sets so alternating short and long requests
+// reuse loaded kernels. No prompt data or KV state is stored here.
 #type PrefixModuleCache : Type[0] {
     disabled : () -> PrefixModuleCache,
     empty : () -> PrefixModuleCache,
-    ready : i32 -> plamo-math::prefix::Modules -> PrefixModuleCache,
+    ready : i32 ->
+        plamo-math::prefix::Modules ->
+        Option (i32, plamo-math::prefix::Modules) ->
+        PrefixModuleCache,
 }
 #type PrefixScratchCache : Type[0] {
     disabled : () -> PrefixScratchCache,
@@ -179,6 +184,7 @@
 }
 #type JoinedLayerModules : Type[0] {
     modules : i64 ->
+        i64 ->
         i64 ->
         i64 ->
         i64 ->
@@ -737,7 +743,14 @@
             {
                 #let _ <- free_prefix_scratch prefix_scratch;
                 #let _ <- #match prefix_modules {
-                    PrefixModuleCache::ready _ mods => plamo-math::prefix::unload mods,
+                    PrefixModuleCache::ready _ mods spare =>
+                        {
+                            #let _ <- plamo-math::prefix::unload mods;
+                            #match spare {
+                                Option::some _ (_, other) => plamo-math::prefix::unload other,
+                                Option::none _ => (),
+                            }
+                        },
                     PrefixModuleCache::disabled _ => (),
                     PrefixModuleCache::empty _ => (),
                 };
@@ -2590,27 +2603,33 @@
 }
 #fn take_prefix_scratch : (cache : PrefixScratchCache) ->
     (rows : i32) ->
-    (plamo-math::prefix::Chunk, PrefixScratchCache)
+    (plamo-math::prefix::Chunk, PrefixScratchCache, i32)
     #with IO
 {
     #match cache {
         PrefixScratchCache::disabled _ =>
             {
                 #let chunk <- plamo-math::prefix::chunk_new rows;
-                (chunk, PrefixScratchCache::disabled ())
+                (chunk, PrefixScratchCache::disabled (), rows)
             },
         PrefixScratchCache::empty _ =>
             {
                 #let chunk <- plamo-math::prefix::chunk_new rows;
-                (chunk, PrefixScratchCache::empty ())
+                (chunk, PrefixScratchCache::empty (), rows)
             },
         PrefixScratchCache::ready previous chunk =>
             {
-                #let chunk <- #if i32_eq previous rows { chunk } #else {
+                // Compact prefill and the diagnostic-capable workspace have
+                // different buffer sizes. Never reuse one layout for the other.
+                #let fits = #if i32_lt previous rows { false } #else #if i32_lt 2048i32 rows {
+                    // Release large allocations when the prompt shrinks substantially.
+                    bool_not (i32_lt (i32_mul rows 2i32) previous)
+                } #else { bool_not (i32_lt 2048i32 previous) };
+                #if fits { (chunk, PrefixScratchCache::empty (), previous) } #else {
                     #let _ <- plamo-math::prefix::chunk_free chunk;
-                    plamo-math::prefix::chunk_new rows
-                };
-                (chunk, PrefixScratchCache::empty ())
+                    #let chunk <- plamo-math::prefix::chunk_new rows;
+                    (chunk, PrefixScratchCache::empty (), rows)
+                }
             },
     }
 }
@@ -2671,30 +2690,45 @@
     pending : i32 -> i32 -> PreparedPrefill,
     projected : Buffer -> PrefixWorkspace -> i32 -> PreparedPrefill,
 }
+#type PrefixReuse : Type[0] {
+    temporary : () -> PrefixReuse,
+    retain : Option (i32, plamo-math::prefix::Modules) -> PrefixReuse,
+}
 #fn take_prefix_modules : (cache : PrefixModuleCache) ->
     (kind : i32) ->
     (residual : bool) ->
     (warp_owned : bool) ->
-    (plamo-math::prefix::Modules, bool)
+    (plamo-math::prefix::Modules, PrefixReuse)
     #with IO
 {
     #match cache {
         PrefixModuleCache::disabled _ =>
             {
                 #let mods <- plamo-math::prefix::load_for_prefix residual warp_owned;
-                (mods, false)
+                (mods, PrefixReuse::temporary ())
             },
         PrefixModuleCache::empty _ =>
             {
                 #let mods <- plamo-math::prefix::load_for_prefix residual warp_owned;
-                (mods, true)
+                (mods, PrefixReuse::retain (Option::none (i32, plamo-math::prefix::Modules)))
             },
-        PrefixModuleCache::ready previous mods =>
+        PrefixModuleCache::ready previous mods spare =>
             {
-                #if i32_eq previous kind { (mods, true) } #else {
-                    #let _ <- plamo-math::prefix::unload mods;
-                    #let mods <- plamo-math::prefix::load_for_prefix residual warp_owned;
-                    (mods, true)
+                #if i32_eq previous kind { (mods, PrefixReuse::retain spare) } #else {
+                    // Keep the most recently used set when a third kind
+                    // (the compensated diagnostic path) enters the cache.
+                    #let active <- #match spare {
+                        Option::none _ => plamo-math::prefix::load_for_prefix residual warp_owned,
+                        Option::some _ (older, other) =>
+                            {
+                                #if i32_eq older kind { other } #else {
+                                    #let _ <- plamo-math::prefix::unload other;
+                                    plamo-math::prefix::load_for_prefix residual warp_owned
+                                }
+                            },
+                    };
+                    #let retained = Option::some (i32, plamo-math::prefix::Modules) (previous, mods);
+                    (active, PrefixReuse::retain retained)
                 }
             },
     }
@@ -2724,19 +2758,19 @@
                                         // Short prefixes benefit from the four-query CTA. Longer ones reuse
                                         // each head's online softmax state within a warp.
                                         #let warp_owned = #if residual { false } #else {
-                                            bool_not (i32_lt count 1024i32)
+                                            bool_not (i32_lt count 448i32)
                                         };
                                         #let kind = #if residual { 2i32 } #else #if warp_owned {
                                             1i32
                                         } #else { 0i32 };
-                                        #let (mods, keep_modules) <- take_prefix_modules
+                                        #let (mods, reuse) <- take_prefix_modules
                                             prefix_modules
                                             kind
                                             residual
                                             warp_owned;
                                         #let (mods, gpu) = plamo-math::prefix::entries mods;
                                         #let rows = plamo-math::prefix::padded_rows count;
-                                        #let (chunk, prefix_scratch) <- take_prefix_scratch
+                                        #let (chunk, prefix_scratch, allocated) <- take_prefix_scratch
                                             prefix_scratch
                                             rows;
                                         #let (chunk, e, ids) <- plamo-math::prefix::embed
@@ -2745,14 +2779,19 @@
                                             ids
                                             count
                                             gpu;
+                                        // All layers populate the entire KV cache. Only the last
+                                        // query tile feeds the vocabulary head in layer 15.
+                                        #let query_start = #if residual { 0i32 }
+                                            #else { i32_sub rows 32i32 };
                                         #let (ls, chunk) <- prefill_prefix_layers
                                             ls
                                             chunk
                                             count
+                                            query_start
                                             gpu;
                                         #let (last, chunk) <- plamo-math::prefix::split_last
                                             chunk
-                                            count
+                                            (i32_sub count query_start)
                                             slice_entry;
                                         #let cache_modules = CacheModules::modules
                                             rotate_module
@@ -2778,16 +2817,17 @@
                                             selection
                                             layer_modules
                                             tail_modules;
-                                        #let (prefix_modules, temporary_modules) = #if keep_modules {
-                                            (
-                                                PrefixModuleCache::ready kind mods,
-                                                Option::none plamo-math::prefix::Modules
-                                            )
-                                        } #else {
-                                            (
-                                                PrefixModuleCache::disabled (),
-                                                Option::some plamo-math::prefix::Modules mods
-                                            )
+                                        #let (prefix_modules, temporary_modules) = #match reuse {
+                                            PrefixReuse::retain spare =>
+                                                (
+                                                    PrefixModuleCache::ready kind mods spare,
+                                                    Option::none plamo-math::prefix::Modules
+                                                ),
+                                            PrefixReuse::temporary _ =>
+                                                (
+                                                    PrefixModuleCache::disabled (),
+                                                    Option::some plamo-math::prefix::Modules mods
+                                                ),
                                         };
                                         (
                                             Session::session
@@ -2805,7 +2845,7 @@
                                                 prefix_scratch,
                                             ids,
                                             last,
-                                            PrefixWorkspace::active rows chunk temporary_modules
+                                            PrefixWorkspace::active allocated chunk temporary_modules
                                         )
                                     },
                             }
@@ -2817,6 +2857,7 @@
 #fn prefill_prefix_layers : (ls : Layers) ->
     (chunk : plamo-math::prefix::Chunk) ->
     (count : i32) ->
+    (query_start : i32) ->
     (gpu : plamo-math::prefix::Entries) ->
     (Layers, plamo-math::prefix::Chunk)
     #with IO
@@ -2825,101 +2866,117 @@
         Layers::layers b0 c0 b1 c1 b2 c2 b3 c3 b4 c4 b5 c5 b6 c6 b7 c7 b8 c8 b9 c9 b10 c10 b11 c11
             b12 c12 b13 c13 b14 c14 b15 c15 =>
             {
-                #let (b0, c0, chunk) <- plamo-math::block::prefill_prefix_layer
+                #let (b0, c0, b1, chunk) <- plamo-math::block::prefill_prefix_step
                     b0
                     c0
+                    b1
                     chunk
                     count
                     gpu;
-                #let (b1, c1, chunk) <- plamo-math::block::prefill_prefix_layer
+                #let (b1, c1, b2, chunk) <- plamo-math::block::prefill_prefix_step
                     b1
                     c1
+                    b2
                     chunk
                     count
                     gpu;
-                #let (b2, c2, chunk) <- plamo-math::block::prefill_prefix_layer
+                #let (b2, c2, b3, chunk) <- plamo-math::block::prefill_prefix_step
                     b2
                     c2
+                    b3
                     chunk
                     count
                     gpu;
-                #let (b3, c3, chunk) <- plamo-math::block::prefill_prefix_layer
+                #let (b3, c3, b4, chunk) <- plamo-math::block::prefill_prefix_step
                     b3
                     c3
+                    b4
                     chunk
                     count
                     gpu;
-                #let (b4, c4, chunk) <- plamo-math::block::prefill_prefix_layer
+                #let (b4, c4, b5, chunk) <- plamo-math::block::prefill_prefix_step
                     b4
                     c4
+                    b5
                     chunk
                     count
                     gpu;
-                #let (b5, c5, chunk) <- plamo-math::block::prefill_prefix_layer
+                #let (b5, c5, b6, chunk) <- plamo-math::block::prefill_prefix_step
                     b5
                     c5
+                    b6
                     chunk
                     count
                     gpu;
-                #let (b6, c6, chunk) <- plamo-math::block::prefill_prefix_layer
+                #let (b6, c6, b7, chunk) <- plamo-math::block::prefill_prefix_step
                     b6
                     c6
+                    b7
                     chunk
                     count
                     gpu;
-                #let (b7, c7, chunk) <- plamo-math::block::prefill_prefix_layer
+                #let (b7, c7, b8, chunk) <- plamo-math::block::prefill_prefix_step
                     b7
                     c7
+                    b8
                     chunk
                     count
                     gpu;
-                #let (b8, c8, chunk) <- plamo-math::block::prefill_prefix_layer
+                #let (b8, c8, b9, chunk) <- plamo-math::block::prefill_prefix_step
                     b8
                     c8
+                    b9
                     chunk
                     count
                     gpu;
-                #let (b9, c9, chunk) <- plamo-math::block::prefill_prefix_layer
+                #let (b9, c9, b10, chunk) <- plamo-math::block::prefill_prefix_step
                     b9
                     c9
+                    b10
                     chunk
                     count
                     gpu;
-                #let (b10, c10, chunk) <- plamo-math::block::prefill_prefix_layer
+                #let (b10, c10, b11, chunk) <- plamo-math::block::prefill_prefix_step
                     b10
                     c10
+                    b11
                     chunk
                     count
                     gpu;
-                #let (b11, c11, chunk) <- plamo-math::block::prefill_prefix_layer
+                #let (b11, c11, b12, chunk) <- plamo-math::block::prefill_prefix_step
                     b11
                     c11
+                    b12
                     chunk
                     count
                     gpu;
-                #let (b12, c12, chunk) <- plamo-math::block::prefill_prefix_layer
+                #let (b12, c12, b13, chunk) <- plamo-math::block::prefill_prefix_step
                     b12
                     c12
+                    b13
                     chunk
                     count
                     gpu;
-                #let (b13, c13, chunk) <- plamo-math::block::prefill_prefix_layer
+                #let (b13, c13, b14, chunk) <- plamo-math::block::prefill_prefix_step
                     b13
                     c13
+                    b14
                     chunk
                     count
                     gpu;
-                #let (b14, c14, chunk) <- plamo-math::block::prefill_prefix_layer
+                #let (b14, c14, b15, chunk) <- plamo-math::block::prefill_prefix_step
                     b14
                     c14
+                    b15
                     chunk
                     count
                     gpu;
-                #let (b15, c15, chunk) <- plamo-math::block::prefill_prefix_layer
+                #let (b15, c15, chunk) <- plamo-math::block::prefill_prefix_last
                     b15
                     c15
                     chunk
                     count
+                    query_start
                     gpu;
                 (
                     Layers::layers
@@ -3540,7 +3597,7 @@
     };
     #let joined <- load_joined_layer_modules ();
     #let (joined_attention, joined_tail, history_entry, tile_entry, merge_entry) = #match joined {
-        JoinedLayerModules::modules _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ a b c d e =>
+        JoinedLayerModules::modules _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ a b c d e =>
             (a, b, c, d, e),
     };
     LayerModules::modules
@@ -3724,6 +3781,9 @@
     #let (status, joined_rotate_module) <- plamo-math::inference_ptx::load_joined_rotate ();
     #let _ <- check status;
     #let joined_rotate_entry <- lookup_entry joined_rotate_module "joined_rotate";
+    #let (status, cache_rotate_module) <- plamo-math::inference_ptx::load_joined_cache_rotate ();
+    #let _ <- check status;
+    #let cache_rotate_entry <- lookup_entry cache_rotate_module "joined_cache_rotate";
     #let (status, rotate_append_module) <- plamo-math::inference_ptx::load_joined_rotate_append ();
     #let _ <- check status;
     #let rotate_append_entry <- lookup_entry rotate_append_module "joined_rotate_append";
@@ -3795,6 +3855,7 @@
         tile_module
         merge_module
         rotate_append_module
+        cache_rotate_module
         (
             JoinedAttentionEntries::entries
                 joined_pre_norm_entry
@@ -3803,6 +3864,7 @@
                 joined_append_entry
                 joined_rotate_entry
                 rotate_append_entry
+                cache_rotate_entry
                 joined_scores_entry
                 joined_scalar_entry
                 joined_parallel_entry
@@ -3831,8 +3893,10 @@
             joined_projection_module joined_attention_residual_module joined_pre_mlp_norm_module
             joined_gate_module joined_activation_module joined_down_module
             joined_mlp_residual_module history_module tile_module merge_module rotate_append_module
-            _ _ _ _ _ =>
+            cache_rotate_module _ _ _ _ _ =>
             {
+                #let status <- IO::cu_module_unload cache_rotate_module;
+                #let _ <- check status;
                 #let status <- IO::cu_module_unload rotate_append_module;
                 #let _ <- check status;
                 #let status <- IO::cu_module_unload merge_module;

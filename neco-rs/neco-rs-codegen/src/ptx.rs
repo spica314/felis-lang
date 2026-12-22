@@ -62,6 +62,7 @@ fn check_collectives(
         && let Some(name) = [
             "pack_f16x2",
             "copy_to_shared_v4_async",
+            "copy_to_shared_v4_async_ca",
             "block_barrier_wait_async",
         ]
         .into_iter()

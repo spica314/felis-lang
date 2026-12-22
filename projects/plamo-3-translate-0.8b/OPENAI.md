@@ -119,10 +119,18 @@ at startup, in addition to the gate/up and down projections. These two
 additional caches use up to 204 MiB of GPU memory. If a cache allocation
 fails, the affected projection packs its weights during prefill.
 
+The server retains the two most recently used sets of CUDA prefill modules.
+This avoids reloading kernels when switching between short and long requests.
+Each request still computes the full prompt and starts with a fresh KV state.
+
 The GPU processes the prompt in one prefill pass. Local attention heads see
 at most the latest 2,048 tokens at each position. Full attention heads see
-the entire causal prefix. The server keeps a reusable GPU workspace sized
-for the most recent prompt (rounded up to 32 rows). At 32K, that workspace
+the entire causal prefix. The server reuses a GPU workspace with capacity
+rounded up to 32 rows. Prompts of up to 2,048 tokens share the largest
+allocation needed since the last switch to this size range. Longer prompts
+use a compact layout. The server shrinks that workspace when the new rounded
+length falls below half the allocated capacity. Switching layouts always
+replaces the workspace. At 32K, the workspace
 alone takes about 1.88 GiB in addition to model weights, caches and CUDA
 runtime allocations.
 

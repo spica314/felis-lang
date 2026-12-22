@@ -1298,8 +1298,18 @@
     (remaining_string_bytes : i32) ->
     (max_decoded : i32) ->
     (ArrayVL u8, i32, i32, ArrayVL u8, i32) {
-    #let initial_budget = remaining_string_bytes;
     #let value = std_core::primitive::array::arrayvl_new u8 max_decoded;
+    json_cursor_string_buffer source len start remaining_string_bytes max_decoded value
+}
+
+#fn json_cursor_string_buffer : (source : ArrayVL u8) ->
+    (len : i32) ->
+    (start : i32) ->
+    (remaining_string_bytes : i32) ->
+    (max_decoded : i32) ->
+    (value : ArrayVL u8) ->
+    (ArrayVL u8, i32, i32, ArrayVL u8, i32) {
+    #let initial_budget = remaining_string_bytes;
     #let (source, index, remaining_string_bytes, value, status) = #loop
         (source : ArrayVL u8 = source)
         (index : i32 = i32_add start 1i32)
@@ -1497,6 +1507,27 @@
         }
     }
 }
+// Same source and status contract as json_cursor_bytes. The caller supplies
+// the capacity. Only the returned prefix is valid on success. On failure the
+// buffer may have been partially overwritten. Both owners are always returned.
+#pub #fn json_cursor_bytes_into : (source : ArrayVL u8) ->
+    (start : i32) ->
+    (out : ArrayVL u8) ->
+    (ArrayVL u8, i32, ArrayVL u8, i32, i32) {
+    #let (source, n) = std_core::primitive::array::array_len source;
+    #if bool_or (i32_lt start 0i32) (i32_gte start n) {
+        #return (source, start, out, 0i32, 1i32);
+    };
+    #let (source, b) = std_core::primitive::array::array_get source start;
+    #if bool_not (u8_eq b '"') {
+        #return (source, start, out, 0i32, 1i32);
+    };
+    #let (out, limit) = std_core::primitive::array::array_len out;
+    #let (source, next, remaining, out, status) = json_cursor_string_buffer
+        source n start limit limit out;
+    (source, next, out, i32_sub limit remaining, status)
+}
+
 #pub #fn json_cursor_string : (source : ArrayVL u8) ->
     (start : i32) ->
     (ArrayVL u8, i32, String, i32) {

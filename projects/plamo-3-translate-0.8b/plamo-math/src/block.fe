@@ -132,7 +132,8 @@
     #let _ <- cuda_check status;
     Buffer::buffer size data
 }
-// A packed session alternates two complete K/V pairs per layer.
+// A packed session reserves two complete K/V pairs per layer. Keep the
+// spare for cropped histories and launches that rebuild the prefix.
 #pub #fn cache_reserve : (cache : Cache) -> Cache #with IO {
     #match cache {
         Cache::cache cap window full layer position used k v table reserve =>
@@ -1201,6 +1202,7 @@
         i64 ->
         i64 ->
         i64 ->
+        i64 ->
         JoinedAttentionEntries,
 }
 #pub #type JoinedTailEntries : Type[0] {
@@ -2149,8 +2151,8 @@
             down,
             Buffer::buffer postmn postm,
             JoinedAttentionEntries::entries pre_norm_entry qkv_entry split_norm_entry append_entry
-                rotate_entry rotate_append_entry scores_entry scalar_entry parallel_entry
-                context_entry,
+                rotate_entry rotate_append_entry cache_rotate_entry scores_entry scalar_entry
+                parallel_entry context_entry,
             JoinedTailEntries::entries projection_entry attention_entry pre_entry gate_entry
                 activation_entry down_entry post_entry
         ) =>
@@ -2260,8 +2262,13 @@
                                             (bool_and cache_rotation (i32_lt 1024i32 count));
                                         #let rotation_grid = #if incremental { i32_add heads 1i32 }
                                             #else #if i32_lt count heads { heads } #else { count };
-                                        #let rotate_entry = #if incremental { rotate_append_entry }
-                                            #else { rotate_entry };
+                                        // The decode kernel also appends K and V. Prefill
+                                        // sequences still launch the separate append kernel.
+                                        #let rotate_entry = #if i32_eq prefill_mode 0i32 {
+                                            cache_rotate_entry
+                                        } #else #if incremental { rotate_append_entry } #else {
+                                            rotate_entry
+                                        };
                                         #let (layer_out, rented) <- #match spare {
                                             ResidualSpare::none _ =>
                                                 {
@@ -2277,6 +2284,15 @@
                                                 Buffer::buffer _ layer_out
                                             ) =>
                                                 {
+                                                    // Decode can extend a reserved pair in place until the
+                                                    // window slides. The launch writes nk/nv and returns
+                                                    // oldk/oldv as the spare. Both pairs have equal capacity.
+                                                    #let extend = bool_and
+                                                        reserved
+                                                        (bool_and (i32_eq keep used) (i32_eq prefill_mode 0i32));
+                                                    #let (oldk, oldv, nk, nv, source_rows) = #if extend {
+                                                        (nk, nv, oldk, oldv, 0i32)
+                                                    } #else { (oldk, oldv, nk, nv, used) };
                                                     #let must_wait = #if wait { true } #else {
                                                         bool_not
                                                             (
@@ -2361,7 +2377,7 @@
                                                             layer_out
                                                             hidden
                                                             heads
-                                                            used
+                                                            source_rows
                                                             keep
                                                             window
                                                             width
@@ -3454,12 +3470,14 @@
     }
 }
 
-#pub #fn prefill_prefix_layer : (block : Block) ->
+#fn run_prefix_layer : (block : Block) ->
     (cache : Cache) ->
+    (next : Option Buffer) ->
     (chunk : plamo-math::prefix::Chunk) ->
     (count : i32) ->
+    (query_start : i32) ->
     (gpu : plamo-math::prefix::Entries) ->
-    (Block, Cache, plamo-math::prefix::Chunk)
+    (Block, Cache, plamo-math::prefix::Chunk, Option Buffer)
     #with IO
 {
     #match (block, cache) {
@@ -3493,22 +3511,26 @@
                     kr
                     count
                     retained
+                    query_start
                     gpu;
+                #let output_count = i32_sub count query_start;
                 #let (chunk, op, op_cache, post, prem) <- plamo-math::prefix::project_attention
                     chunk
                     op
                     op_cache
                     post
                     prem
-                    count
+                    output_count
+                    query_start
                     gpu;
-                #let (chunk, g, d, postm, cached, down_cache) <- plamo-math::packed::prefix_mlp
+                #let (chunk, g, d, postm, next, cached, down_cache) <- plamo-math::packed::prefix_mlp
                     chunk
                     g
                     d
                     postm
+                    next
                     gpu
-                    count
+                    output_count
                     layer
                     cached
                     down_cache;
@@ -3542,15 +3564,73 @@
                         v
                         table
                         (CacheReserve::pair other_k other_v kr),
-                    chunk
+                    chunk,
+                    next
                 )
             },
         (block, cache) =>
             {
+                #let _ <- #match next {
+                    Option::none _ => (),
+                    Option::some _ pre => free pre,
+                };
                 #let _ <- block_free block;
                 #let _ <- cache_free cache;
                 #let _ <- plamo-math::prefix::chunk_free chunk;
                 #let _ <- IO::panic "prefill requires packed weights and reserved KV";
+            },
+    }
+}
+
+// Thread only the next layer's input scale through the MLP launch.
+// Its owner is restored before the next projection consumes scratch.
+#pub #fn prefill_prefix_step : (block : Block) ->
+    (cache : Cache) ->
+    (next : Block) ->
+    (chunk : plamo-math::prefix::Chunk) ->
+    (count : i32) ->
+    (gpu : plamo-math::prefix::Entries) ->
+    (Block, Cache, Block, plamo-math::prefix::Chunk)
+    #with IO
+{
+    #match next {
+        Block::block h heads inner layer (BlockWeights::weights pre qkv qw kw op post prem postm) g d =>
+            {
+                #let (block, cache, chunk, scale) <- run_prefix_layer
+                    block cache (Option::some Buffer pre) chunk count 0i32 gpu;
+                #match scale {
+                    Option::some _ pre =>
+                        (
+                            block,
+                            cache,
+                            Block::block h heads inner layer
+                                (BlockWeights::weights pre qkv qw kw op post prem postm) g d,
+                            chunk
+                        ),
+                    Option::none _ =>
+                        { #let _ <- IO::panic "missing next prefix scale"; },
+                }
+            },
+    }
+}
+
+#pub #fn prefill_prefix_last : (block : Block) ->
+    (cache : Cache) ->
+    (chunk : plamo-math::prefix::Chunk) ->
+    (count : i32) ->
+    (query_start : i32) ->
+    (gpu : plamo-math::prefix::Entries) ->
+    (Block, Cache, plamo-math::prefix::Chunk)
+    #with IO
+{
+    #let (block, cache, chunk, scale) <- run_prefix_layer
+        block cache (Option::none Buffer) chunk count query_start gpu;
+    #match scale {
+        Option::none _ => (block, cache, chunk),
+        Option::some _ pre =>
+            {
+                #let _ <- free pre;
+                #let _ <- IO::panic "unexpected last prefix scale";
             },
     }
 }

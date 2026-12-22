@@ -23,9 +23,12 @@
 // Owned compilation: per-thread linear access capability, not a host owner.
 #bind_builtin "DeviceView" #as DeviceView;
 #bind_builtin "device_get" #as device_get;
+// A scalar global load with the streaming (.cs) cache hint.
+#bind_builtin "device_get_streaming" #as device_get_streaming;
 #bind_builtin "device_set" #as device_set;
 #pub #use DeviceView;
 #pub #use device_get;
+#pub #use device_get_streaming;
 #pub #use device_set;
 
 // Packed per-lane BF16 MMA fragments. See the book's Owned IO and CUDA/PTX reference.
@@ -51,6 +54,7 @@
 #bind_builtin "copy_to_shared_v4" #as copy_to_shared_v4;
 // sm_80 asynchronous 16-byte copy. The CTA must wait before using the tile.
 #bind_builtin "copy_to_shared_v4_async" #as copy_to_shared_v4_async;
+#bind_builtin "copy_to_shared_v4_async_ca" #as copy_to_shared_v4_async_ca;
 #bind_builtin "block_barrier_wait_async" #as block_barrier_wait_async;
 #pub #use SharedView;
 #pub #use shared_i32;
@@ -61,6 +65,7 @@
 #pub #use block_barrier;
 #pub #use copy_to_shared_v4;
 #pub #use copy_to_shared_v4_async;
+#pub #use copy_to_shared_v4_async_ca;
 #pub #use block_barrier_wait_async;
 // Warp-cooperative 8×8 tiles of 16-bit data, returned as packed u32 fragments.
 #bind_builtin "shared_ldmatrix_x2" #as shared_ldmatrix_x2;
@@ -92,3 +97,6 @@
 
 #bind_builtin "div_approx_f32" #as div_approx_f32;
 #pub #use div_approx_f32;
+
+#bind_builtin "max_f32" #as max_f32;
+#pub #use max_f32;

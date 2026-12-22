@@ -3,9 +3,7 @@
 #use std_core::ptx::exp2_approx_f32;
 #use std_core::ptx::device_get_v4;
 #use std_core::ptx::device_set_v4;
-#use std_core::primitive::bool::bool_or;
 #use std_core::ptx::shared_ldmatrix_x4;
-#use std_core::ptx::shared_ldmatrix_x2;
 #use std_core::primitive::f32::f32;
 #use std_core::primitive::f32::f32_div;
 #use std_core::primitive::f32::f32_lt;
@@ -44,6 +42,7 @@
 #use std_core::ptx::shared_i32;
 #use std_core::ptx::copy_to_shared_v4;
 #use std_core::ptx::copy_to_shared_v4_async;
+#use std_core::ptx::copy_to_shared_v4_async_ca;
 #use std_core::ptx::block_barrier_wait_async;
 #use std_core::ptx::shared_get;
 #use std_core::ptx::shared_set;
@@ -192,7 +191,9 @@
         (x, a, b)
     } #else { (x, 0.0f32, 0.0f32) };
     #let packed <- pack_f16x2 a b;
-    #let out <- device_set out word packed;
+    #let row = i32_div word 768i32;
+    #let k = i32_sub word (i32_mul row 768i32);
+    #let out <- device_set out (plamo-math::ptx::prefill_qkv_word row k) packed;
     (x, out)
 }
 
@@ -209,12 +210,7 @@
     #let index = i32_mul word 2i32;
     #let row = i32_div word 768i32;
     #let k = i32_mod word 768i32;
-    #let tile = i32_mul (i32_div row 16i32) 12288i32;
-    #let step = i32_mul (i32_div k 8i32) 128i32;
-    #let half_k = i32_mul (i32_mod (i32_div k 4i32) 2i32) 64i32;
-    #let half_row = i32_mul (i32_mod (i32_div row 8i32) 2i32) 32i32;
-    #let lane = i32_add (i32_mul (i32_mod row 8i32) 4i32) (i32_mod k 4i32);
-    #let dst = i32_add (i32_add tile step) (i32_add (i32_add half_k half_row) lane);
+    #let dst = plamo-math::ptx::prefill_gate_word row k;
     #let (x, a, b) <- #if i32_lt index n {
         #let (x, a) <- device_get x index;
         #let (x, b) <- device_get x (i32_add index 1i32);
@@ -1153,8 +1149,8 @@
     IO::cu_module_load_data pack_prefill_weights_ptx
 }
 
-// QKV uses row-major activations. Separate CTAs prepare activations
-// and weights before the projection reads either scratch buffer.
+// FP16 uses the same 32-row layout as the fused QKV norm. The
+// compensated path keeps its row-major activation components.
 #pub #fn prepare_prefill_qkv : (x : DeviceView f32) ->
     (w : DeviceView u32) ->
     (rounded : DeviceView u32) ->
@@ -1256,7 +1252,7 @@
     #let bottom <- pack_f16x2 c d;
     #if active {
         #let packed <- device_set packed index top;
-        device_set packed (i32_add index 24576i32) bottom
+        device_set packed (i32_add index 32i32) bottom
     } #else { packed }
 }
 
@@ -1274,7 +1270,7 @@
     #let tile = i32_shr word 7i32;
     #let vi = i32_sub word (i32_mul tile 128i32);
     #let b = i32_add (i32_mul (i32_add pair tile) 6144i32) (i32_add (i32_mul step 64i32) vi);
-    #let to = i32_add bank (i32_add word 1024i32);
+    #let to = i32_add bank (i32_add word 2048i32);
     #let (w, s) <- copy_to_shared_v4_async w b s to;
     copy_to_shared_v4_async w (i32_add b 4718592i32) s (i32_add to 1024i32)
 }
@@ -1286,22 +1282,23 @@
     (bank : i32) ->
     (pair : i32) ->
     (step : i32) ->
-    (full_tile : bool) ->
+    (groups : i32) ->
     (DeviceView u32, DeviceView f32, SharedView i32)
     #with PTX
 {
     #let word = i32_mul tid_x 4i32;
-    // Each warp pair covers 16 rows and the two copies span a 64-row CTA.
-    #let half = i32_shr word 8i32;
-    #let a = i32_add
-        (i32_add (i32_mul row 12288i32) (i32_mul half 12288i32))
-        (i32_add (i32_mul step 128i32) (i32_sub word (i32_mul half 256i32)));
-    #let upper = #if full_tile { 24576i32 } #else { 0i32 };
+    // Each half of the CTA supplies four 16-row groups. Redirect the
+    // final incomplete tile's inactive groups to its first valid group.
+    #let group = i32_shr word 8i32;
+    #let local = i32_add (i32_mul step 128i32) (i32_sub word (i32_mul group 256i32));
+    #let first = i32_add row group;
+    #let second = i32_add first 4i32;
+    #let lower = #if i32_lt first groups { first } #else { row };
+    #let upper = #if i32_lt second groups { second } #else { row };
     #let dest = i32_add bank word;
-    #let (x, s) <- copy_to_shared_v4_async x a s dest;
-    #let (x, s) <- copy_to_shared_v4_async x (i32_add a upper) s (i32_add dest 512i32);
+    #let (x, s) <- copy_to_shared_v4_async x (i32_add (i32_mul lower 12288i32) local) s dest;
+    #let (x, s) <- copy_to_shared_v4_async x (i32_add (i32_mul upper 12288i32) local) s (i32_add dest 1024i32);
     #let (w, s) <- wide_gate_b_stage w s bank pair step word;
-    #let (w, s) <- wide_gate_b_stage w s bank pair step (i32_add word 512i32);
     (x, w, s)
 }
 
@@ -1310,13 +1307,6 @@
 #fn fp16_gate_load_a : (s : SharedView i32) -> (at : i32) -> (SharedView i32, (u32, u32, u32, u32))
     #with PTX
 { shared_ldmatrix_x4 s (i32_add at (i32_mul lane_id 4i32)) }
-
-#fn fp16_gate_load_b : (s : SharedView i32) -> (at : i32) -> (SharedView i32, (u32, u32))
-    #with PTX
-{
-    #let row = i32_sub lane_id (i32_mul (i32_shr lane_id 4i32) 16i32);
-    shared_ldmatrix_x2 s (i32_add at (i32_mul row 4i32))
-}
 
 // Each warp shares one B fragment across two 16-row A fragments.
 #fn wide_gate_accumulate : (s : SharedView i32) ->
@@ -1365,33 +1355,110 @@
     #let (s, top) <- fp16_gate_load_a s a_index;
     #let (s, bottom) <- fp16_gate_load_a s (i32_add a_index 256i32);
     #let b_index = i32_add
-        (i32_add (i32_add bank 1024i32) (i32_mul column_warp 512i32))
+        (i32_add (i32_add bank 2048i32) (i32_mul column_warp 512i32))
         (i32_mul k 64i32);
-    #let (s, b) <- fp16_gate_load_b s (i32_add b_index 0i32);
-    #let g0 <- mma_f16 top b g0;
-    #let g4 <- mma_f16 bottom b g4;
-    #let (s, b) <- fp16_gate_load_b s (i32_add b_index 1024i32);
-    #let u0 <- mma_f16 top b u0;
-    #let u4 <- mma_f16 bottom b u4;
-    #let (s, b) <- fp16_gate_load_b s (i32_add b_index 128i32);
-    #let g1 <- mma_f16 top b g1;
-    #let g5 <- mma_f16 bottom b g5;
-    #let (s, b) <- fp16_gate_load_b s (i32_add b_index 1152i32);
-    #let u1 <- mma_f16 top b u1;
-    #let u5 <- mma_f16 bottom b u5;
-    #let (s, b) <- fp16_gate_load_b s (i32_add b_index 256i32);
-    #let g2 <- mma_f16 top b g2;
-    #let g6 <- mma_f16 bottom b g6;
-    #let (s, b) <- fp16_gate_load_b s (i32_add b_index 1280i32);
-    #let u2 <- mma_f16 top b u2;
-    #let u6 <- mma_f16 bottom b u6;
-    #let (s, b) <- fp16_gate_load_b s (i32_add b_index 384i32);
-    #let g3 <- mma_f16 top b g3;
-    #let g7 <- mma_f16 bottom b g7;
-    #let (s, b) <- fp16_gate_load_b s (i32_add b_index 1408i32);
-    #let u3 <- mma_f16 top b u3;
-    #let u7 <- mma_f16 bottom b u7;
+    // Address two adjacent eight-column fragments with one warp load.
+    #let half = i32_shr lane_id 4i32;
+    #let address = i32_add b_index (i32_add (i32_mul lane_id 4i32) (i32_mul half 64i32));
+    #let (s, (b0, b1, b2, b3)) <- shared_ldmatrix_x4 s (i32_add address 0i32);
+    #let g0 <- mma_f16 top (b0, b1) g0;
+    #let g1 <- mma_f16 top (b2, b3) g1;
+    #let g4 <- mma_f16 bottom (b0, b1) g4;
+    #let g5 <- mma_f16 bottom (b2, b3) g5;
+    #let (s, (b0, b1, b2, b3)) <- shared_ldmatrix_x4 s (i32_add address 1024i32);
+    #let u0 <- mma_f16 top (b0, b1) u0;
+    #let u1 <- mma_f16 top (b2, b3) u1;
+    #let u4 <- mma_f16 bottom (b0, b1) u4;
+    #let u5 <- mma_f16 bottom (b2, b3) u5;
+    #let (s, (b0, b1, b2, b3)) <- shared_ldmatrix_x4 s (i32_add address 256i32);
+    #let g2 <- mma_f16 top (b0, b1) g2;
+    #let g3 <- mma_f16 top (b2, b3) g3;
+    #let g6 <- mma_f16 bottom (b0, b1) g6;
+    #let g7 <- mma_f16 bottom (b2, b3) g7;
+    #let (s, (b0, b1, b2, b3)) <- shared_ldmatrix_x4 s (i32_add address 1280i32);
+    #let u2 <- mma_f16 top (b0, b1) u2;
+    #let u3 <- mma_f16 top (b2, b3) u3;
+    #let u6 <- mma_f16 bottom (b0, b1) u6;
+    #let u7 <- mma_f16 bottom (b2, b3) u7;
     (s, g0, g1, g2, g3, g4, g5, g6, g7, u0, u1, u2, u3, u4, u5, u6, u7)
+}
+
+#type_alias GateTile = (
+    GateFragment,
+    GateFragment,
+    GateFragment,
+    GateFragment,
+    GateFragment,
+    GateFragment,
+    GateFragment,
+    GateFragment,
+    GateFragment,
+    GateFragment,
+    GateFragment,
+    GateFragment,
+    GateFragment,
+    GateFragment,
+    GateFragment,
+    GateFragment
+);
+
+// Consume both K16 halves from a single K32 bank.
+#fn gate_bank : (s : SharedView i32) ->
+    (bank : i32) ->
+    (row_warp : i32) ->
+    (column_warp : i32) ->
+    (tile : GateTile) ->
+    (SharedView i32, GateTile)
+    #with PTX
+{
+    #let (g0, g1, g2, g3, g4, g5, g6, g7, u0, u1, u2, u3, u4, u5, u6, u7) = tile;
+    #let (s, g0, g1, g2, g3, g4, g5, g6, g7, u0, u1, u2, u3, u4, u5, u6, u7) <-
+        wide_gate_accumulate
+            s
+            bank
+            row_warp
+            column_warp
+            0i32
+            g0
+            g1
+            g2
+            g3
+            g4
+            g5
+            g6
+            g7
+            u0
+            u1
+            u2
+            u3
+            u4
+            u5
+            u6
+            u7;
+    #let (s, g0, g1, g2, g3, g4, g5, g6, g7, u0, u1, u2, u3, u4, u5, u6, u7) <-
+        wide_gate_accumulate
+            s
+            bank
+            row_warp
+            column_warp
+            1i32
+            g0
+            g1
+            g2
+            g3
+            g4
+            g5
+            g6
+            g7
+            u0
+            u1
+            u2
+            u3
+            u4
+            u5
+            u6
+            u7;
+    (s, (g0, g1, g2, g3, g4, g5, g6, g7, u0, u1, u2, u3, u4, u5, u6, u7))
 }
 
 #fn store_gate_swiglu : (x : DeviceView u32) ->
@@ -1417,18 +1484,18 @@
     #with PTX
 {
     #let x <- fused_swiglu_pair x (i32_add index 0i32) active g0 u0;
-    #let x <- fused_swiglu_pair x (i32_add index 4i32) active g1 u1;
-    #let x <- fused_swiglu_pair x (i32_add index 8i32) active g2 u2;
-    #let x <- fused_swiglu_pair x (i32_add index 12i32) active g3 u3;
-    #let bottom = i32_add index (i32_mul 16i32 3072i32);
+    #let x <- fused_swiglu_pair x (i32_add index 128i32) active g1 u1;
+    #let x <- fused_swiglu_pair x (i32_add index 256i32) active g2 u2;
+    #let x <- fused_swiglu_pair x (i32_add index 384i32) active g3 u3;
+    #let bottom = i32_add index (i32_mul 16i32 4i32);
     #let x <- fused_swiglu_pair x bottom active g4 u4;
-    #let x <- fused_swiglu_pair x (i32_add bottom 4i32) active g5 u5;
-    #let x <- fused_swiglu_pair x (i32_add bottom 8i32) active g6 u6;
-    #let x <- fused_swiglu_pair x (i32_add bottom 12i32) active g7 u7;
+    #let x <- fused_swiglu_pair x (i32_add bottom 128i32) active g5 u5;
+    #let x <- fused_swiglu_pair x (i32_add bottom 256i32) active g6 u6;
+    #let x <- fused_swiglu_pair x (i32_add bottom 384i32) active g7 u7;
     x
 }
 
-// Four warps share a K32 tile of weights for 64 gate/up pairs.
+// Eight warps share a K32 tile of weights for 64 gate/up pairs.
 // The FP32 accumulation order is preserved. The fused SwiGLU epilogue can
 // change the rounded FP16 result because it approximates exp and division.
 #pub #fn fp16_mma_prefill_gate : (x : DeviceView u32) ->
@@ -1438,8 +1505,8 @@
     (DeviceView u32, DeviceView f32, DeviceView f32)
     #with PTX
 {
-    #let s <- shared_i32 6144i32;
-    #let rows = i32_shr (i32_add m 63i32) 6i32;
+    #let s <- shared_i32 8192i32;
+    #let rows = i32_shr (i32_add m 127i32) 7i32;
     #let stripes = i32_shr rows 3i32;
     #let full = i32_mul stripes 768i32;
     // Visit the same output columns for eight row tiles while weights are in L2.
@@ -1460,98 +1527,44 @@
         (row, i32_mul column 8i32)
     };
     #let warp = i32_shr tid_x 5i32;
-    // Four warps cover the 64-row by 64-output-pair CTA in a 2x2 arrangement.
+    // Eight warps cover the 128-row by 64-output-pair CTA in a 4x2 arrangement.
     #let row_warp = i32_shr warp 1i32;
     #let column_warp = i32_sub warp (i32_mul row_warp 2i32);
-    #let full_tile = i32_lt (i32_add (i32_mul row 64i32) 32i32) m;
-    // Seed tile zero. Each K32 step consumes one 12 KiB bank while
+    #let groups = i32_shr m 4i32;
+    // Seed tile zero. Each K32 step consumes one 16 KiB bank while
     // the next tile is copied into the other bank.
-    #let (x, w, s) <- wide_gate_stage x w s (i32_mul row 4i32) 0i32 pair 0i32 full_tile;
+    #let (x, w, s) <- wide_gate_stage x w s (i32_mul row 8i32) 0i32 pair 0i32 groups;
     #let _ <- block_barrier_wait_async ();
     #let zero = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
-    #let (x, w, s, g0, g1, g2, g3, g4, g5, g6, g7, u0, u1, u2, u3, u4, u5, u6, u7) <- #loop
+    // K=1536 has exactly 24 pairs of K32 stages. Keeping bank addresses
+    // constant lets the compiler fold offsets into the matrix loads.
+    #let tile = (zero, zero, zero, zero, zero, zero, zero, zero, zero, zero, zero, zero, zero, zero, zero, zero);
+    #let (x, w, s, tile) <- #loop
         (x : DeviceView u32 = x)
         (w : DeviceView f32 = w)
         (s : SharedView i32 = s)
         (step : i32 = 0i32)
-        (bank : i32 = 0i32)
-        (g0 : GateFragment = zero)
-        (g1 : GateFragment = zero)
-        (g2 : GateFragment = zero)
-        (g3 : GateFragment = zero)
-        (g4 : GateFragment = zero)
-        (g5 : GateFragment = zero)
-        (g6 : GateFragment = zero)
-        (g7 : GateFragment = zero)
-        (u0 : GateFragment = zero)
-        (u1 : GateFragment = zero)
-        (u2 : GateFragment = zero)
-        (u3 : GateFragment = zero)
-        (u4 : GateFragment = zero)
-        (u5 : GateFragment = zero)
-        (u6 : GateFragment = zero)
-        (u7 : GateFragment = zero)
+        (tile : GateTile = tile)
     {
         #if i32_gte step 96i32 {
-            #break (x, w, s, g0, g1, g2, g3, g4, g5, g6, g7, u0, u1, u2, u3, u4, u5, u6, u7);
+            #break (x, w, s, tile);
         };
-        #let next = i32_add step 2i32;
-        #let other = i32_sub 3072i32 bank;
-        #let (x, w, s) <- #if i32_lt next 96i32 {
-            wide_gate_stage x w s (i32_mul row 4i32) other pair next full_tile
-        } #else { (x, w, s) };
-        #let (s, g0, g1, g2, g3, g4, g5, g6, g7, u0, u1, u2, u3, u4, u5, u6, u7) <-
-            wide_gate_accumulate
-                s
-                bank
-                row_warp
-                column_warp
-                0i32
-                g0
-                g1
-                g2
-                g3
-                g4
-                g5
-                g6
-                g7
-                u0
-                u1
-                u2
-                u3
-                u4
-                u5
-                u6
-                u7;
-        #let (s, g0, g1, g2, g3, g4, g5, g6, g7, u0, u1, u2, u3, u4, u5, u6, u7) <-
-            wide_gate_accumulate
-                s
-                bank
-                row_warp
-                column_warp
-                1i32
-                g0
-                g1
-                g2
-                g3
-                g4
-                g5
-                g6
-                g7
-                u0
-                u1
-                u2
-                u3
-                u4
-                u5
-                u6
-                u7;
+        #let group = i32_mul row 8i32;
+        #let (x, w, s) <- wide_gate_stage x w s group 4096i32 pair (i32_add step 2i32) groups;
+        #let (s, tile) <- gate_bank s 0i32 row_warp column_warp tile;
         #let _ <- block_barrier_wait_async ();
-        #continue x w s next other g0 g1 g2 g3 g4 g5 g6 g7 u0 u1 u2 u3 u4 u5 u6 u7;
+        #let next = i32_add step 4i32;
+        #let (x, w, s) <- #if i32_lt next 96i32 {
+            wide_gate_stage x w s group 0i32 pair next groups
+        } #else { (x, w, s) };
+        #let (s, tile) <- gate_bank s 4096i32 row_warp column_warp tile;
+        #let _ <- block_barrier_wait_async ();
+        #continue x w s next tile;
     };
+    #let (g0, g1, g2, g3, g4, g5, g6, g7, u0, u1, u2, u3, u4, u5, u6, u7) = tile;
     #let _ <- shared_end s;
     #let row = i32_add
-        (i32_mul row 64i32)
+        (i32_mul row 128i32)
         (i32_add (i32_mul row_warp 32i32) (i32_shr lane_id 2i32));
     #let col = i32_add
         (i32_mul pair 4i32)
@@ -1560,12 +1573,19 @@
                 (i32_mul column_warp 16i32)
                 (i32_sub lane_id (i32_mul (i32_shr lane_id 2i32) 4i32))
         );
-    #let index = i32_add (i32_mul m 1536i32) (i32_add (i32_mul row 3072i32) col);
-    #let active = bool_or full_tile (i32_eq row_warp 0i32);
+    // Store each K8 fragment as 32 consecutive four-word rows. The down
+    // projection can copy a complete warp's fragment in one contiguous read.
+    #let group = i32_shr row 5i32;
+    #let local = i32_sub row (i32_mul group 32i32);
+    #let fragment = i32_shr col 2i32;
+    #let lane = i32_sub col (i32_mul fragment 4i32);
+    #let base = i32_add (i32_mul m 1536i32) (i32_mul group 98304i32);
+    #let index = i32_add (i32_add base (i32_mul fragment 128i32)) (i32_add (i32_mul local 4i32) lane);
+    #let active = i32_lt row m;
     #let x <- store_gate_swiglu x index active g0 g1 g2 g3 g4 g5 g6 g7 u0 u1 u2 u3 u4 u5 u6 u7;
     (x, w, out)
 }
-#compile_ptx fp16_mma_prefill_gate #to fp16_mma_prefill_gate_ptx #with sm_80 #block_x 128;
+#compile_ptx fp16_mma_prefill_gate #to fp16_mma_prefill_gate_ptx #with sm_80 #block_x 256;
 #pub #fn load_fp16_prefill_gate : (unit : ()) -> (i32, i64) #with IO {
     IO::cu_module_load_data fp16_mma_prefill_gate_ptx
 }
@@ -1980,7 +2000,7 @@
 #fn stage_projection_k32_b : (w : DeviceView f32) ->
     (s : SharedView i32) ->
     (k_words : i32) ->
-    (pipeline : bool) ->
+    (cached : bool) ->
     (bank : i32) ->
     (base : i32) ->
     (word : i32) ->
@@ -1991,26 +2011,25 @@
     #let source = i32_add
         base
         (i32_add (i32_mul tile (i32_mul k_words 8i32)) (i32_sub word (i32_mul tile 128i32)));
-    #if pipeline {
-        copy_to_shared_v4_async w source s (i32_add bank (i32_add word 1024i32))
-    } #else {
-        copy_to_shared_v4 w source s (i32_add bank (i32_add word 1024i32))
+    #let dst = i32_add bank (i32_add word 1024i32);
+    #if cached { copy_to_shared_v4_async_ca w source s dst } #else {
+        copy_to_shared_v4_async w source s dst
     }
 }
 #fn stage_projection_weights : (w : DeviceView f32) ->
     (s : SharedView i32) ->
     (k_words : i32) ->
-    (pipeline : bool) ->
+    (cached : bool) ->
     (bank : i32) ->
     (weight : i32) ->
     (DeviceView f32, SharedView i32)
     #with PTX
 {
     #let word = i32_mul tid_x 4i32;
-    #let (w, s) <- stage_projection_k32_b w s k_words pipeline bank weight word;
-    #let (w, s) <- stage_projection_k32_b w s k_words pipeline bank weight (i32_add word 512i32);
-    #let (w, s) <- stage_projection_k32_b w s k_words pipeline bank weight (i32_add word 1024i32);
-    #let (w, s) <- stage_projection_k32_b w s k_words pipeline bank weight (i32_add word 1536i32);
+    #let (w, s) <- stage_projection_k32_b w s k_words cached bank weight word;
+    #let (w, s) <- stage_projection_k32_b w s k_words cached bank weight (i32_add word 512i32);
+    #let (w, s) <- stage_projection_k32_b w s k_words cached bank weight (i32_add word 1024i32);
+    #let (w, s) <- stage_projection_k32_b w s k_words cached bank weight (i32_add word 1536i32);
     (w, s)
 }
 
@@ -2018,28 +2037,47 @@
     (k_words : i32) ->
     (columns : i32) ->
     (input_base : i32) ->
+    (tall : bool) ->
     (i32, i32, i32, i32, i32, i32, i32, i32, i32, i32)
     #with PTX
 {
     // The work-group IDs and all tile offsets are nonnegative and bounded.
-    // QKV and down have 18 and 12 column tiles respectively. Visit
-    // full stripes in groups of six columns and four row tiles.
-    #let stripe = i32_mul columns 4i32;
-    #let full_rows = i32_mul (i32_shr m 8i32) 4i32;
-    #let (row, col) = #if i32_lt ctaid_x (i32_mul full_rows columns) {
-        #let local = i32_mod ctaid_x stripe;
-        #let subrow = i32_div local 6i32;
-        #let row_in_stripe = i32_sub subrow (i32_mul (i32_shr subrow 2i32) 4i32);
-        #let row = i32_add (i32_mul (i32_div ctaid_x stripe) 4i32) row_in_stripe;
-        #let col = i32_add (i32_mul (i32_div local 24i32) 6i32) (i32_mod local 6i32);
-        (row, col)
-    } #else { (i32_div ctaid_x columns, i32_mod ctaid_x columns) };
+    // The long down projection visits all rows in a stripe for one
+    // weight tile before advancing to the next of the twelve columns.
+    #let (row, col) = #if tall {
+        #let rows = i32_shr (i32_add m 127i32) 7i32;
+        #let base = i32_mul (i32_div ctaid_x 48i32) 4i32;
+        #let local = i32_sub ctaid_x (i32_mul base 12i32);
+        #let left = i32_sub rows base;
+        #let stripe = #if i32_lt left 4i32 { left } #else { 4i32 };
+        #let col = i32_div local stripe;
+        (i32_add base (i32_sub local (i32_mul stripe col)), col)
+    } #else {
+        #let stripe = i32_mul columns 4i32;
+        #let full_rows = i32_mul (i32_shr m 8i32) 4i32;
+        #if i32_lt ctaid_x (i32_mul full_rows columns) {
+            #let local = i32_mod ctaid_x stripe;
+            #let subrow = i32_div local 6i32;
+            #let row_in_stripe = i32_sub subrow (i32_mul (i32_shr subrow 2i32) 4i32);
+            #let row = i32_add (i32_mul (i32_div ctaid_x stripe) 4i32) row_in_stripe;
+            #let col = i32_add (i32_mul (i32_div local 24i32) 6i32) (i32_mod local 6i32);
+            (row, col)
+        } #else { (i32_div ctaid_x columns, i32_mod ctaid_x columns) }
+    };
     #let warp = i32_shr tid_x 5i32;
     #let row_warp = i32_shr warp 1i32;
     #let column_warp = i32_sub warp (i32_mul row_warp 2i32);
-    #let source = i32_add input_base (i32_mul (i32_mul row 64i32) k_words);
+    #let row = #if tall { i32_mul row 2i32 } #else { row };
+    // Each half of a tall CTA stages 64 rows. In the final CTA either
+    // half can have missing rows, so redirect its reads to valid input.
+    #let base_row = i32_mul row 64i32;
+    #let first = #if tall {
+        #let group = i32_add base_row (i32_mul (i32_shr tid_x 7i32) 64i32);
+        #if i32_lt group m { group } #else { base_row }
+    } #else { base_row };
+    #let source = i32_add input_base (i32_mul first k_words);
     // Reuse the lower rows when the final block has only 32 valid rows.
-    #let source_upper = #if i32_lt (i32_add (i32_mul row 64i32) 32i32) m {
+    #let source_upper = #if i32_lt (i32_add first 32i32) m {
         i32_add source (i32_mul 32i32 k_words)
     } #else { source };
     #let weight = i32_mul (i32_mul col 128i32) k_words;
@@ -2052,10 +2090,14 @@
     #let a = i32_add
         (i32_mul row_warp 128i32)
         (i32_add pair_address (i32_mul (i32_shr lane_id 4i32) 256i32));
+    // Two 1024-word activation tiles precede the weights in tall CTAs.
+    // The row_warp offset above already accounts for 256 of those words.
+    #let a = #if tall { i32_add a (i32_mul (i32_shr row_warp 1i32) 768i32) } #else { a };
     #let b_tile = 128i32;
     #let b_region = i32_mul b_tile 8i32;
     #let b_pair = i32_add pair_address (i32_mul (i32_shr lane_id 4i32) b_tile);
     #let b = i32_add (i32_add b_region (i32_mul column_warp b_region)) b_pair;
+    #let b = #if tall { i32_add b 1024i32 } #else { b };
     #let b_stride = i32_mul b_tile 2i32;
     (row, col, row_warp, column_warp, source, source_upper, weight, a, b, b_stride)
 }
@@ -2182,6 +2224,7 @@
     (w : DeviceView f32) ->
     (s : SharedView i32) ->
     (k_words : i32) ->
+    (tall : bool) ->
     (pipeline : bool) ->
     (bank : i32) ->
     (lower : i32) ->
@@ -2190,22 +2233,95 @@
     (DeviceView u32, DeviceView f32, SharedView i32)
     #with PTX
 {
-    #let row = i32_shr tid_x 2i32;
-    #let fragment = i32_sub tid_x (i32_mul row 4i32);
-    #let offset = i32_add (i32_mul row k_words) (i32_mul fragment 4i32);
-    #let shared = i32_add bank (i32_add (i32_mul fragment 256i32) (i32_mul row 4i32));
+    // The fused gate and QKV normalization both group 32 consecutive rows.
+    #let word = i32_mul tid_x 4i32;
+    #let offset = i32_sub word (i32_mul (i32_shr tid_x 7i32) 512i32);
+    #let shared = i32_add bank (i32_add word (i32_mul (i32_shr tid_x 5i32) 128i32));
+    // Start weight transfers before loading activations. Even the single-bank
+    // path waits for these asynchronous copies before reading the tile.
+    // Cache short-prefix tiles in L1. The tall down kernel also pipelines
+    // copies, but its larger working set uses global-level caching.
+    #let (w, s) <- #if tall {
+        #let word = i32_mul tid_x 4i32;
+        #let dst = i32_add bank 1024i32;
+        #let (w, s) <- stage_projection_k32_b w s k_words false dst weight word;
+        stage_projection_k32_b w s k_words false dst weight (i32_add word 1024i32)
+    } #else { stage_projection_weights w s k_words pipeline bank weight };
     #let (x, s) <- #if pipeline {
-        copy_to_shared_v4_async x (i32_add lower offset) s shared
+        #if tall {
+            copy_to_shared_v4_async x (i32_add lower offset) s shared
+        } #else {
+            copy_to_shared_v4_async_ca x (i32_add lower offset) s shared
+        }
     } #else {
         copy_to_shared_v4 x (i32_add lower offset) s shared
     };
     #let (x, s) <- #if pipeline {
-        copy_to_shared_v4_async x (i32_add upper offset) s (i32_add shared 128i32)
+        #if tall {
+            copy_to_shared_v4_async x (i32_add upper offset) s (i32_add shared 128i32)
+        } #else {
+            copy_to_shared_v4_async_ca x (i32_add upper offset) s (i32_add shared 128i32)
+        }
     } #else {
         copy_to_shared_v4 x (i32_add upper offset) s (i32_add shared 128i32)
     };
-    #let (w, s) <- stage_projection_weights w s k_words pipeline bank weight;
     (x, w, s)
+}
+
+#fn projection_bank : (x : DeviceView u32) ->
+    (w : DeviceView f32) ->
+    (s : SharedView i32) ->
+    (k_words : i32) ->
+    (tall : bool) ->
+    (pipeline : bool) ->
+    (source : i32) ->
+    (source_upper : i32) ->
+    (weight : i32) ->
+    (stride : i32) ->
+    (a : i32) ->
+    (b : i32) ->
+    (b_stride : i32) ->
+    (k : i32) ->
+    (bank : i32) ->
+    (other : i32) ->
+    (acc : ProjectionTile) ->
+    (DeviceView u32, DeviceView f32, SharedView i32, ProjectionTile)
+    #with PTX
+{
+    #let next = i32_add k 16i32;
+    #let (x, w, s) <- #if pipeline { (x, w, s) } #else {
+        #let offset = i32_mul k stride;
+        stage_projection_k32
+            x
+            w
+            s
+            k_words
+            tall
+            false
+            0i32
+            (i32_add source offset)
+            (i32_add source_upper offset)
+            (i32_add weight (i32_mul k 8i32))
+    };
+    #let _ <- block_barrier_wait_async ();
+    #let (x, w, s) <- #if bool_and pipeline (i32_lt next k_words) {
+        stage_projection_k32
+            x
+            w
+            s
+            k_words
+            tall
+            true
+            other
+            (i32_add source (i32_mul next stride))
+            (i32_add source_upper (i32_mul next stride))
+            (i32_add weight (i32_mul next 8i32))
+    } #else { (x, w, s) };
+    #let (s, acc) <- projection_tile_step s bank a b b_stride acc;
+    // For double buffering the following wait synchronizes readers
+    // before the current bank is reused.
+    #let _ <- #if pipeline { () } #else { block_barrier () };
+    (x, w, s, acc)
 }
 
 #fn fp16_projection_k32 : (x : DeviceView u32) ->
@@ -2217,53 +2333,41 @@
     (n : i32) ->
     (columns : i32) ->
     (input_base : i32) ->
+    (tall : bool) ->
     (pipeline : bool) ->
     (DeviceView u32, DeviceView f32, DeviceView f32, SharedView i32)
     #with PTX
 {
     #let (row, col, row_warp, column_warp, source, source_upper, weight, a, b, b_stride) <-
-        projection_tile m k_words columns input_base;
-    // One K32 tile uses 1024 words for activations and 2048 for weights.
-    // Short prefixes overlap loads and arithmetic. Long prefixes keep
-    // a single tile so more CTAs can run concurrently.
+        projection_tile m k_words columns input_base tall;
+    // Each K32 bank holds 2048 weight words and 1024 or 2048
+    // activation words. The two down kernels overlap copies with MMAs.
     #let (x, w, s) <- #if pipeline {
-        stage_projection_k32 x w s k_words true 0i32 source source_upper weight
+        stage_projection_k32 x w s k_words tall true 0i32 source source_upper weight
     } #else { (x, w, s) };
-    #let advance = 16i32;
+    #let span = #if pipeline {
+        #if tall { 4096i32 } #else { 3072i32 }
+    } #else { 0i32 };
+    #let stride = 32i32;
 
     #let (x, w, s, acc) <- #loop
         (x : DeviceView u32 = x)
         (w : DeviceView f32 = w)
         (s : SharedView i32 = s)
         (k : i32 = 0i32)
-        (bank : i32 = 0i32)
         (acc : ProjectionTile = empty_projection_tile ())
     {
         #if i32_gte k k_words {
             #break (x, w, s, acc);
         };
-        #let next = i32_add k advance;
-        #let other = #if pipeline { i32_sub 3072i32 bank } #else { 0i32 };
-        #let (x, w, s) <- #if pipeline { (x, w, s) } #else {
-            stage_projection_k32 x w s k_words false 0i32 (i32_add source k) (i32_add source_upper k)
-                (i32_add weight (i32_mul k 8i32))
-        };
-        #let _ <- #if pipeline { block_barrier_wait_async () } #else { block_barrier () };
-        #let (x, w, s) <- #if bool_and pipeline (i32_lt next k_words) {
-            stage_projection_k32
-                x
-                w
-                s
-                k_words
-                true
-                other
-                (i32_add source next)
-                (i32_add source_upper next)
-                (i32_add weight (i32_mul next 8i32))
-        } #else { (x, w, s) };
-        #let (s, acc) <- projection_tile_step s bank a b b_stride acc;
-        #let _ <- block_barrier ();
-        #continue x w s next other acc;
+        // Both K dimensions are multiples of 64 half values.
+        #let (x, w, s, acc) <- projection_bank
+            x w s k_words tall pipeline source source_upper weight stride
+            a b b_stride k 0i32 span acc;
+        #let (x, w, s, acc) <- projection_bank
+            x w s k_words tall pipeline source source_upper weight stride
+            a b b_stride (i32_add k 16i32) span 0i32 acc;
+        #continue x w s (i32_add k 32i32) acc;
     };
     #let out <- store_projection_tile out m n row col row_warp column_warp acc;
     (x, w, out, s)
@@ -2282,21 +2386,31 @@
     (DeviceView f32, DeviceView f32, SharedView i32)
     #with PTX
 {
-    #let row = i32_shr tid_x 2i32;
-    #let fragment = i32_sub tid_x (i32_mul row 4i32);
-    #let offset = i32_add (i32_mul row k_words) (i32_mul fragment 4i32);
-    #let shared = i32_add bank (i32_add (i32_mul fragment 256i32) (i32_mul row 4i32));
+    #let (offset, shared) = #if pipeline {
+        #let row = i32_shr tid_x 2i32;
+        #let fragment = i32_sub tid_x (i32_mul row 4i32);
+        #let offset = i32_add (i32_mul row k_words) (i32_mul fragment 4i32);
+        #let shared = i32_add bank (i32_add (i32_mul fragment 256i32) (i32_mul row 4i32));
+        (offset, shared)
+    } #else {
+        #let word = i32_mul tid_x 4i32;
+        // Warp-owned attention emits four words per row in groups of 32.
+        // The upper group fills the gaps between the lower warp fragments.
+        (word, i32_add word (i32_mul (i32_shr tid_x 5i32) 128i32))
+    };
+    // Start weight transfers before loading activations. Even the single-bank
+    // path waits for these asynchronous copies before reading the tile.
+    #let (w, s) <- stage_projection_weights w s k_words pipeline bank weight;
     #let (x, s) <- #if pipeline {
-        copy_to_shared_v4_async x (i32_add lower offset) s shared
+        copy_to_shared_v4_async_ca x (i32_add lower offset) s shared
     } #else {
         copy_to_shared_v4 x (i32_add lower offset) s shared
     };
     #let (x, s) <- #if pipeline {
-        copy_to_shared_v4_async x (i32_add upper offset) s (i32_add shared 128i32)
+        copy_to_shared_v4_async_ca x (i32_add upper offset) s (i32_add shared 128i32)
     } #else {
         copy_to_shared_v4 x (i32_add upper offset) s (i32_add shared 128i32)
     };
-    #let (w, s) <- stage_projection_weights w s k_words pipeline bank weight;
     (x, w, s)
 }
 
@@ -2311,7 +2425,7 @@
 {
     #let k_words = 1024i32;
     #let (row, col, row_warp, column_warp, source, source_upper, weight, a, b, b_stride) <-
-        projection_tile m k_words 12i32 0i32;
+        projection_tile m k_words 12i32 0i32 false;
     // One K32 tile uses 1024 words for activations and 2048 for weights.
     // Short prefixes overlap loads and arithmetic. Long prefixes keep
     // a single tile so more CTAs can run concurrently.
@@ -2334,10 +2448,13 @@
         #let next = i32_add k advance;
         #let other = #if pipeline { i32_sub 3072i32 bank } #else { 0i32 };
         #let (x, w, s) <- #if pipeline { (x, w, s) } #else {
-            stage_output_k32 x w s k_words false 0i32 (i32_add source k) (i32_add source_upper k)
+            stage_output_k32
+                x w s k_words false 0i32
+                (i32_add source (i32_mul k 32i32))
+                (i32_add source_upper (i32_mul k 32i32))
                 (i32_add weight (i32_mul k 8i32))
         };
-        #let _ <- #if pipeline { block_barrier_wait_async () } #else { block_barrier () };
+        #let _ <- block_barrier_wait_async ();
         #let (x, w, s) <- #if bool_and pipeline (i32_lt next k_words) {
             stage_output_k32
                 x
@@ -2364,8 +2481,10 @@
     (DeviceView u32, DeviceView f32, DeviceView f32)
     #with PTX
 {
-    #let s <- shared_i32 3072i32;
-    #let (x, w, out, s) <- fp16_projection_k32 x w out s m 3072i32 1536i32 12i32 (i32_mul m 1536i32) false;
+    #let s <- shared_i32 8192i32;
+    // A tall down tile has 128 rows and two banks of 4096 words.
+    #let (x, w, out, s) <- fp16_projection_k32
+        x w out s m 3072i32 1536i32 12i32 (i32_mul m 1536i32) true true;
     #let _ <- shared_end s;
     (x, w, out)
 }
@@ -2377,7 +2496,7 @@
     #with PTX
 {
     #let s <- shared_i32 6144i32;
-    #let (x, w, out, s) <- fp16_projection_k32 x w out s m 3072i32 1536i32 12i32 (i32_mul m 1536i32) true;
+    #let (x, w, out, s) <- fp16_projection_k32 x w out s m 3072i32 1536i32 12i32 (i32_mul m 1536i32) false true;
     #let _ <- shared_end s;
     (x, w, out)
 }
@@ -2393,7 +2512,7 @@
     #with PTX
 {
     #let s <- shared_i32 3072i32;
-    #let (x, w, out, s) <- fp16_projection_k32 x w out s m 768i32 2304i32 18i32 0i32 false;
+    #let (x, w, out, s) <- fp16_projection_k32 x w out s m 768i32 2304i32 18i32 0i32 false false;
     #let _ <- shared_end s;
     (x, w, out)
 }
@@ -2409,7 +2528,7 @@
     #with PTX
 {
     #let s <- shared_i32 6144i32;
-    #let (x, w, out, s) <- fp16_projection_k32 x w out s m 768i32 2304i32 18i32 0i32 true;
+    #let (x, w, out, s) <- fp16_projection_k32 x w out s m 768i32 2304i32 18i32 0i32 false true;
     #let _ <- shared_end s;
     (x, w, out)
 }
@@ -2417,7 +2536,7 @@
 #pub #fn load_fp16_prefill_qkv_pipelined : (unit : ()) -> (i32, i64) #with IO {
     IO::cu_module_load_data fp16_mma_prefill_qkv_pipelined_ptx
 }
-#compile_ptx fp16_mma_prefill_down #to fp16_mma_prefill_down_ptx #with sm_80 #block_x 128;
+#compile_ptx fp16_mma_prefill_down #to fp16_mma_prefill_down_ptx #with sm_80 #block_x 256;
 #pub #fn load_fp16_prefill_down : (unit : ()) -> (i32, i64) #with IO {
     IO::cu_module_load_data fp16_mma_prefill_down_ptx
 }

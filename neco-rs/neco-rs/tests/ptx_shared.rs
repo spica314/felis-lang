@@ -525,3 +525,61 @@ fn public_vector_device_access_and_approximate_math_ptx() {
     let error = Temp::new().source(&wide_words).unwrap_err();
     assert!(error.contains("32-bit elements"), "{error}");
 }
+
+#[test]
+fn public_f32_max_requires_two_floats_in_ptx() {
+    let source = r#"
+#use std_core::ptx::PTX;
+#use std_core::ptx::DeviceView;
+#use std_core::ptx::device_get;
+#use std_core::ptx::device_set;
+#use std_core::ptx::max_f32;
+#fn kernel : (v : DeviceView f32) -> DeviceView f32 #with PTX {
+ #let (v, x) <- device_get v 0i32;
+ #let y <- max_f32 x 1.0f32;
+ device_set v 1i32 y
+}
+#compile_ptx kernel #to code;
+#entrypoint main; #fn main : () { () }
+"#;
+    let ptx = Temp::new().source(source).unwrap();
+    assert_eq!(ptx.matches("max.f32").count(), 1, "{ptx}");
+    for bad in ["max_f32 x", "max_f32 x 1i32", "max_f32 x x x"] {
+        let invalid = source.replace("max_f32 x 1.0f32", bad);
+        assert!(Temp::new().source(&invalid).is_err(), "{bad}");
+    }
+    let host = source.replace(
+        "#entrypoint main;",
+        "#fn host : (x : f32) -> f32 { max_f32 x x }\n#entrypoint main;",
+    );
+    assert!(Temp::new().source(&host).is_err());
+}
+
+#[test]
+fn streaming_device_load_keeps_the_view_and_scalar_contract() {
+    let t = Temp::new();
+    let import = "#use std_core::ptx::device_get_streaming;";
+    let ptx = t
+        .compile(
+            "#let (v, x) <- device_get_streaming v tid_x; #let (v, y) <- device_get v n; device_set v tid_x (i32_add x y)",
+            import,
+        )
+        .unwrap();
+    assert!(ptx.contains("ld.global.cs.u32"));
+    assert!(ptx.contains("ld.global.u32"));
+    assert!(ptx.contains("st.global.u32"));
+    let err = t
+        .compile(
+            "#let (v, x) <- device_get_streaming v tid_x; #if i32_eq x 0i32 { #let _ <- block_barrier (); () }; v",
+            import,
+        )
+        .unwrap_err();
+    assert!(err.contains("uniform"), "{err}");
+    for body in [
+        "#let (v, x) <- device_get_streaming v 0u32; device_set v tid_x x",
+        "#let (v, x) <- device_get_streaming v tid_x n; device_set v tid_x x",
+        "#let s <- shared_i32 32i32; #let (s, x) <- device_get_streaming s tid_x; #let _ <- shared_end s; device_set v tid_x x",
+    ] {
+        assert!(t.compile(body, import).is_err());
+    }
+}

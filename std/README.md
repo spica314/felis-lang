@@ -252,6 +252,10 @@ for signatures, bounds, complexity, element restrictions and fatal cleanup limit
 ## UTF-8 and bounded JSON string codecs
 
 `std_core::utf8` supplies pure scalar scanning and checked replacement.
+`std_json::json_cursor_bytes_into` decodes into a caller-owned buffer. Its
+length sets the byte budget. Reuse both arrays and read only the returned
+prefix after a successful decode.
+
 `std_json::json_cursor_bytes_with_limits` makes per-string/aggregate budgets
 explicit, while the old cursors retain their 512-byte limit.
 `json_escape_utf8_into` validates the whole source prefix and capacity before

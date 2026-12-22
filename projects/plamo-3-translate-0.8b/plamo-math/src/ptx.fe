@@ -47,6 +47,10 @@
             #break (x, sum);
         };
     };
+    #let (scratch, sum) <- reduce_norm_sum scratch sum;
+    (x, scratch, sum)
+}
+#fn reduce_norm_sum : (scratch : SharedView f32) -> (sum : f32) -> (SharedView f32, f32) #with PTX {
     #let scratch <- shared_set scratch tid_x sum;
     #let _ <- block_barrier ();
     // Every lane reads the same completed partial array; no writes after barrier.
@@ -62,8 +66,168 @@
             #break (scratch, total);
         };
     };
-    (x, scratch, sum)
+    (scratch, sum)
 }
+
+// Both prefill and decode use 128 lanes for 1536 channels. Read all twelve
+// values and their weights before the barrier. Keep the lane sum order
+// and per-element division used by the general RMSNorm path.
+#use std_core::primitive::f32::f32;
+#type_alias NormLane = (f32, f32, f32, f32, f32, f32, f32, f32, f32, f32, f32, f32);
+
+#fn read_norm_lane : (x : DeviceView f32) -> (row : i32) -> (DeviceView f32, NormLane) #with PTX {
+    #let base = i32_add (i32_mul row 1536i32) tid_x;
+    #let (x, a0) <- device_get x (i32_add base 0i32);
+    #let (x, a1) <- device_get x (i32_add base 128i32);
+    #let (x, a2) <- device_get x (i32_add base 256i32);
+    #let (x, a3) <- device_get x (i32_add base 384i32);
+    #let (x, a4) <- device_get x (i32_add base 512i32);
+    #let (x, a5) <- device_get x (i32_add base 640i32);
+    #let (x, a6) <- device_get x (i32_add base 768i32);
+    #let (x, a7) <- device_get x (i32_add base 896i32);
+    #let (x, a8) <- device_get x (i32_add base 1024i32);
+    #let (x, a9) <- device_get x (i32_add base 1152i32);
+    #let (x, a10) <- device_get x (i32_add base 1280i32);
+    #let (x, a11) <- device_get x (i32_add base 1408i32);
+    (x, (a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11))
+}
+
+#fn lane_sum_of_squares : (x : NormLane) -> f32 #with PTX {
+    #let (a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11) = x;
+    #let sum = 0.0f32;
+    #let sum = f32_add sum (f32_mul a0 a0);
+    #let sum = f32_add sum (f32_mul a1 a1);
+    #let sum = f32_add sum (f32_mul a2 a2);
+    #let sum = f32_add sum (f32_mul a3 a3);
+    #let sum = f32_add sum (f32_mul a4 a4);
+    #let sum = f32_add sum (f32_mul a5 a5);
+    #let sum = f32_add sum (f32_mul a6 a6);
+    #let sum = f32_add sum (f32_mul a7 a7);
+    #let sum = f32_add sum (f32_mul a8 a8);
+    #let sum = f32_add sum (f32_mul a9 a9);
+    #let sum = f32_add sum (f32_mul a10 a10);
+    #let sum = f32_add sum (f32_mul a11 a11);
+    sum
+}
+
+#fn normalize_lane : (x : NormLane) ->
+    (weights : NormLane) ->
+    (offset : f32) ->
+    (scratch : SharedView f32) ->
+    (SharedView f32, NormLane)
+    #with PTX
+{
+    #let (a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11) = x;
+    #let (w0, w1, w2, w3, w4, w5, w6, w7, w8, w9, w10, w11) = weights;
+    #let sum = lane_sum_of_squares x;
+    #let (scratch, sum) <- reduce_norm_sum scratch sum;
+    #let denom = f32_sqrt (f32_add (f32_div sum 1536.0f32) 0.000001f32);
+    (
+        scratch,
+        (
+            f32_mul (f32_add offset w0) (f32_div a0 denom),
+            f32_mul (f32_add offset w1) (f32_div a1 denom),
+            f32_mul (f32_add offset w2) (f32_div a2 denom),
+            f32_mul (f32_add offset w3) (f32_div a3 denom),
+            f32_mul (f32_add offset w4) (f32_div a4 denom),
+            f32_mul (f32_add offset w5) (f32_div a5 denom),
+            f32_mul (f32_add offset w6) (f32_div a6 denom),
+            f32_mul (f32_add offset w7) (f32_div a7 denom),
+            f32_mul (f32_add offset w8) (f32_div a8 denom),
+            f32_mul (f32_add offset w9) (f32_div a9 denom),
+            f32_mul (f32_add offset w10) (f32_div a10 denom),
+            f32_mul (f32_add offset w11) (f32_div a11 denom)
+        )
+    )
+}
+#fn write_norm_lane : (out : DeviceView f32) -> (row : i32) -> (values : NormLane) -> DeviceView f32
+    #with PTX
+{
+    #let (y0, y1, y2, y3, y4, y5, y6, y7, y8, y9, y10, y11) = values;
+    #let base = i32_add (i32_mul row 1536i32) tid_x;
+    #let out <- device_set out (i32_add base 0i32) y0;
+    #let out <- device_set out (i32_add base 128i32) y1;
+    #let out <- device_set out (i32_add base 256i32) y2;
+    #let out <- device_set out (i32_add base 384i32) y3;
+    #let out <- device_set out (i32_add base 512i32) y4;
+    #let out <- device_set out (i32_add base 640i32) y5;
+    #let out <- device_set out (i32_add base 768i32) y6;
+    #let out <- device_set out (i32_add base 896i32) y7;
+    #let out <- device_set out (i32_add base 1024i32) y8;
+    #let out <- device_set out (i32_add base 1152i32) y9;
+    #let out <- device_set out (i32_add base 1280i32) y10;
+    #let out <- device_set out (i32_add base 1408i32) y11;
+    out
+}
+
+#pub #fn decode_norm : (x : DeviceView f32) ->
+    (w : DeviceView f32) ->
+    (out : DeviceView f32) ->
+    (src : i32) ->
+    (dst : i32) ->
+    (scratch : SharedView f32) ->
+    (DeviceView f32, DeviceView f32, DeviceView f32, SharedView f32)
+    #with PTX
+{
+    #let (x, values) <- read_norm_lane x src;
+    #let (w, weights) <- read_norm_lane w 0i32;
+    #let (scratch, y) <- normalize_lane values weights 1.0f32 scratch;
+    #let out <- write_norm_lane out dst y;
+    (x, w, out, scratch)
+}
+
+#fn residual_lane : (x : DeviceView f32) ->
+    (w : DeviceView f32) ->
+    (skip : DeviceView f32) ->
+    (offset : f32) ->
+    (source_row : i32) ->
+    (skip_row : i32) ->
+    (scratch : SharedView f32) ->
+    (DeviceView f32, DeviceView f32, DeviceView f32, NormLane, SharedView f32)
+    #with PTX
+{
+    #let (x, values) <- read_norm_lane x source_row;
+    #let (w, weights) <- read_norm_lane w 0i32;
+    #let (skip, (r0, r1, r2, r3, r4, r5, r6, r7, r8, r9, r10, r11)) <- read_norm_lane skip skip_row;
+    #let (scratch, (y0, y1, y2, y3, y4, y5, y6, y7, y8, y9, y10, y11)) <- normalize_lane
+        values
+        weights
+        offset
+        scratch;
+    #let result =
+        (
+            f32_add r0 y0,
+            f32_add r1 y1,
+            f32_add r2 y2,
+            f32_add r3 y3,
+            f32_add r4 y4,
+            f32_add r5 y5,
+            f32_add r6 y6,
+            f32_add r7 y7,
+            f32_add r8 y8,
+            f32_add r9 y9,
+            f32_add r10 y10,
+            f32_add r11 y11
+        );
+    (x, w, skip, result, scratch)
+}
+
+#pub #fn norm_add_1536 : (x : DeviceView f32) ->
+    (w : DeviceView f32) ->
+    (skip : DeviceView f32) ->
+    (out : DeviceView f32) ->
+    (offset : f32) ->
+    (source_row : i32) ->
+    (row : i32) ->
+    (scratch : SharedView f32) ->
+    (DeviceView f32, DeviceView f32, DeviceView f32, DeviceView f32, SharedView f32)
+    #with PTX
+{
+    #let (x, w, skip, values, scratch) <- residual_lane x w skip offset source_row row scratch;
+    #let out <- write_norm_lane out row values;
+    (x, w, skip, out, scratch)
+}
+
 #pub #fn plamo_kernel_norm : (x : DeviceView f32) ->
     (w : DeviceView f32) ->
     (out : DeviceView f32) ->
@@ -84,6 +248,74 @@
     #let denom = f32_sqrt (f32_add (f32_div sum (f32_from_i32 width)) eps);
     norm_write x w out start start width offset denom
 }
+#use std_core::ptx::device_get_v4;
+#use std_core::ptx::pack_f16x2;
+
+// Each 32-row group holds consecutive four-word fragments for K32 staging.
+#pub #fn prefill_qkv_word : (row : i32) -> (k : i32) -> i32 #with PTX {
+    #let tile = i32_mul (i32_div row 32i32) 24576i32;
+    #let step = i32_mul (i32_div k 4i32) 128i32;
+    #let lane = i32_add (i32_mul (i32_mod row 32i32) 4i32) (i32_mod k 4i32);
+    i32_add (i32_add tile step) lane
+}
+
+// Normalize one row and write the packed activation used by the FP16 QKV GEMM.
+// All row starts and vector offsets are multiples of four floats.
+#pub #fn prefill_qkv_norm : (x : DeviceView f32) ->
+    (w : DeviceView f32) ->
+    (out : DeviceView u32) ->
+    (count : i32) ->
+    (DeviceView f32, DeviceView f32, DeviceView u32)
+    #with PTX
+{
+    #let scratch <- shared_f32 128i32;
+    #let start = i32_mul ctaid_x 1536i32;
+    #if i32_lt ctaid_x count {
+        #let (x, scratch, sum) <- norm_sum x scratch ctaid_x 1536i32;
+        #let _ <- shared_end scratch;
+        #let denom = f32_sqrt (f32_add (f32_div sum 1536.0f32) 0.000001f32);
+        #loop
+            (x : DeviceView f32 = x)
+            (w : DeviceView f32 = w)
+            (out : DeviceView u32 = out)
+            (i : i32 = 0i32)
+        {
+            #if i32_lt i 384i32 {
+                #let col = i32_mul (i32_add i tid_x) 4i32;
+                #let (x, (a, b, c, d)) <- device_get_v4 x (i32_add start col);
+                #let (w, (wa, wb, wc, wd)) <- device_get_v4 w col;
+                #let a = f32_mul (f32_add 1.0f32 wa) (f32_div a denom);
+                #let b = f32_mul (f32_add 1.0f32 wb) (f32_div b denom);
+                #let c = f32_mul (f32_add 1.0f32 wc) (f32_div c denom);
+                #let d = f32_mul (f32_add 1.0f32 wd) (f32_div d denom);
+                #let lo <- pack_f16x2 a b;
+                #let hi <- pack_f16x2 c d;
+                #let at = prefill_qkv_word ctaid_x (i32_mul (i32_add i tid_x) 2i32);
+                #let out <- device_set out at lo;
+                #let out <- device_set out (i32_add at 1i32) hi;
+                #continue x w out (i32_add i 128i32);
+            } #else {
+                #break (x, w, out);
+            };
+        }
+    } #else {
+        #let _ <- shared_end scratch;
+        #let out <- #loop (out : DeviceView u32 = out) (i : i32 = 0i32) {
+            #if i32_lt i 768i32 {
+                #let out <- device_set out (prefill_qkv_word ctaid_x (i32_add i tid_x)) 0u32;
+                #continue out (i32_add i 128i32);
+            } #else {
+                #break out;
+            };
+        };
+        (x, w, out)
+    }
+}
+#compile_ptx prefill_qkv_norm #to prefill_qkv_norm_ptx #with sm_80;
+#pub #fn load_prefill_qkv_norm : (unit : ()) -> (i32, i64) #with IO {
+    IO::cu_module_load_data prefill_qkv_norm_ptx
+}
+
 #fn norm_write : (x : DeviceView f32) ->
     (w : DeviceView f32) ->
     (out : DeviceView f32) ->
@@ -312,54 +544,50 @@
     (x, w, residual, out, scratch)
 }
 // One CTA owns a complete hidden row. Keep the residual in shared memory
-// until the second RMSNorm has used it, and also save it for the MLP skip.
-#pub #fn prefill_residual_mlp_norm : (x : DeviceView f32) ->
+// until the second RMSNorm has used it, and also save it for the next skip.
+#fn prefill_residual_row : (x : DeviceView f32) ->
     (post : DeviceView f32) ->
     (skip : DeviceView f32) ->
     (residual : DeviceView f32) ->
-    (pre : DeviceView f32) ->
-    (out : DeviceView f32) ->
-    (DeviceView f32, DeviceView f32, DeviceView f32, DeviceView f32, DeviceView f32, DeviceView f32)
+    (row_values : SharedView f32) ->
+    (post_partials : SharedView f32) ->
+    (skip_start : i32) ->
+    (offset : f32) ->
+    (
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        SharedView f32,
+        SharedView f32,
+        f32
+    )
     #with PTX
 {
-    #let post_partials <- shared_f32 128i32;
-    #let row_values <- shared_f32 1664i32;
     #let row = ctaid_x;
-    #let start = i32_mul row 1536i32;
-    #let (x, post_partials, post_sum) <- norm_sum x post_partials row 1536i32;
-    #let _ <- shared_end post_partials;
-    #let post_denom = f32_sqrt (f32_add (f32_div post_sum 1536.0f32) 0.000001f32);
-    #let (x, post, skip, residual, row_values, lane_sum) <- #loop
-        (x : DeviceView f32 = x)
-        (post : DeviceView f32 = post)
-        (skip : DeviceView f32 = skip)
-        (residual : DeviceView f32 = residual)
-        (row_values : SharedView f32 = row_values)
-        (i : i32 = 0i32)
-        (sum : f32 = 0.0f32)
-    {
-        #if i32_lt i 1536i32 {
-            #let col = i32_add i tid_x;
-            #let at = i32_add start col;
-            #let (x, v) <- device_get x at;
-            #let (post, scale) <- device_get post col;
-            #let (skip, old) <- device_get skip at;
-            #let normalized = f32_mul (f32_add 0.2f32 scale) (f32_div v post_denom);
-            #let next = f32_add old normalized;
-            #let residual <- device_set residual at next;
-            #let row_values <- shared_set row_values col next;
-            #continue
-                x
-                post
-                skip
-                residual
-                row_values
-                (i32_add i 128i32)
-                (f32_add sum (f32_mul next next));
-        } #else {
-            #break (x, post, skip, residual, row_values, sum);
-        };
-    };
+    #let (x, post, skip, values, post_partials) <- residual_lane
+        x
+        post
+        skip
+        offset
+        row
+        (i32_add row skip_start)
+        post_partials;
+    #let residual <- write_norm_lane residual row values;
+    #let (a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11) = values;
+    #let row_values <- shared_set row_values (i32_add tid_x 0i32) a0;
+    #let row_values <- shared_set row_values (i32_add tid_x 128i32) a1;
+    #let row_values <- shared_set row_values (i32_add tid_x 256i32) a2;
+    #let row_values <- shared_set row_values (i32_add tid_x 384i32) a3;
+    #let row_values <- shared_set row_values (i32_add tid_x 512i32) a4;
+    #let row_values <- shared_set row_values (i32_add tid_x 640i32) a5;
+    #let row_values <- shared_set row_values (i32_add tid_x 768i32) a6;
+    #let row_values <- shared_set row_values (i32_add tid_x 896i32) a7;
+    #let row_values <- shared_set row_values (i32_add tid_x 1024i32) a8;
+    #let row_values <- shared_set row_values (i32_add tid_x 1152i32) a9;
+    #let row_values <- shared_set row_values (i32_add tid_x 1280i32) a10;
+    #let row_values <- shared_set row_values (i32_add tid_x 1408i32) a11;
+    #let lane_sum = lane_sum_of_squares values;
     #let row_values <- shared_set row_values (i32_add 1536i32 tid_x) lane_sum;
     #let _ <- block_barrier ();
     // Preserve the separate RMSNorm kernel's lane-order reduction.
@@ -376,6 +604,163 @@
         };
     };
     #let denom = f32_sqrt (f32_add (f32_div sum 1536.0f32) 0.000001f32);
+    (x, post, skip, residual, row_values, post_partials, denom)
+}
+
+#use std_core::primitive::i32::i32_mod;
+
+// A 16-row by K16 gate tile contains four consecutive warp fragments.
+// Both the compensated and FP16 paths use this layout.
+#pub #fn prefill_gate_word : (row : i32) -> (k : i32) -> i32 #with PTX {
+    #let tile = i32_mul (i32_div row 16i32) 12288i32;
+    #let step = i32_mul (i32_div k 8i32) 128i32;
+    #let half = i32_mul (i32_mod (i32_div k 4i32) 2i32) 64i32;
+    #let lane = i32_add (i32_mul (i32_mod row 16i32) 4i32) (i32_mod k 4i32);
+    i32_add (i32_add tile step) (i32_add half lane)
+}
+
+#fn store_normalized_row : (values : SharedView f32) ->
+    (pre : DeviceView f32) ->
+    (out : DeviceView u32) ->
+    (denom : f32) ->
+    (count : i32) ->
+    (gate : bool) ->
+    (SharedView f32, DeviceView f32, DeviceView u32)
+    #with PTX
+{
+    #let row = ctaid_x;
+    #loop
+        (values : SharedView f32 = values)
+        (pre : DeviceView f32 = pre)
+        (out : DeviceView u32 = out)
+        (i : i32 = 0i32)
+    {
+        #if i32_lt i 768i32 {
+            #let k = i32_add i tid_x;
+            #let at = #if gate { prefill_gate_word row k } #else {
+                prefill_qkv_word row k
+            };
+            #let (values, pre, packed) <- #if i32_lt row count {
+                #let col = i32_mul k 2i32;
+                #let next = i32_add col 1i32;
+                #let (values, a) <- shared_get values col;
+                #let (values, b) <- shared_get values next;
+                #let (pre, wa) <- device_get pre col;
+                #let (pre, wb) <- device_get pre next;
+                #let a = f32_mul (f32_add 1.0f32 wa) (f32_div a denom);
+                #let b = f32_mul (f32_add 1.0f32 wb) (f32_div b denom);
+                #let pair <- pack_f16x2 a b;
+                (values, pre, pair)
+            } #else { (values, pre, 0u32) };
+            #let out <- device_set out at packed;
+            #continue values pre out (i32_add i 128i32);
+        } #else {
+            #break (values, pre, out);
+        };
+    }
+}
+#fn pack_residual_norm : (x : DeviceView f32) ->
+    (post : DeviceView f32) ->
+    (skip : DeviceView f32) ->
+    (residual : DeviceView f32) ->
+    (pre : DeviceView f32) ->
+    (out : DeviceView u32) ->
+    (count : i32) ->
+    (skip_start : i32) ->
+    (gate : bool) ->
+    (row_values : SharedView f32) ->
+    (post_partials : SharedView f32) ->
+    (
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView u32,
+        SharedView f32,
+        SharedView f32
+    )
+    #with PTX
+{
+    // Both projections need the residual and a second RMSNorm of that row.
+    // Gate and QKV use different tile sizes.
+    // Padded rows have no residual input and only write packed zeros.
+    #let (x, post, skip, residual, row_values, post_partials, denom) <- #if i32_lt ctaid_x count {
+        #let offset = #if gate { 0.2f32 } #else { 0.08944271909999159f32 };
+        prefill_residual_row x post skip residual row_values post_partials skip_start offset
+    } #else { (x, post, skip, residual, row_values, post_partials, 1.0f32) };
+    #let (row_values, pre, out) <- store_normalized_row row_values pre out denom count gate;
+    (x, post, skip, residual, pre, out, row_values, post_partials)
+}
+#pub #fn prefill_next_qkv : (x : DeviceView f32) ->
+    (post : DeviceView f32) ->
+    (skip : DeviceView f32) ->
+    (residual : DeviceView f32) ->
+    (pre : DeviceView f32) ->
+    (out : DeviceView u32) ->
+    (count : i32) ->
+    (DeviceView f32, DeviceView f32, DeviceView f32, DeviceView f32, DeviceView f32, DeviceView u32)
+    #with PTX
+{
+    #let post_partials <- shared_f32 128i32;
+    #let row_values <- shared_f32 1664i32;
+    #let (x, post, skip, residual, pre, out, row_values, post_partials) <- pack_residual_norm
+        x post skip residual pre out count 0i32 false row_values post_partials;
+    #let _ <- shared_end post_partials;
+    #let _ <- shared_end row_values;
+    (x, post, skip, residual, pre, out)
+}
+#compile_ptx prefill_next_qkv #to prefill_next_qkv_ptx #with sm_80;
+#pub #fn load_prefill_next_qkv : (unit : ()) -> (i32, i64) #with IO {
+    IO::cu_module_load_data prefill_next_qkv_ptx
+}
+
+#pub #fn prefill_gate_norm : (x : DeviceView f32) ->
+    (post : DeviceView f32) ->
+    (skip : DeviceView f32) ->
+    (residual : DeviceView f32) ->
+    (pre : DeviceView f32) ->
+    (out : DeviceView u32) ->
+    (count : i32) ->
+    (skip_start : i32) ->
+    (DeviceView f32, DeviceView f32, DeviceView f32, DeviceView f32, DeviceView f32, DeviceView u32)
+    #with PTX
+{
+    #let post_partials <- shared_f32 128i32;
+    #let row_values <- shared_f32 1664i32;
+    #let (x, post, skip, residual, pre, out, row_values, post_partials) <- pack_residual_norm
+        x post skip residual pre out count skip_start true row_values post_partials;
+    #let _ <- shared_end post_partials;
+    #let _ <- shared_end row_values;
+    (x, post, skip, residual, pre, out)
+}
+#compile_ptx prefill_gate_norm #to prefill_gate_norm_ptx #with sm_80;
+#pub #fn load_prefill_gate_norm : (unit : ()) -> (i32, i64) #with IO {
+    IO::cu_module_load_data prefill_gate_norm_ptx
+}
+
+#pub #fn prefill_residual_mlp_norm : (x : DeviceView f32) ->
+    (post : DeviceView f32) ->
+    (skip : DeviceView f32) ->
+    (residual : DeviceView f32) ->
+    (pre : DeviceView f32) ->
+    (out : DeviceView f32) ->
+    (DeviceView f32, DeviceView f32, DeviceView f32, DeviceView f32, DeviceView f32, DeviceView f32)
+    #with PTX
+{
+    #let post_partials <- shared_f32 128i32;
+    #let row_values <- shared_f32 1664i32;
+    #let (x, post, skip, residual, row_values, post_partials, denom) <- prefill_residual_row
+        x
+        post
+        skip
+        residual
+        row_values
+        post_partials
+        0i32
+        0.2f32;
+    #let _ <- shared_end post_partials;
+    #let start = i32_mul ctaid_x 1536i32;
     #let (row_values, pre, out) <- #loop
         (row_values : SharedView f32 = row_values)
         (pre : DeviceView f32 = pre)

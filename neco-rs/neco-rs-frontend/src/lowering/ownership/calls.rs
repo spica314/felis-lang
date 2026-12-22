@@ -631,11 +631,11 @@ impl Checker<'_> {
             }
             return Ok(Ty::Unit);
         }
-        if matches!(id, "exp2_approx_f32" | "div_approx_f32") {
+        if matches!(id, "exp2_approx_f32" | "div_approx_f32" | "max_f32") {
             let arity = if id == "exp2_approx_f32" { 1 } else { 2 };
             if !self.ptx || args.len() != arity {
                 return Err(err(
-                    "approximate floating-point operation requires PTX and matching operands",
+                    "floating-point operation requires PTX and matching operands",
                 ));
             }
             for arg in args {
@@ -689,7 +689,10 @@ impl Checker<'_> {
             self.expect(&index, &scalar("i32"))?;
             return Ok(Ty::Tuple(vec![view, Ty::Tuple(vec![scalar("u32"); count])]));
         }
-        if matches!(id, "copy_to_shared_v4" | "copy_to_shared_v4_async") {
+        if matches!(
+            id,
+            "copy_to_shared_v4" | "copy_to_shared_v4_async" | "copy_to_shared_v4_async_ca"
+        ) {
             if !self.ptx || args.len() != 4 {
                 return Err(err(
                     "copy_to_shared_v4 requires PTX and two views with indices",
@@ -740,9 +743,9 @@ impl Checker<'_> {
         }
         if matches!(
             id,
-            "device_get" | "device_set" | "shared_get" | "shared_set"
+            "device_get" | "device_get_streaming" | "device_set" | "shared_get" | "shared_set"
         ) {
-            if !self.ptx || args.len() != if id.ends_with("_get") { 2 } else { 3 } {
+            if !self.ptx || args.len() != if id.ends_with("_set") { 3 } else { 2 } {
                 return Err(err(
                     "device access requires PTX, view, index and optional value",
                 ));

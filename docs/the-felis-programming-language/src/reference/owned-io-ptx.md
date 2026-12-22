@@ -166,6 +166,12 @@ storage for views is rejected. `device_get` and `device_set` require PTX and
 return the view. Source reference types and local `#letref`/`#alloca` syntax
 are rejected by the parser.
 
+For scalar data read once, import `device_get_streaming` from `std_core::ptx`.
+It has the same arguments and linear result as `device_get`. It emits the
+PTX `ld.global.cs` cache hint, which favors early eviction of streaming data.
+The hint leaves memory ordering unchanged. Use the ordinary load when
+the same data is likely to be reused.
+
 A DeviceView is a per-thread access capability to global device memory. It does
 not establish uniqueness across threads, prevent races, add memory ordering, or
 check device indexes at runtime. Kernel authors remain responsible for bounds,
@@ -393,6 +399,13 @@ four-element tuple and returns the view. Both use a `DeviceView` of `i32`,
 These per-thread operations emit `ld.global.v4.b32` and `st.global.v4.b32`.
 The caller provides a 16-byte-aligned base address, an index that is a
 multiple of four, and four accessible elements. The index counts elements.
+
+## Floating-point maximum
+
+`std_core::ptx::max_f32 a b` takes two `f32` values in PTX and returns an
+`f32`. It emits `max.f32` with the instruction's signed-zero and NaN
+semantics. A single NaN yields the other operand. This can differ from a
+comparison followed by conditional selection.
 
 ## Approximate floating-point operations
 

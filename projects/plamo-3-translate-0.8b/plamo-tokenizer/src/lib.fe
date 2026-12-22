@@ -87,8 +87,16 @@
             (i32_add (i32_mul (i32_from_u8 c) 65536i32) (i32_mul d 16777216i32))
     )
 }
-#fn ints : (data : ArrayVL u8) -> (p : i32) -> (n : i32) -> (ArrayVL u8, ArrayVL i32) {
-    #loop (data : ArrayVL u8 = data) (out : ArrayVL i32 = arrayvl_new i32 n) (i : i32 = 0i32) {
+#fn ints : (data : ArrayVL u8) ->
+    (p : i32) ->
+    (n : i32) ->
+    (extra : i32) ->
+    (ArrayVL u8, ArrayVL i32) {
+    #loop
+        (data : ArrayVL u8 = data)
+        (out : ArrayVL i32 = arrayvl_new i32 (i32_add n extra))
+        (i : i32 = 0i32)
+    {
         #if i32_eq i n {
             #break (data, out);
         };
@@ -124,13 +132,13 @@
     #let ec = i32_mul e 2i32;
     #let total = i32_add (i32_add nc ec) (i32_add v 257i32);
     #let _ <- ensure (i32_eq size (i32_add 24i32 (i32_add (i32_mul total 4i32) r)));
-    #let (data, nodes) = ints data 24i32 nc;
+    #let (data, nodes) = ints data 24i32 nc 0i32;
     #let p = i32_add 24i32 (i32_mul nc 4i32);
-    #let (data, edges) = ints data p ec;
+    #let (data, edges) = ints data p ec 65536i32;
     #let p = i32_add p (i32_mul ec 4i32);
-    #let (data, offsets) = ints data p (i32_add v 1i32);
+    #let (data, offsets) = ints data p (i32_add v 1i32) 0i32;
     #let p = i32_add p (i32_mul (i32_add v 1i32) 4i32);
-    #let (data, bytes) = ints data p 256i32;
+    #let (data, bytes) = ints data p 256i32 0i32;
     #let p = i32_add p 1024i32;
     #let (data, raw) = #loop
         (data : ArrayVL u8 = data)
@@ -229,13 +237,38 @@
         #let _ <- ensure (i32_eq (i32_from_u8 x) i);
         #continue bytes offsets raw (i32_add i 1i32);
     };
+    // Append a BMP root lookup table to the validated edge pairs. The serialized
+    // trie is unchanged. Root labels are sorted, so stop at the first non-BMP key.
+    #let edges = #loop (edges : ArrayVL i32 = edges) (cp : i32 = 0i32) {
+        #if i32_eq cp 65536i32 {
+            #break edges;
+        };
+        #continue (array_set edges (i32_add ec cp) -1i32) (i32_add cp 1i32);
+    };
+    #let (nodes, root_count) = array_get nodes 1i32;
+    #let edges = #loop (edges : ArrayVL i32 = edges) (i : i32 = 0i32) {
+        #if i32_eq i root_count {
+            #break edges;
+        };
+        #let (edges, cp) = array_get edges (i32_mul i 2i32);
+        #if i32_gte cp 65536i32 {
+            #break edges;
+        };
+        #let (edges, target) = array_get edges (i32_add (i32_mul i 2i32) 1i32);
+        #continue (array_set edges (i32_add ec cp) target) (i32_add i 1i32);
+    };
     Tokenizer::tokenizer nodes edges offsets bytes raw
 }
 #fn child : (nodes : ArrayVL i32) ->
     (edges : ArrayVL i32) ->
+    (root : i32) ->
     (node : i32) ->
     (cp : i32) ->
     (ArrayVL i32, ArrayVL i32, i32) {
+    #if bool_and (i32_eq node 0i32) (bool_and (i32_gte root 0i32) (i32_lt cp 65536i32)) {
+        #let (edges, target) = array_get edges (i32_add root cp);
+        #return (nodes, edges, target);
+    };
     #let (nodes, start) = array_get nodes (i32_mul node 4i32);
     #let (nodes, count) = array_get nodes (i32_add (i32_mul node 4i32) 1i32);
     #loop
@@ -310,6 +343,11 @@
     {
         #if i32_gte p n {
             #break (cps, bounds);
+        };
+        #let (cps, c) = array_get cps p;
+        // Only a less-than sign can begin a <|plamo:...|> tag.
+        #if bool_not (i32_eq c 60i32) {
+            #continue cps bounds (i32_add p 1i32);
         };
         #let (cps, end) = special_end cps n p;
         #if i32_gt end p {
@@ -409,6 +447,11 @@
             #match t {
                 Tokenizer::tokenizer nodes edges offsets bytes raw =>
                     {
+                        // A trie with n nodes has n - 1 edges. Also accept plain edge arrays.
+                        #let (edges, len) = array_len edges;
+                        #let (nodes, words) = array_len nodes;
+                        #let base = i32_sub (i32_div words 2i32) 2i32;
+                        #let root = #if i32_eq len (i32_add base 65536i32) { base } #else { -1i32 };
                         #let costs = array_set (arrayvl_new i64 (i32_add count 1i32)) count 0i64;
                         #let (nodes, edges, cps, bounds, costs, choices, ends) = #loop
                             (nodes : ArrayVL i32 = nodes)
@@ -436,7 +479,14 @@
                                     (array_set ends p (i32_add p 1i32))
                                     (i32_sub p 1i32);
                             };
+                            // Start with the byte fallback, retaining the original cost cap.
+                            #let fallback = i64_add tail 10000000i64;
+                            #let initial_cost = #if i64_lt fallback 1000000000000i64 {
+                                fallback
+                            } #else { 1000000000000i64 };
                             // Forward enumeration with <= makes the longest equal-cost prefix win.
+                            // Look up the first scalar once. Only extensions can cross a boundary.
+                            #let (nodes, edges, first) = child nodes edges root 0i32 cp;
                             #let (nodes, edges, cps, bounds, costs, best, id, end) = #loop
                                 (nodes : ArrayVL i32 = nodes)
                                 (edges : ArrayVL i32 = edges)
@@ -444,23 +494,11 @@
                                 (bounds : ArrayVL i32 = bounds)
                                 (costs : ArrayVL i64 = costs)
                                 (q : i32 = p)
-                                (node : i32 = 0i32)
-                                (best : i64 = 1000000000000i64)
+                                (next : i32 = first)
+                                (best : i64 = initial_cost)
                                 (id : i32 = -1i32)
                                 (end : i32 = i32_add p 1i32)
                             {
-                                #if i32_gte q count {
-                                    #break (nodes, edges, cps, bounds, costs, best, id, end);
-                                };
-                                #let (bounds, b) = array_get bounds q;
-                                #if bool_and (i32_gt q p) (i32_eq b 1i32) {
-                                    #break (nodes, edges, cps, bounds, costs, best, id, end);
-                                };
-                                #let (cps, c) = array_get cps q;
-                                #if i32_eq c 60928i32 {
-                                    #break (nodes, edges, cps, bounds, costs, best, id, end);
-                                };
-                                #let (nodes, edges, next) = child nodes edges node c;
                                 #if i32_lt next 0i32 {
                                     #break (nodes, edges, cps, bounds, costs, best, id, end);
                                 };
@@ -475,28 +513,49 @@
                                 #let yes = bool_and
                                     (bool_and (i32_gte token 0i32) (i32_gt score -20000000i32))
                                     (i64_lte cost best);
+                                #let (best, id, end) = #if yes {
+                                    (cost, token, i32_add q 1i32)
+                                } #else { (best, id, end) };
+                                // A leaf cannot improve the match by consuming another scalar.
+                                #let (nodes, degree) = array_get
+                                    nodes
+                                    (i32_add (i32_mul next 4i32) 1i32);
+                                #if i32_eq degree 0i32 {
+                                    #break (nodes, edges, cps, bounds, costs, best, id, end);
+                                };
+                                #let q = i32_add q 1i32;
+                                #if i32_gte q count {
+                                    #break (nodes, edges, cps, bounds, costs, best, id, end);
+                                };
+                                #let (bounds, b) = array_get bounds q;
+                                #if i32_eq b 1i32 {
+                                    #break (nodes, edges, cps, bounds, costs, best, id, end);
+                                };
+                                #let (cps, c) = array_get cps q;
+                                #if i32_eq c 60928i32 {
+                                    #break (nodes, edges, cps, bounds, costs, best, id, end);
+                                };
+                                #let (nodes, edges, next) = child nodes edges root next c;
                                 #continue
                                     nodes
                                     edges
                                     cps
                                     bounds
                                     costs
-                                    (i32_add q 1i32)
+                                    q
                                     next
-                                    (#if yes { cost } #else { best })
-                                    (#if yes { token } #else { id })
-                                    (#if yes { i32_add q 1i32 } #else { end });
+                                    best
+                                    id
+                                    end;
                             };
-                            #let fallback = i64_add tail 10000000i64;
-                            #let use = i64_lt fallback best;
                             #continue
                                 nodes
                                 edges
                                 cps
                                 bounds
-                                (array_set costs p (#if use { fallback } #else { best }))
-                                (array_set choices p (#if use { -1i32 } #else { id }))
-                                (array_set ends p (#if use { i32_add p 1i32 } #else { end }))
+                                (array_set costs p best)
+                                (array_set choices p id)
+                                (array_set ends p end)
                                 (i32_sub p 1i32);
                         };
                         array_free cps;

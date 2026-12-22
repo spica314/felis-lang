@@ -89,6 +89,33 @@ fn text_codecs_boundaries_and_cleanup_both_startups() {
         (b"\"ab\\x\"".to_vec(), 1, 1, 2, vec![]),
         (br#""\uD83D\uDCA9""#.to_vec(), 4, 3, 2, vec![]),
     ];
+    // Reuse a buffer after malformed input and a failed append, then decode
+    // a shorter string without consuming the stale suffix.
+    body += "#let out = arrayvl_new u8 4i32;\n";
+    for (bytes, start, status, expected) in [
+        (br#""\uD83D\uDCA9""#.as_slice(), 0, 0, "💩"),
+        (br#""ab\x""#, 0, 1, ""),
+        (br#""a\uD83D\uDCA9""#, 0, 2, ""),
+        (br#" "z""#, 1, 0, "z"),
+        (br#""""#, 0, 0, ""),
+        (br#""abc""#, -1, 1, ""),
+        (br#""abc""#, 5, 1, ""),
+        (br#""abc""#, 1, 1, ""),
+    ] {
+        body += &array("a", bytes);
+        body += &format!(
+            "#let (a,next,out,n,status) = json_cursor_bytes_into a {start}i32 out; #let _ <- require (i32_eq status {status}i32); array_free a;\n"
+        );
+        if status == 0 {
+            body += &format!(
+                "#let _ <- require (i32_eq next {}i32); #let _ <- require (i32_eq n {}i32);\n",
+                bytes.len(),
+                expected.len()
+            );
+            body += &check_bytes("out", expected.as_bytes());
+        }
+    }
+    body += "array_free out;\n";
     for n in [512, 513, 4096, 4097] {
         let mut s = vec![b'"'];
         s.extend(vec![b'a'; n]);
@@ -208,6 +235,7 @@ fn text_codecs_boundaries_and_cleanup_both_startups() {
 #use std_core::utf8::Utf8Error;
 #use std_json::json_cursor_bytes_with_limits;
 #use std_json::json_cursor_bytes;
+#use std_json::json_cursor_bytes_into;
 #use std_json::json_escape_utf8_into;
 #use std_json::JsonStringError;
 #fn require : (ok : bool) -> () #with IO {{ #if bool_not ok {{ #let _ <- IO::panic "codec mismatch"; }}; () }}

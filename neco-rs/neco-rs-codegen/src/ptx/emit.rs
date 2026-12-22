@@ -476,13 +476,15 @@ impl<'a> Emitter<'a> {
             self.instruction(format!("ex2.approx.f32 {}, {}", dst[0].name, input.name));
             return Ok(());
         }
-        if name == "div_approx_f32" {
-            let numerator = self.scalar(args[0])?;
-            let denominator = self.scalar(args[1])?;
-            self.instruction(format!(
-                "div.approx.f32 {}, {}, {}",
-                dst[0].name, numerator.name, denominator.name
-            ));
+        if matches!(name, "div_approx_f32" | "max_f32") {
+            let opcode = if name == "max_f32" {
+                "max.f32"
+            } else {
+                "div.approx.f32"
+            };
+            let a = self.scalar(args[0])?;
+            let b = self.scalar(args[1])?;
+            self.instruction(format!("{opcode} {}, {}, {}", dst[0].name, a.name, b.name));
             return Ok(());
         }
         if name == "unpack_f16_low" {
@@ -534,7 +536,10 @@ impl<'a> Emitter<'a> {
             self.mov(&dst[0], &base);
             return Ok(());
         }
-        if matches!(name, "copy_to_shared_v4" | "copy_to_shared_v4_async") {
+        if matches!(
+            name,
+            "copy_to_shared_v4" | "copy_to_shared_v4_async" | "copy_to_shared_v4_async_ca"
+        ) {
             let source = self.scalar(args[0])?;
             let source_index = self.scalar(args[1])?;
             let destination = self.scalar(args[2])?;
@@ -551,10 +556,15 @@ impl<'a> Emitter<'a> {
                 ),
                 source_index.name, source.name, destination_index.name, destination.name
             ));
-            if name == "copy_to_shared_v4_async" {
-                self.text.push_str(concat!(
-                    "        cvt.u32.u64 a, dst;\n",
-                    "        cp.async.cg.shared.global [a], [src], 16;\n",
+            if name != "copy_to_shared_v4" {
+                let cache = if name == "copy_to_shared_v4_async_ca" {
+                    "ca"
+                } else {
+                    "cg"
+                };
+                self.text.push_str("        cvt.u32.u64 a, dst;\n");
+                self.text.push_str(&format!(
+                    "        cp.async.{cache}.shared.global [a], [src], 16;\n"
                 ));
             } else {
                 self.text.push_str(concat!(
@@ -617,9 +627,14 @@ impl<'a> Emitter<'a> {
                 format!("st.global.v4.b32 [{}], {{{words}}}", address.name)
             };
             self.instruction(instruction);
-        } else if matches!(name, "device_get" | "shared_get") {
+        } else if matches!(name, "device_get" | "device_get_streaming" | "shared_get") {
+            let cache = if name == "device_get_streaming" {
+                ".cs"
+            } else {
+                ""
+            };
             self.instruction(format!(
-                "ld.{space}.{suffix} {}, [{}]",
+                "ld.{space}{cache}.{suffix} {}, [{}]",
                 dst[1].name, address.name
             ));
         } else {

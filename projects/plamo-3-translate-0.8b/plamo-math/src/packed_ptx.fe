@@ -164,7 +164,9 @@
     (DeviceView f32, DeviceView u32, f32)
     #with PTX
 {
-    #let (w, pair) <- device_get w (i32_add base word);
+    // Stream the weight matrix once per token. Keep regular loads for
+    // the activation vector shared across output rows.
+    #let (w, pair) <- std_core::ptx::device_get_streaming w (i32_add base word);
     #let column = i32_mul word 2i32;
     #let (x, a) <- device_get x column;
     #let (x, b) <- device_get x (i32_add column 1i32);
@@ -371,24 +373,18 @@
     };
     #let scratch <- shared_set scratch tid_x sum;
     #let _ <- block_barrier ();
-    #let scratch <- #loop (scratch : SharedView f32 = scratch) (width : i32 = 64i32) {
-        #if i32_gt width 0i32 {
-            #let scratch <- #if i32_lt tid_x width {
-                #let (scratch, a) <- shared_get scratch tid_x;
-                #let (scratch, b) <- shared_get scratch (i32_add tid_x width);
-                shared_set scratch tid_x (f32_add a b)
-            } #else { scratch };
-            #let _ <- block_barrier ();
-            #continue scratch (i32_div width 2i32);
-        } #else {
-            #break scratch;
-        };
-    };
-    #let (scratch, sum) <- shared_get scratch 0i32;
+    // Preserve the 64,32,16,... binary tree. Combine the four warps
+    // in lane order, then finish in registers without another CTA barrier.
+    #let lane = i32_sub tid_x (i32_mul (i32_div tid_x 32i32) 32i32);
+    #let (scratch, a) <- shared_get scratch lane;
+    #let (scratch, b) <- shared_get scratch (i32_add lane 64i32);
+    #let (scratch, c) <- shared_get scratch (i32_add lane 32i32);
+    #let (scratch, d) <- shared_get scratch (i32_add lane 96i32);
+    #let sum <- plamo-math::ptx::warp_total (f32_add (f32_add a b) (f32_add c d));
     #let out <- #if i32_eq tid_x 0i32 { device_set out ctaid_x sum } #else { out };
     (activation, down, out, scratch)
 }
-#compile_ptx mlp_down_pair #to mlp_down_pair_ptx;
+#compile_ptx mlp_down_pair #to mlp_down_pair_ptx #with sm_52 #block_x 128;
 #pub #fn load_mlp_down_pair_module : (unit : ()) -> (i32, i64) #with IO {
     IO::cu_module_load_data mlp_down_pair_ptx
 }
@@ -716,7 +712,7 @@
     #let _ <- shared_end scratch;
     (ctx, op, projected, post, x, y, prem, z, gate, up, active, down, down_out, postm, out)
 }
-#compile_ptx tail_down #to tail_down_ptx;
+#compile_ptx tail_down #to tail_down_ptx #with sm_52 #block_x 128;
 
 #pub #fn tail_mlp_residual : (ctx : DeviceView f32) ->
     (op : DeviceView f32) ->
@@ -1211,15 +1207,13 @@
     #with PTX
 {
     #let scratch <- shared_f32 128i32;
-    #let (attn_projected, post, residual, y, scratch) <- plamo-math::ptx::norm_add_rows
+    #let (attn_projected, post, residual, y, scratch) <- plamo-math::ptx::norm_add_1536
         attn_projected
         post
         residual
         y
-        1536i32
         0.2f32
         0i32
-        row
         row
         scratch;
     #let _ <- shared_end scratch;
@@ -1348,14 +1342,7 @@
     #with PTX
 {
     #let scratch <- shared_f32 128i32;
-    #let (y, prem, z, scratch) <- plamo-math::ptx::layer_row_norm_at
-        y
-        prem
-        z
-        1536i32
-        row
-        row
-        scratch;
+    #let (y, prem, z, scratch) <- plamo-math::ptx::decode_norm y prem z row row scratch;
     #let _ <- shared_end scratch;
     (
         input,
@@ -1772,7 +1759,7 @@
         layer_out
     )
 }
-#compile_ptx joined_down #to joined_down_ptx;
+#compile_ptx joined_down #to joined_down_ptx #with sm_52 #block_x 128;
 #pub #fn load_joined_down : (unit : ()) -> (i32, i64) #with IO {
     IO::cu_module_load_data joined_down_ptx
 }
@@ -1859,13 +1846,14 @@
     #with PTX
 {
     #let scratch <- shared_f32 128i32;
-    #let (down_out, postm, y, layer_out, scratch) <- plamo-math::ptx::norm_add_body
+    #let (down_out, postm, y, layer_out, scratch) <- plamo-math::ptx::norm_add_1536
         down_out
         postm
         y
         layer_out
-        1536i32
         0.08944271909999159f32
+        0i32
+        0i32
         scratch;
     #let _ <- shared_end scratch;
     (

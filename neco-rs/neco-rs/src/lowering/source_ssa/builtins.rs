@@ -38,6 +38,7 @@ impl Emitter<'_> {
         if matches!(
             name,
             "device_get"
+                | "device_get_streaming"
                 | "device_set"
                 | "mma_bf16"
                 | "mma_f16"
@@ -50,10 +51,12 @@ impl Emitter<'_> {
                 | "shared_set"
                 | "copy_to_shared_v4"
                 | "copy_to_shared_v4_async"
+                | "copy_to_shared_v4_async_ca"
                 | "device_get_v4"
                 | "device_set_v4"
                 | "exp2_approx_f32"
                 | "div_approx_f32"
+                | "max_f32"
                 | "shared_ldmatrix_x2"
                 | "shared_ldmatrix_x4"
                 | "shared_end"

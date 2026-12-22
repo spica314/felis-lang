@@ -35,6 +35,7 @@ Import each operation and `SharedView` from `std_core::ptx`:
 | `shared_get view index` | Returns `(view, element)` |
 | `copy_to_shared_v4 source source_index destination destination_index` | Copies four 32-bit words from a `DeviceView` to a `SharedView` and returns both views |
 | `copy_to_shared_v4_async source source_index destination destination_index` | Issues the same copy asynchronously on sm_80 and returns both views |
+| `copy_to_shared_v4_async_ca source source_index destination destination_index` | Issues an asynchronous copy on sm_80 with a cache hint for all levels and returns both views |
 | `block_barrier_wait_async ()` | Waits for each thread's outstanding async copies, then synchronizes all CTA threads |
 | `shared_ldmatrix_x2 view row_index` | Warp-cooperatively reads two 8×8 matrices of 16-bit values and returns the view and two packed `u32` words per lane |
 | `shared_ldmatrix_x4 view row_index` | Warp-cooperatively reads four 8×8 matrices of 16-bit values and returns the view and four packed `u32` words per lane |
@@ -71,8 +72,10 @@ be 16-byte aligned. Each view must have four accessible elements at its index.
 The copy does not synchronize threads. Use a barrier before another thread
 reads the copied words.
 
-On sm_80, the asynchronous copy uses `cp.async.cg.shared.global` with the same
-alignment and bounds contract. Threads must leave the destination untouched and
+On sm_80, `copy_to_shared_v4_async` uses `cp.async.cg.shared.global` for
+global-level caching. `copy_to_shared_v4_async_ca` uses `cp.async.ca.shared.global`
+to allow caching at all levels, including L1. Both hints have the same alignment,
+bounds and synchronization contract. Threads must leave the destination untouched and
 keep the source valid and unmodified until `block_barrier_wait_async ()` completes.
 That barrier first waits for the issuing thread's copies with `cp.async.wait_all`
 and then synchronizes the CTA. Ordinary `block_barrier` does not wait for the copies.

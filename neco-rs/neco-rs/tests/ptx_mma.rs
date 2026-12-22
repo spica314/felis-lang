@@ -210,6 +210,20 @@ fn ptx_async_shared_copy_uses_ampere_and_a_block_uniform_wait() {
             .unwrap_err()
             .contains("requires sm_80")
     );
+    let cached = source.replace("copy_to_shared_v4_async", "copy_to_shared_v4_async_ca");
+    let ca = t.compile_source(&cached).unwrap();
+    let copy = ca
+        .find("cp.async.ca.shared.global [a], [src], 16;")
+        .unwrap();
+    let wait = ca.find("cp.async.wait_all").unwrap();
+    let barrier = ca.find("bar.sync 0").unwrap();
+    assert!(copy < wait && wait < barrier);
+    assert!(!ca.contains("cp.async.cg"));
+    assert!(
+        t.compile_source(&cached.replace("sm_80;", "sm_52;"))
+            .unwrap_err()
+            .contains("requires sm_80")
+    );
     let one_warp = source.replace(
         "block_barrier_wait_async ();",
         "#if i32_eq warp_index 0i32 { block_barrier_wait_async () } #else { () };",
