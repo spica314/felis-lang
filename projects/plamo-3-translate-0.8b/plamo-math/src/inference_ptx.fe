@@ -3395,6 +3395,38 @@
     (x, table, out, #if half { a } #else { b })
 }
 
+// A CTA normalizes one projected query or key. Every lane must finish
+// reading the norm reduction before the same scratch holds the RoPE pair.
+#fn normalized_rotation : (projection : DeviceView f32) ->
+    (scale : DeviceView f32) ->
+    (table : DeviceView f32) ->
+    (out : DeviceView f32) ->
+    (row : i32) ->
+    (position : i32) ->
+    (destination : i32) ->
+    (scratch : SharedView f32) ->
+    (DeviceView f32, DeviceView f32, DeviceView f32, DeviceView f32, SharedView f32, f32)
+    #with PTX
+{
+    #let (projection, scale, scratch, raw) <- plamo-math::ptx::attention_normalized_lane
+        projection scale row scratch;
+    #let _ <- block_barrier ();
+    #let scratch <- shared_set scratch tid_x raw;
+    #let _ <- block_barrier ();
+    #let lower = i32_lt tid_x 64i32;
+    #let col = #if lower { tid_x } #else { i32_sub tid_x 64i32 };
+    #let other = #if lower { i32_add col 64i32 } #else { col };
+    #let (scratch, pair) <- shared_get scratch other;
+    #let t = i32_add (i32_mul position 128i32) col;
+    #let (table, c) <- device_get table t;
+    #let (table, s) <- device_get table (i32_add t 64i32);
+    #let result = #if lower { f32_sub (f32_mul raw c) (f32_mul pair s) } #else {
+        f32_add (f32_mul raw c) (f32_mul pair s)
+    };
+    #let out <- device_set out (i32_add (i32_mul destination 128i32) tid_x) result;
+    (projection, scale, table, out, scratch, raw)
+}
+
 #pub #fn joined_cache_rotate : (input : DeviceView f32) ->
     (weight : DeviceView u32) ->
     (projection : DeviceView f32) ->
@@ -3476,29 +3508,35 @@
     )
     #with PTX
 {
-    #let (qn, table, qr) <- rotate qn table qr 1i32 heads keep;
-    // For single-token decode, used is the number of source rows to copy.
-    // Zero means the retained history is already in nk/nv. Above 1024
-    // tokens it also has a persistent rotated copy, so only append the tail.
-    #let incremental = #if i32_eq used 0i32 { i32_lt 1023i32 keep } #else { false };
-    #let tail = #if incremental { heads } #else { keep };
-    #let (oldk, oldv, kn, v, nk, nv, table, kr) <- #if i32_eq ctaid_x tail {
-        #let (kn, table, kr, raw) <- rotate_key_row kn table kr 0i32 keep;
-        #let (v, nk, nv) <- copy_cache_row v nk nv raw 0i32 keep;
-        (oldk, oldv, kn, v, nk, nv, table, kr)
-    } #else #if incremental { (oldk, oldv, kn, v, nk, nv, table, kr) } #else #if i32_lt ctaid_x keep {
-        #if i32_eq used 0i32 {
-            #let (nk, table, kr, _) <- rotate_key_row nk table kr ctaid_x ctaid_x;
-            (oldk, oldv, kn, v, nk, nv, table, kr)
+    // The first heads + 1 CTAs own Q and the new K/V. Extra CTAs
+    // rotate retained keys at their new logical positions. Positive
+    // used compacts the old pair, negative used advances the live start.
+    #let scratch <- shared_f32 128i32;
+    #let shift = #if i32_lt used 0i32 { i32_sub 0i32 used } #else { 0i32 };
+    #let (projection, qw, kw, oldk, oldv, nk, nv, table, qr, kr, scratch) <-
+        #if i32_lt ctaid_x heads {
+            #let (projection, qw, table, qr, scratch, _) <- normalized_rotation
+                projection qw table qr ctaid_x keep ctaid_x scratch;
+            (projection, qw, kw, oldk, oldv, nk, nv, table, qr, kr, scratch)
+        } #else #if i32_eq ctaid_x heads {
+            #let (projection, kw, table, kr, scratch, raw) <- normalized_rotation
+                projection kw table kr heads keep keep scratch;
+            #let (projection, nk, nv) <- copy_cache_row
+                projection nk nv raw (i32_add heads 1i32) (i32_add shift keep);
+            (projection, qw, kw, oldk, oldv, nk, nv, table, qr, kr, scratch)
         } #else {
-            // Read the original row once, rotate at the new local position,
-            // and save the unrotated value in the other cache.
-            #let src = i32_add (i32_sub used keep) ctaid_x;
-            #let (oldk, table, kr, raw) <- rotate_key_row oldk table kr src ctaid_x;
-            #let (oldv, nk, nv) <- copy_cache_row oldv nk nv raw src ctaid_x;
-            (oldk, oldv, kn, v, nk, nv, table, kr)
-        }
-    } #else { (oldk, oldv, kn, v, nk, nv, table, kr) };
+            #let dst = i32_sub ctaid_x (i32_add heads 1i32);
+            #if i32_lt used 1i32 {
+                #let (nk, table, kr, _) <- rotate_key_row nk table kr (i32_add shift dst) dst;
+                (projection, qw, kw, oldk, oldv, nk, nv, table, qr, kr, scratch)
+            } #else {
+                #let src = i32_add (i32_sub used keep) dst;
+                #let (oldk, table, kr, raw) <- rotate_key_row oldk table kr src dst;
+                #let (oldv, nk, nv) <- copy_cache_row oldv nk nv raw src dst;
+                (projection, qw, kw, oldk, oldv, nk, nv, table, qr, kr, scratch)
+            }
+        };
+    #let _ <- shared_end scratch;
     (
         input,
         weight,
@@ -4082,7 +4120,7 @@
     #let (scratch, mass) <- reduce_softmax scratch weight false;
     #let scratch <- shared_set scratch tid_x weight;
     #let _ <- block_barrier ();
-    context_tile_sum v partial offset tile_width ctaid_x false maximum mass scratch
+    context_tile_sum v partial offset tile_width ctaid_x false false maximum mass scratch
 }
 
 // All 64 rows are addressable in a complete tile. Issue four V reads
@@ -4127,6 +4165,7 @@
     (tile_width : i32) ->
     (slot : i32) ->
     (full : bool) ->
+    (direct : bool) ->
     (maximum : f32) ->
     (mass : f32) ->
     (scratch : SharedView f32) ->
@@ -4152,12 +4191,18 @@
             };
         }
     };
-    #let pos = i32_mul slot 130i32;
-    #let partial <- #if i32_eq tid_x 0i32 {
-        #let partial <- device_set partial pos maximum;
-        device_set partial (i32_add pos 1i32) mass
-    } #else { partial };
-    #let partial <- device_set partial (i32_add (i32_add pos 2i32) tid_x) sum;
+    // With a single tile the merge scale is one. Keep the same
+    // accumulation order and normalize directly into the head output.
+    #let partial <- #if direct {
+        device_set partial (i32_add (i32_mul slot 128i32) tid_x) (f32_div sum mass)
+    } #else {
+        #let pos = i32_mul slot 130i32;
+        #let partial <- #if i32_eq tid_x 0i32 {
+            #let partial <- device_set partial pos maximum;
+            device_set partial (i32_add pos 1i32) mass
+        } #else { partial };
+        device_set partial (i32_add (i32_add pos 2i32) tid_x) sum
+    };
     (v, partial, scratch)
 }
 // Each tile writes a maximum, an exponential sum, and 128 weighted V partials.
@@ -4266,6 +4311,8 @@
     (used : i32) ->
     (window : i32) ->
     (heads : i32) ->
+    (value_start : i32) ->
+    (direct : bool) ->
     (scores : SharedView f32) ->
     (scratch : SharedView f32) ->
     (DeviceView f32, DeviceView f32, DeviceView f32, DeviceView f32, SharedView f32, SharedView f32)
@@ -4293,26 +4340,33 @@
         score_key_tile k scores q0 q1 q2 q3 lane group offset first used true
     } #else { score_key_tile k scores q0 q1 q2 q3 lane group offset first used false };
     #let _ <- block_barrier ();
-    #let index = i32_add offset tid_x;
-    #let valid = #if i32_lt tid_x tile_width {
-        #if i32_lt index first { false } #else { i32_lt index used }
-    } #else { false };
     // Each warp reduces the same 64 scores in the original binary tree order.
     #let (scores, lo) <- shared_get scores lane;
     #let (scores, hi) <- shared_get scores (i32_add lane 32i32);
-    // Scale once all lanes have a score. Mask after division to
-    // preserve the sentinel for out-of-window keys.
+    // A complete tile is entirely inside the window. Only boundary
+    // tiles need per-key masking to preserve the finite sentinel.
     #let low = i32_add offset lane;
     #let high = i32_add low 32i32;
     #let neg = -340282346638528859811704183484516925440.0f32;
-    #let lo = #if i32_lt low first { neg } #else #if i32_lt low used {
-        f32_div lo 11.313708498984761f32
-    } #else { neg };
-    #let hi = #if i32_lt high first { neg } #else #if i32_lt high used {
-        f32_div hi 11.313708498984761f32
-    } #else { neg };
+    #let (lo, hi) = #if full {
+        (f32_div lo 11.313708498984761f32, f32_div hi 11.313708498984761f32)
+    } #else {
+        #let lo = #if i32_lt low first { neg } #else #if i32_lt low used {
+            f32_div lo 11.313708498984761f32
+        } #else { neg };
+        #let hi = #if i32_lt high first { neg } #else #if i32_lt high used {
+            f32_div hi 11.313708498984761f32
+        } #else { neg };
+        (lo, hi)
+    };
     #let maximum <- warp_max (tile_max lo hi);
     #let score = #if i32_lt tid_x 32i32 { lo } #else { hi };
+    #let valid = #if i32_lt tid_x 64i32 {
+        #if full { true } #else {
+            #let index = i32_add offset tid_x;
+            #if i32_lt index first { false } #else { i32_lt index used }
+        }
+    } #else { false };
     #let weight <- #if valid { softmax_exp (f32_sub score maximum) } #else { 0.0f32 };
     #let scratch <- shared_set scratch tid_x weight;
     #let _ <- block_barrier ();
@@ -4322,10 +4376,11 @@
     #let (v, partial, scratch) <- context_tile_sum
         v
         partial
-        offset
+        (i32_add value_start offset)
         tile_width
         slot
         full
+        direct
         maximum
         mass
         scratch;
@@ -4412,6 +4467,136 @@
         merge_weighted_value partial scratch tiles base (i32_add j 7i32) total mass;
     (partial, scratch, total, mass)
 }
+// Load the value plane before reducing maxima so the global reads
+// overlap the warp reduction and exponentials on a full local window.
+#type_alias MergeValues = (f32, f32, f32, f32, f32, f32, f32, f32);
+#fn read_merge_values : (partial : DeviceView f32) ->
+    (base : i32) ->
+    (tiles : i32) ->
+    (start : i32) ->
+    (DeviceView f32, MergeValues)
+    #with PTX
+{
+    #let p = i32_add (i32_add base 2i32) tid_x;
+    #let (partial, v0) <- #if i32_lt (i32_add start 0i32) tiles {
+        device_get partial (i32_add p 0i32)
+    } #else { (partial, 0.0f32) };
+    #let (partial, v1) <- #if i32_lt (i32_add start 1i32) tiles {
+        device_get partial (i32_add p 130i32)
+    } #else { (partial, 0.0f32) };
+    #let (partial, v2) <- #if i32_lt (i32_add start 2i32) tiles {
+        device_get partial (i32_add p 260i32)
+    } #else { (partial, 0.0f32) };
+    #let (partial, v3) <- #if i32_lt (i32_add start 3i32) tiles {
+        device_get partial (i32_add p 390i32)
+    } #else { (partial, 0.0f32) };
+    #let (partial, v4) <- #if i32_lt (i32_add start 4i32) tiles {
+        device_get partial (i32_add p 520i32)
+    } #else { (partial, 0.0f32) };
+    #let (partial, v5) <- #if i32_lt (i32_add start 5i32) tiles {
+        device_get partial (i32_add p 650i32)
+    } #else { (partial, 0.0f32) };
+    #let (partial, v6) <- #if i32_lt (i32_add start 6i32) tiles {
+        device_get partial (i32_add p 780i32)
+    } #else { (partial, 0.0f32) };
+    #let (partial, v7) <- #if i32_lt (i32_add start 7i32) tiles {
+        device_get partial (i32_add p 910i32)
+    } #else { (partial, 0.0f32) };
+    (partial, (v0, v1, v2, v3, v4, v5, v6, v7))
+}
+#fn merge_loaded_value : (scratch : SharedView f32) ->
+    (j : i32) ->
+    (value : f32) ->
+    (total : f32) ->
+    (mass : f32) ->
+    (SharedView f32, f32, f32)
+    #with PTX
+{
+    #let (scratch, scale) <- shared_get scratch j;
+    #let (scratch, scaled_mass) <- shared_get scratch (i32_add 32i32 j);
+    (scratch, f32_add total (f32_mul value scale), f32_add mass scaled_mass)
+}
+#fn merge_loaded_values : (scratch : SharedView f32) ->
+    (start : i32) ->
+    (values : MergeValues) ->
+    (total : f32) ->
+    (mass : f32) ->
+    (SharedView f32, f32, f32)
+    #with PTX
+{
+    #let (v0, v1, v2, v3, v4, v5, v6, v7) = values;
+    #let (scratch, total, mass) <-
+        merge_loaded_value scratch (i32_add start 0i32) v0 total mass;
+    #let (scratch, total, mass) <-
+        merge_loaded_value scratch (i32_add start 1i32) v1 total mass;
+    #let (scratch, total, mass) <-
+        merge_loaded_value scratch (i32_add start 2i32) v2 total mass;
+    #let (scratch, total, mass) <-
+        merge_loaded_value scratch (i32_add start 3i32) v3 total mass;
+    #let (scratch, total, mass) <-
+        merge_loaded_value scratch (i32_add start 4i32) v4 total mass;
+    #let (scratch, total, mass) <-
+        merge_loaded_value scratch (i32_add start 5i32) v5 total mass;
+    #let (scratch, total, mass) <-
+        merge_loaded_value scratch (i32_add start 6i32) v6 total mass;
+    #let (scratch, total, mass) <-
+        merge_loaded_value scratch (i32_add start 7i32) v7 total mass;
+    (scratch, total, mass)
+}
+// Each warp sees up to 32 maxima. Unused lanes repeat the first maximum
+// but publish zero weight, so the last group of eight can be zero padded.
+#fn merge_short_row : (tiles : i32) ->
+    (partial : DeviceView f32) ->
+    (out : DeviceView f32) ->
+    (base : i32) ->
+    (dst : i32) ->
+    (scratch : SharedView f32) ->
+    (DeviceView f32, DeviceView f32, SharedView f32)
+    #with PTX
+{
+    #let lane = i32_mod tid_x 32i32;
+    #let index = #if i32_lt lane tiles { lane } #else { 0i32 };
+    #let tile = i32_add base (i32_mul index 130i32);
+    #let (partial, top) <- device_get partial tile;
+    #let (partial, mass) <- device_get partial (i32_add tile 1i32);
+    #let (partial, v0) <- read_merge_values partial (i32_add base 0i32) tiles 0i32;
+    #let (partial, v1) <- #if i32_lt 8i32 tiles {
+        read_merge_values partial (i32_add base 1040i32) tiles 8i32
+    } #else { (partial, v0) };
+    #let (partial, v2) <- #if i32_lt 16i32 tiles {
+        read_merge_values partial (i32_add base 2080i32) tiles 16i32
+    } #else { (partial, v0) };
+    #let (partial, v3) <- #if i32_lt 24i32 tiles {
+        read_merge_values partial (i32_add base 3120i32) tiles 24i32
+    } #else { (partial, v0) };
+    #let maximum <- warp_max top;
+    #let scratch <- #if i32_lt tid_x 32i32 {
+        #let valid = #if i32_lt tid_x tiles { f32_gt mass 0.0f32 } #else { false };
+        #let r <- #if valid {
+            softmax_exp (f32_sub top maximum)
+        } #else {
+            0.0f32
+        };
+        #let scratch <- shared_set scratch tid_x r;
+        shared_set scratch (i32_add tid_x 32i32) (f32_mul mass r)
+    } #else { scratch };
+    #let _ <- block_barrier ();
+    #let total = 0.0f32;
+    #let mass = 0.0f32;
+    #let (scratch, total, mass) <-
+        merge_loaded_values scratch 0i32 v0 total mass;
+    #let (scratch, total, mass) <- #if i32_lt 8i32 tiles {
+        merge_loaded_values scratch 8i32 v1 total mass
+    } #else { (scratch, total, mass) };
+    #let (scratch, total, mass) <- #if i32_lt 16i32 tiles {
+        merge_loaded_values scratch 16i32 v2 total mass
+    } #else { (scratch, total, mass) };
+    #let (scratch, total, mass) <- #if i32_lt 24i32 tiles {
+        merge_loaded_values scratch 24i32 v3 total mass
+    } #else { (scratch, total, mass) };
+    #let out <- device_set out (i32_add dst tid_x) (f32_div total mass);
+    (partial, out, scratch)
+}
 #pub #fn context_tile_merge_row : (partial : DeviceView f32) ->
     (out : DeviceView f32) ->
     (tiles : i32) ->
@@ -4421,38 +4606,45 @@
     (DeviceView f32, DeviceView f32, SharedView f32)
     #with PTX
 {
-    #let (partial, maximum) <- #if i32_lt tiles 4i32 {
-        // Up to three tiles, direct loads cost less than a warp reduction.
-        #let (partial, first) <- device_get partial base;
-        #let (partial, top) <- #if i32_lt 1i32 tiles {
-            #let (partial, second) <- device_get partial (i32_add base 130i32);
-            (partial, tile_max first second)
-        } #else { (partial, first) };
-        #if i32_lt 2i32 tiles {
-            #let (partial, third) <- device_get partial (i32_add base 260i32);
-            (partial, tile_max top third)
-        } #else { (partial, top) }
-    } #else {
-        // Each warp reads one maximum per lane and per group of 32 tiles.
-        #let (partial, local) <- #loop
-            (partial : DeviceView f32 = partial)
-            (j : i32 = 0i32)
-            (maximum : f32 = -340282346638528859811704183484516925440.0f32)
-        {
-            #if i32_lt j tiles {
-                #let index = i32_add j (i32_mod tid_x 32i32);
-                #let (partial, maximum) <- #if i32_lt index tiles {
-                    #let (partial, m) <- device_get partial (i32_add base (i32_mul index 130i32));
-                    (partial, tile_max maximum m)
-                } #else { (partial, maximum) };
-                #continue partial (i32_add j 32i32) maximum;
-            } #else {
-                #break (partial, maximum);
-            };
-        };
-        #let maximum <- warp_max local;
-        (partial, maximum)
+    // Four independent reads per lane span 128 records of 130 floats.
+    #let (partial, local) <- #loop
+        (partial : DeviceView f32 = partial)
+        (j : i32 = 0i32)
+        (maximum : f32 = -340282346638528859811704183484516925440.0f32)
+    {
+        #if i32_lt (i32_add j 127i32) tiles {
+            #let index = i32_add j (i32_mod tid_x 32i32);
+            #let pos = i32_add base (i32_mul index 130i32);
+            #let (partial, m) <- device_get partial (i32_add pos 0i32);
+            #let maximum = tile_max maximum m;
+            #let (partial, m) <- device_get partial (i32_add pos 4160i32);
+            #let maximum = tile_max maximum m;
+            #let (partial, m) <- device_get partial (i32_add pos 8320i32);
+            #let maximum = tile_max maximum m;
+            #let (partial, m) <- device_get partial (i32_add pos 12480i32);
+            #let maximum = tile_max maximum m;
+            #continue partial (i32_add j 128i32) maximum;
+        } #else { #break (partial, maximum); };
     };
+    #let start = i32_mul (i32_div tiles 128i32) 128i32;
+    // Each warp reads one maximum per lane and per group of 32 tiles.
+    #let (partial, local) <- #loop
+        (partial : DeviceView f32 = partial)
+        (j : i32 = start)
+        (maximum : f32 = local)
+    {
+        #if i32_lt j tiles {
+            #let index = i32_add j (i32_mod tid_x 32i32);
+            #let (partial, maximum) <- #if i32_lt index tiles {
+                #let (partial, m) <- device_get partial (i32_add base (i32_mul index 130i32));
+                (partial, tile_max maximum m)
+            } #else { (partial, maximum) };
+            #continue partial (i32_add j 32i32) maximum;
+        } #else {
+            #break (partial, maximum);
+        };
+    };
+    #let maximum <- warp_max local;
     // Long full-attention rows can contain up to 512 tiles. Every warp
     // follows the same outer loop and writes a disjoint group of tile scales.
     #let (partial, scratch) <- #loop
@@ -4515,6 +4707,19 @@
     };
     #let out <- device_set out (i32_add dst tid_x) (f32_div total mass);
     (partial, out, scratch)
+}
+#fn merge_decode_row : (partial : DeviceView f32) ->
+    (out : DeviceView f32) ->
+    (tiles : i32) ->
+    (base : i32) ->
+    (dst : i32) ->
+    (scratch : SharedView f32) ->
+    (DeviceView f32, DeviceView f32, SharedView f32)
+    #with PTX
+{
+    #if i32_lt tiles 33i32 {
+        merge_short_row tiles partial out base dst scratch
+    } #else { context_tile_merge_row partial out tiles base dst scratch }
 }
 #pub #fn joined_parallel : (input : DeviceView f32) ->
     (weight : DeviceView u32) ->
@@ -5044,6 +5249,8 @@
         (i32_add keep 1i32)
         window
         heads
+        (#if i32_lt used 0i32 { i32_sub 0i32 used } #else { 0i32 })
+        false
         scores
         scratch;
     #let _ <- shared_end scores;
@@ -5090,6 +5297,488 @@
     128;
 #pub #fn load_joined_softmax_context_tile : (unit : ()) -> (i32, i64) #with IO {
     IO::cu_module_load_data joined_softmax_context_tile_ptx
+}
+// One warp lane's four coordinates from a single 128-wide head.
+#use std_core::primitive::f32::f32;
+#type_alias ContextLane = (f32, f32, f32, f32);
+#fn context_lane : (x : DeviceView f32) ->
+    (base : i32) ->
+    (DeviceView f32, ContextLane)
+    #with PTX
+{
+    #let (x, a) <- device_get x base;
+    #let (x, b) <- device_get x (i32_add base 32i32);
+    #let (x, c) <- device_get x (i32_add base 64i32);
+    #let (x, d) <- device_get x (i32_add base 96i32);
+    (x, (a, b, c, d))
+}
+#fn context_dot : (q : ContextLane) -> (k : ContextLane) -> f32 #with PTX {
+    #let (q0, q1, q2, q3) = q;
+    #let (k0, k1, k2, k3) = k;
+    #let sum = f32_add (f32_mul q0 k0) (f32_mul q1 k1);
+    #let sum = f32_add sum (f32_mul q2 k2);
+    plamo-math::ptx::warp_total (f32_add sum (f32_mul q3 k3))
+}
+#type_alias FourQueries = (ContextLane, ContextLane, ContextLane, ContextLane);
+#fn score_four : (k : DeviceView f32) ->
+    (scores : SharedView f32) ->
+    (queries : FourQueries) ->
+    (offset : i32) ->
+    (lane : i32) ->
+    (at : i32) ->
+    (first : i32) ->
+    (used : i32) ->
+    (full : bool) ->
+    (DeviceView f32, SharedView f32)
+    #with PTX
+{
+    #let index = i32_add offset at;
+    #let valid = #if full { true } #else #if i32_lt index first { false } #else {
+        i32_lt index used
+    };
+    #let (k, key) <- #if valid {
+        context_lane k (i32_add (i32_mul index 128i32) lane)
+    } #else { (k, (0.0f32, 0.0f32, 0.0f32, 0.0f32)) };
+    #let (q0, q1, q2, q3) = queries;
+    #let s0 <- context_dot q0 key;
+    #let s1 <- context_dot q1 key;
+    #let s2 <- context_dot q2 key;
+    #let s3 <- context_dot q3 key;
+    #let scores <- #if i32_eq lane 0i32 {
+        #let scores <- shared_set scores at s0;
+        #let scores <- shared_set scores (i32_add at 64i32) s1;
+        #let scores <- shared_set scores (i32_add at 128i32) s2;
+        shared_set scores (i32_add at 192i32) s3
+    } #else { scores };
+    (k, scores)
+}
+#fn score_four_tile : (k : DeviceView f32) ->
+    (scores : SharedView f32) ->
+    (queries : FourQueries) ->
+    (offset : i32) ->
+    (lane : i32) ->
+    (group : i32) ->
+    (first : i32) ->
+    (used : i32) ->
+    (full : bool) ->
+    (DeviceView f32, SharedView f32)
+    #with PTX
+{
+    #loop (k : DeviceView f32 = k) (scores : SharedView f32 = scores) (j : i32 = 0i32) {
+        #if i32_lt j 64i32 {
+            #let at = i32_add j group;
+            #let (k, scores) <- score_four
+                k scores queries offset lane (i32_add at 0i32) first used full;
+            #let (k, scores) <- score_four
+                k scores queries offset lane (i32_add at 4i32) first used full;
+            #continue k scores (i32_add j 8i32);
+        } #else { #break (k, scores); };
+    }
+}
+#fn add_context_value : (weights : SharedView f32) ->
+    (index : i32) ->
+    (x : f32) ->
+    (sum : f32) ->
+    (SharedView f32, f32)
+    #with PTX
+{
+    #let (weights, p) <- shared_get weights index;
+    (weights, #if f32_gt p 0.0f32 { f32_add sum (f32_mul p x) } #else { sum })
+}
+#fn value_four : (v : DeviceView f32) ->
+    (scratch : SharedView f32) ->
+    (sums : ContextLane) ->
+    (offset : i32) ->
+    (j : i32) ->
+    (used : i32) ->
+    (full : bool) ->
+    (DeviceView f32, SharedView f32, ContextLane)
+    #with PTX
+{
+    #let row = i32_add offset j;
+    #let valid = #if full { true } #else { i32_lt row used };
+    #let (v, x) <- #if valid { device_get v (i32_add (i32_mul row 128i32) tid_x) }
+        #else { (v, 0.0f32) };
+    #let (a, b, c, d) = sums;
+    #let (scratch, a) <- add_context_value scratch j x a;
+    #let (scratch, b) <- add_context_value scratch (i32_add j 64i32) x b;
+    #let (scratch, c) <- add_context_value scratch (i32_add j 128i32) x c;
+    #let (scratch, d) <- add_context_value scratch (i32_add j 192i32) x d;
+    (v, scratch, (a, b, c, d))
+}
+#fn value_four_tile : (v : DeviceView f32) ->
+    (scratch : SharedView f32) ->
+    (offset : i32) ->
+    (used : i32) ->
+    (full : bool) ->
+    (DeviceView f32, SharedView f32, ContextLane)
+    #with PTX
+{
+    #loop
+        (v : DeviceView f32 = v)
+        (scratch : SharedView f32 = scratch)
+        (sums : ContextLane = (0.0f32, 0.0f32, 0.0f32, 0.0f32))
+        (j : i32 = 0i32)
+    {
+        #if i32_lt j 64i32 {
+            #let (v, scratch, sums) <- value_four v scratch sums offset (i32_add j 0i32) used full;
+            #let (v, scratch, sums) <- value_four v scratch sums offset (i32_add j 1i32) used full;
+            #let (v, scratch, sums) <- value_four v scratch sums offset (i32_add j 2i32) used full;
+            #let (v, scratch, sums) <- value_four v scratch sums offset (i32_add j 3i32) used full;
+            #let (v, scratch, sums) <- value_four v scratch sums offset (i32_add j 4i32) used full;
+            #let (v, scratch, sums) <- value_four v scratch sums offset (i32_add j 5i32) used full;
+            #let (v, scratch, sums) <- value_four v scratch sums offset (i32_add j 6i32) used full;
+            #let (v, scratch, sums) <- value_four v scratch sums offset (i32_add j 7i32) used full;
+            #continue v scratch sums (i32_add j 8i32);
+        } #else { #break (v, scratch, sums); };
+    }
+}
+#fn four_head_context : (q : DeviceView f32) ->
+    (k : DeviceView f32) ->
+    (v : DeviceView f32) ->
+    (partial : DeviceView f32) ->
+    (used : i32) ->
+    (window : i32) ->
+    (scores : SharedView f32) ->
+    (scratch : SharedView f32) ->
+    (DeviceView f32, DeviceView f32, DeviceView f32, DeviceView f32, SharedView f32, SharedView f32)
+    #with PTX
+{
+    #let tiles = i32_div (i32_add used 63i32) 64i32;
+    // Four CTAs per tile cover the packed model's sixteen heads.
+    // The key dot products share coordinates across the four heads.
+    #let groups = 4i32;
+    #let tile = i32_div ctaid_x groups;
+    #let head = i32_mul (i32_sub ctaid_x (i32_mul tile groups)) 4i32;
+    #let offset = i32_mul tile 64i32;
+    #let first = #if i32_lt used window { 0i32 } #else { i32_sub used window };
+    #let group = i32_div tid_x 32i32;
+    #let lane = i32_sub tid_x (i32_mul group 32i32);
+    #let qbase = i32_add (i32_mul head 128i32) lane;
+    #let (q, q0) <- context_lane q (i32_add qbase 0i32);
+    #let (q, q1) <- context_lane q (i32_add qbase 128i32);
+    #let (q, q2) <- context_lane q (i32_add qbase 256i32);
+    #let (q, q3) <- context_lane q (i32_add qbase 384i32);
+    #let queries = (q0, q1, q2, q3);
+    #let full = #if i32_lt offset first { false } #else { i32_lt (i32_add offset 63i32) used };
+    #let (k, scores) <- #if full {
+        score_four_tile k scores queries offset lane group first used true
+    } #else { score_four_tile k scores queries offset lane group first used false };
+    #let _ <- block_barrier ();
+    // One warp normalizes each head. The following barrier publishes
+    // all four weight vectors before the CTA shares each value load.
+    #let low = i32_add offset lane;
+    #let high = i32_add low 32i32;
+    #let neg = -340282346638528859811704183484516925440.0f32;
+    #let at = i32_add (i32_mul group 64i32) lane;
+    #let valid0 = #if i32_lt low first { false } #else { i32_lt low used };
+    #let valid1 = #if i32_lt high first { false } #else { i32_lt high used };
+    #let (scores, lo) <- shared_get scores at;
+    #let (scores, hi) <- shared_get scores (i32_add at 32i32);
+    #let lo = #if valid0 { f32_div lo 11.313708498984761f32 } #else { neg };
+    #let hi = #if valid1 { f32_div hi 11.313708498984761f32 } #else { neg };
+    #let m <- warp_max (tile_max lo hi);
+    #let a <- #if valid0 { softmax_exp (f32_sub lo m) } #else { 0.0f32 };
+    #let b <- #if valid1 { softmax_exp (f32_sub hi m) } #else { 0.0f32 };
+    #let scratch <- shared_set scratch at a;
+    #let scratch <- shared_set scratch (i32_add at 32i32) b;
+    #let mass <- plamo-math::ptx::warp_total (f32_add a b);
+    #let pos = i32_mul (i32_add (i32_mul (i32_add head group) tiles) tile) 130i32;
+    #let partial <- #if i32_eq lane 0i32 {
+        #let partial <- device_set partial pos m;
+        device_set partial (i32_add pos 1i32) mass
+    } #else { partial };
+    #let _ <- block_barrier ();
+    #let (v, scratch, (sum0, sum1, sum2, sum3)) <- #if full {
+        value_four_tile v scratch offset used true
+    } #else { value_four_tile v scratch offset used false };
+    // Keep the head-major partials and the original merge order.
+    #let pos = i32_mul (i32_add (i32_mul (i32_add head 0i32) tiles) tile) 130i32;
+    #let partial <- device_set partial (i32_add (i32_add pos 2i32) tid_x) sum0;
+    #let pos = i32_mul (i32_add (i32_mul (i32_add head 1i32) tiles) tile) 130i32;
+    #let partial <- device_set partial (i32_add (i32_add pos 2i32) tid_x) sum1;
+    #let pos = i32_mul (i32_add (i32_mul (i32_add head 2i32) tiles) tile) 130i32;
+    #let partial <- device_set partial (i32_add (i32_add pos 2i32) tid_x) sum2;
+    #let pos = i32_mul (i32_add (i32_mul (i32_add head 3i32) tiles) tile) 130i32;
+    #let partial <- device_set partial (i32_add (i32_add pos 2i32) tid_x) sum3;
+    (q, k, v, partial, scores, scratch)
+}
+#pub #fn joined_four_context : (input : DeviceView f32) ->
+    (weight : DeviceView u32) ->
+    (projection : DeviceView f32) ->
+    (q : DeviceView f32) ->
+    (k : DeviceView f32) ->
+    (v : DeviceView f32) ->
+    (qw : DeviceView f32) ->
+    (kw : DeviceView f32) ->
+    (qn : DeviceView f32) ->
+    (kn : DeviceView f32) ->
+    (oldk : DeviceView f32) ->
+    (oldv : DeviceView f32) ->
+    (nk : DeviceView f32) ->
+    (nv : DeviceView f32) ->
+    (table : DeviceView f32) ->
+    (qr : DeviceView f32) ->
+    (kr : DeviceView f32) ->
+    (score : DeviceView f32) ->
+    (prob : DeviceView f32) ->
+    (out : DeviceView f32) ->
+    (residual : DeviceView f32) ->
+    (pre : DeviceView f32) ->
+    (op : DeviceView u32) ->
+    (attn_projected : DeviceView f32) ->
+    (post : DeviceView f32) ->
+    (y : DeviceView f32) ->
+    (prem : DeviceView f32) ->
+    (z : DeviceView f32) ->
+    (gate : DeviceView u32) ->
+    (up : DeviceView f32) ->
+    (active : DeviceView f32) ->
+    (down : DeviceView u32) ->
+    (down_out : DeviceView f32) ->
+    (postm : DeviceView f32) ->
+    (layer_out : DeviceView f32) ->
+    (hidden : i32) ->
+    (heads : i32) ->
+    (used : i32) ->
+    (keep : i32) ->
+    (window : i32) ->
+    (width : i32) ->
+    (row : i32) ->
+    (
+        DeviceView f32,
+        DeviceView u32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView u32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView u32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView u32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32
+    )
+    #with PTX
+{
+    #let scores <- shared_f32 256i32;
+    #let scratch <- shared_f32 256i32;
+    #let (qr, kr, nv, prob, scores, scratch) <- four_head_context
+        qr
+        kr
+        nv
+        prob
+        (i32_add keep 1i32)
+        window
+        scores
+        scratch;
+    #let _ <- shared_end scores;
+    #let _ <- shared_end scratch;
+    (
+        input,
+        weight,
+        projection,
+        q,
+        k,
+        v,
+        qw,
+        kw,
+        qn,
+        kn,
+        oldk,
+        oldv,
+        nk,
+        nv,
+        table,
+        qr,
+        kr,
+        score,
+        prob,
+        out,
+        residual,
+        pre,
+        op,
+        attn_projected,
+        post,
+        y,
+        prem,
+        z,
+        gate,
+        up,
+        active,
+        down,
+        down_out,
+        postm,
+        layer_out
+    )
+}
+#compile_ptx joined_four_context #to joined_four_context_ptx #with sm_52 #block_x
+    128;
+#pub #fn load_joined_four_context : (unit : ()) -> (i32, i64) #with IO {
+    IO::cu_module_load_data joined_four_context_ptx
+}
+#pub #fn joined_single_context : (input : DeviceView f32) ->
+    (weight : DeviceView u32) ->
+    (projection : DeviceView f32) ->
+    (q : DeviceView f32) ->
+    (k : DeviceView f32) ->
+    (v : DeviceView f32) ->
+    (qw : DeviceView f32) ->
+    (kw : DeviceView f32) ->
+    (qn : DeviceView f32) ->
+    (kn : DeviceView f32) ->
+    (oldk : DeviceView f32) ->
+    (oldv : DeviceView f32) ->
+    (nk : DeviceView f32) ->
+    (nv : DeviceView f32) ->
+    (table : DeviceView f32) ->
+    (qr : DeviceView f32) ->
+    (kr : DeviceView f32) ->
+    (score : DeviceView f32) ->
+    (prob : DeviceView f32) ->
+    (out : DeviceView f32) ->
+    (residual : DeviceView f32) ->
+    (pre : DeviceView f32) ->
+    (op : DeviceView u32) ->
+    (attn_projected : DeviceView f32) ->
+    (post : DeviceView f32) ->
+    (y : DeviceView f32) ->
+    (prem : DeviceView f32) ->
+    (z : DeviceView f32) ->
+    (gate : DeviceView u32) ->
+    (up : DeviceView f32) ->
+    (active : DeviceView f32) ->
+    (down : DeviceView u32) ->
+    (down_out : DeviceView f32) ->
+    (postm : DeviceView f32) ->
+    (layer_out : DeviceView f32) ->
+    (hidden : i32) ->
+    (heads : i32) ->
+    (used : i32) ->
+    (keep : i32) ->
+    (window : i32) ->
+    (width : i32) ->
+    (row : i32) ->
+    (
+        DeviceView f32,
+        DeviceView u32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView u32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView u32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView u32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32
+    )
+    #with PTX
+{
+    #let scores <- shared_f32 64i32;
+    #let scratch <- shared_f32 128i32;
+    #let (qr, kr, nv, out, scores, scratch) <- context_tile_from_qk
+        qr
+        kr
+        nv
+        out
+        (i32_add keep 1i32)
+        window
+        heads
+        0i32
+        true
+        scores
+        scratch;
+    #let _ <- shared_end scores;
+    #let _ <- shared_end scratch;
+    (
+        input,
+        weight,
+        projection,
+        q,
+        k,
+        v,
+        qw,
+        kw,
+        qn,
+        kn,
+        oldk,
+        oldv,
+        nk,
+        nv,
+        table,
+        qr,
+        kr,
+        score,
+        prob,
+        out,
+        residual,
+        pre,
+        op,
+        attn_projected,
+        post,
+        y,
+        prem,
+        z,
+        gate,
+        up,
+        active,
+        down,
+        down_out,
+        postm,
+        layer_out
+    )
+}
+#compile_ptx joined_single_context #to joined_single_context_ptx #with sm_52 #block_x
+    128;
+#pub #fn load_joined_single_context : (unit : ()) -> (i32, i64) #with IO {
+    IO::cu_module_load_data joined_single_context_ptx
 }
 #pub #fn joined_softmax_context_merge : (input : DeviceView f32) ->
     (weight : DeviceView u32) ->
@@ -5175,7 +5864,11 @@
     // Two planes of ceil(32768 / 64) words for a full-attention row.
     #let scratch <- shared_f32 1024i32;
     #let count = i32_add keep 1i32;
-    #let (prob, out, scratch) <- context_tile_merge_width prob out count 64i32 scratch;
+    #let tiles = i32_div (i32_add count 63i32) 64i32;
+    #let base = i32_mul (i32_mul ctaid_x tiles) 130i32;
+    #let dst = i32_mul ctaid_x 128i32;
+    // This entry guarantees 64 scratch words even for very short rows.
+    #let (prob, out, scratch) <- merge_decode_row prob out tiles base dst scratch;
     #let _ <- shared_end scratch;
     (
         input,

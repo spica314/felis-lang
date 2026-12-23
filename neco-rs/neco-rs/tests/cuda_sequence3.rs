@@ -121,27 +121,32 @@ fn cuda_loaded_sequence_keeps_owners_until_one_final_wait() {
         }
     }
 
-    for wait in [false, true] {
-        let source = source_for(17)
-            .replace("cu_launch_loaded_sequence17", "cu_launch_loaded_sequence17_wait")
-            .replace("128i32 1i32 1i32;", &format!("128i32 1i32 1i32 {wait};"));
-        fs::write(&main, source).unwrap();
-        compile_path_to_elf(&package, &elf).unwrap();
-        for fail in 0..=17 {
-            let run = Command::new(&elf)
-                .env("LD_LIBRARY_PATH", &temp)
-                .env("PHASES", "17")
-                .env("FAIL_AT", fail.to_string())
-                .output()
-                .unwrap();
-            let stopped = if fail == 0 { 17 } else { fail };
-            let mut trace: Vec<u8> = (b'A'..b'A' + stopped).collect();
-            if fail != 0 || wait {
-                trace.push(b'S');
+    for count in [9, 17] {
+        for wait in [false, true] {
+            let source = source_for(count)
+                .replace(
+                    &format!("cu_launch_loaded_sequence{count}"),
+                    &format!("cu_launch_loaded_sequence{count}_wait"),
+                )
+                .replace("128i32 1i32 1i32;", &format!("128i32 1i32 1i32 {wait};"));
+            fs::write(&main, source).unwrap();
+            compile_path_to_elf(&package, &elf).unwrap();
+            for fail in 0..=count {
+                let run = Command::new(&elf)
+                    .env("LD_LIBRARY_PATH", &temp)
+                    .env("PHASES", count.to_string())
+                    .env("FAIL_AT", fail.to_string())
+                    .output()
+                    .unwrap();
+                let stopped = if fail == 0 { count } else { fail };
+                let mut trace: Vec<u8> = (b'A'..b'A' + stopped).collect();
+                if fail != 0 || wait {
+                    trace.push(b'S');
+                }
+                trace.push(b'F');
+                assert_eq!(run.status.code(), Some(if fail == 0 { 0 } else { 17 }), "{run:?}");
+                assert_eq!(run.stdout, trace);
             }
-            trace.push(b'F');
-            assert_eq!(run.status.code(), Some(if fail == 0 { 0 } else { 17 }), "{run:?}");
-            assert_eq!(run.stdout, trace);
         }
     }
 

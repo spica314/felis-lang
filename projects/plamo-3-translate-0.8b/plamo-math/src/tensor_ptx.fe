@@ -2037,6 +2037,7 @@
     (k_words : i32) ->
     (columns : i32) ->
     (input_base : i32) ->
+    (kv_tiles : i32) ->
     (tall : bool) ->
     (i32, i32, i32, i32, i32, i32, i32, i32, i32, i32)
     #with PTX
@@ -2044,7 +2045,17 @@
     // The work-group IDs and all tile offsets are nonnegative and bounded.
     // The long down projection visits all rows in a stripe for one
     // weight tile before advancing to the next of the twelve columns.
-    #let (row, col) = #if tall {
+    #let (row, col) = #if i32_lt 0i32 kv_tiles {
+        // Earlier 64-row tiles need just columns 16 and 17. Preserve
+        // the original output stride so K/V keep their positions.
+        #let prefix = i32_mul kv_tiles 2i32;
+        #if i32_lt ctaid_x prefix {
+            (i32_div ctaid_x 2i32, i32_add 16i32 (i32_mod ctaid_x 2i32))
+        } #else {
+            #let tail = i32_sub ctaid_x prefix;
+            (i32_add kv_tiles (i32_div tail 18i32), i32_mod tail 18i32)
+        }
+    } #else #if tall {
         #let rows = i32_shr (i32_add m 127i32) 7i32;
         #let base = i32_mul (i32_div ctaid_x 48i32) 4i32;
         #let local = i32_sub ctaid_x (i32_mul base 12i32);
@@ -2333,13 +2344,14 @@
     (n : i32) ->
     (columns : i32) ->
     (input_base : i32) ->
+    (kv_tiles : i32) ->
     (tall : bool) ->
     (pipeline : bool) ->
     (DeviceView u32, DeviceView f32, DeviceView f32, SharedView i32)
     #with PTX
 {
     #let (row, col, row_warp, column_warp, source, source_upper, weight, a, b, b_stride) <-
-        projection_tile m k_words columns input_base tall;
+        projection_tile m k_words columns input_base kv_tiles tall;
     // Each K32 bank holds 2048 weight words and 1024 or 2048
     // activation words. The two down kernels overlap copies with MMAs.
     #let (x, w, s) <- #if pipeline {
@@ -2425,7 +2437,7 @@
 {
     #let k_words = 1024i32;
     #let (row, col, row_warp, column_warp, source, source_upper, weight, a, b, b_stride) <-
-        projection_tile m k_words 12i32 0i32 false;
+        projection_tile m k_words 12i32 0i32 0i32 false;
     // One K32 tile uses 1024 words for activations and 2048 for weights.
     // Short prefixes overlap loads and arithmetic. Long prefixes keep
     // a single tile so more CTAs can run concurrently.
@@ -2484,7 +2496,7 @@
     #let s <- shared_i32 8192i32;
     // A tall down tile has 128 rows and two banks of 4096 words.
     #let (x, w, out, s) <- fp16_projection_k32
-        x w out s m 3072i32 1536i32 12i32 (i32_mul m 1536i32) true true;
+        x w out s m 3072i32 1536i32 12i32 (i32_mul m 1536i32) 0i32 true true;
     #let _ <- shared_end s;
     (x, w, out)
 }
@@ -2496,7 +2508,7 @@
     #with PTX
 {
     #let s <- shared_i32 6144i32;
-    #let (x, w, out, s) <- fp16_projection_k32 x w out s m 3072i32 1536i32 12i32 (i32_mul m 1536i32) false true;
+    #let (x, w, out, s) <- fp16_projection_k32 x w out s m 3072i32 1536i32 12i32 (i32_mul m 1536i32) 0i32 false true;
     #let _ <- shared_end s;
     (x, w, out)
 }
@@ -2508,11 +2520,12 @@
     (w : DeviceView f32) ->
     (out : DeviceView f32) ->
     (m : i32) ->
+    (kv_tiles : i32) ->
     (DeviceView u32, DeviceView f32, DeviceView f32)
     #with PTX
 {
     #let s <- shared_i32 3072i32;
-    #let (x, w, out, s) <- fp16_projection_k32 x w out s m 768i32 2304i32 18i32 0i32 false false;
+    #let (x, w, out, s) <- fp16_projection_k32 x w out s m 768i32 2304i32 18i32 0i32 kv_tiles false false;
     #let _ <- shared_end s;
     (x, w, out)
 }
@@ -2524,11 +2537,12 @@
     (w : DeviceView f32) ->
     (out : DeviceView f32) ->
     (m : i32) ->
+    (kv_tiles : i32) ->
     (DeviceView u32, DeviceView f32, DeviceView f32)
     #with PTX
 {
     #let s <- shared_i32 6144i32;
-    #let (x, w, out, s) <- fp16_projection_k32 x w out s m 768i32 2304i32 18i32 0i32 false true;
+    #let (x, w, out, s) <- fp16_projection_k32 x w out s m 768i32 2304i32 18i32 0i32 kv_tiles false true;
     #let _ <- shared_end s;
     (x, w, out)
 }

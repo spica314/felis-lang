@@ -494,6 +494,7 @@
     (weight : ArrayVLPTX u32) ->
     (cache : Option (ArrayVLPTX f32)) ->
     (count : i32) ->
+    (query_start : i32) ->
     (layer : i32) ->
     (e : Entries) ->
     (Chunk, Buffer, ArrayVLPTX u32, Option (ArrayVLPTX f32))
@@ -587,12 +588,16 @@
                     (z, weight, scratch, packed_weights)
                 };
                 #let (scratch, packed_weights, qkv, status) <- #if i32_eq fp16 1i32 {
-                    #let ((scratch, packed_weights, qkv, _), s) <-
+                    // The final layer attends only the last 32-row query tile.
+                    // Earlier full tiles still populate the entire decode cache.
+                    #let kv_tiles = i32_div query_start 64i32;
+                    #let tiles = i32_div (i32_add capacity 63i32) 64i32;
+                    #let ((scratch, packed_weights, qkv, _, _), s) <-
                         IO::cu_launch_loaded_sequence1_wait
                             plamo-math::tensor_ptx::fp16_mma_prefill_qkv
                             mma_fp16
-                            (scratch, packed_weights, qkv, capacity)
-                            (i32_mul (i32_div (i32_add capacity 63i32) 64i32) 18i32)
+                            (scratch, packed_weights, qkv, capacity, kv_tiles)
+                            (i32_sub (i32_mul tiles 18i32) (i32_mul kv_tiles 16i32))
                             128i32
                             1i32
                             1i32
@@ -1217,6 +1222,7 @@
     (count : i32) ->
     (drop : i32) ->
     (layout : i32) ->
+    (vector : i32) ->
     (
         DeviceView f32,
         DeviceView f32,
@@ -1231,12 +1237,12 @@
     )
     #with PTX
 {
-    #let row = i32_div ctaid_x 18i32;
-    #let head = i32_sub ctaid_x (i32_mul row 18i32);
+    #let row = i32_div vector 18i32;
+    #let head = i32_sub vector (i32_mul row 18i32);
     // Packed attention reads every row. Decode owns only the retained suffix.
     #let cache_at = i32_mul (i32_sub row drop) 128i32;
     #let key = i32_mul row 256i32;
-    #let base = i32_mul ctaid_x 128i32;
+    #let base = i32_mul vector 128i32;
     #let (qkv, channels) <- prefix_channels qkv base;
     #if i32_lt head 16i32 {
         #let (qw, scratch, normalized) <- norm_channels channels qw scratch;
@@ -1318,7 +1324,8 @@
         false
         0i32
         0i32
-        0i32;
+        0i32
+        ctaid_x;
     #let _ <- shared_end scratch;
     (qkv, qw, kw, q, k, v, table, kr, packed_k)
 }
@@ -1349,6 +1356,7 @@
     (count : i32) ->
     (drop : i32) ->
     (layout : i32) ->
+    (query_start : i32) ->
     (
         DeviceView f32,
         DeviceView f32,
@@ -1363,9 +1371,15 @@
     #with PTX
 {
     #let scratch <- shared_f32 128i32;
-    #let real = i32_mul count 18i32;
+    #let skipped = i32_mul query_start 16i32;
+    #let real = i32_sub (i32_mul count 18i32) skipped;
     #let (qkv, qw, kw, q, k, v, table, kr, packed_k, scratch) <- #if i32_lt ctaid_x real {
-        prepare_prefix_body qkv qw kw q k v table kr packed_k scratch true count drop layout
+        // A pair of warps per earlier row packs just K and V.
+        #let vector = #if i32_lt ctaid_x (i32_mul query_start 2i32) {
+            #let row = i32_div ctaid_x 2i32;
+            i32_add (i32_mul row 18i32) (i32_add 16i32 (i32_mod ctaid_x 2i32))
+        } #else { i32_add ctaid_x skipped };
+        prepare_prefix_body qkv qw kw q k v table kr packed_k scratch true count drop layout vector
     } #else {
         #let packed_k <- zero_packed_row packed_k (i32_add count (i32_sub ctaid_x real));
         (qkv, qw, kw, q, k, v, table, kr, packed_k, scratch)
@@ -1417,7 +1431,7 @@
                     #let extra = #if warp_owned {
                         i32_sub (i32_mul (i32_div (i32_add count 63i32) 64i32) 64i32) count
                     } #else { 0i32 };
-                    #let ((qkv, qw, kw, active, k, v, table, kr, projected, _, _, _), s) <-
+                    #let ((qkv, qw, kw, active, k, v, table, kr, projected, _, _, _, _), s) <-
                         IO::cu_launch_loaded_sequence1_wait
                             prepare_prefix_fp16
                             prepare
@@ -1433,9 +1447,10 @@
                                 projected,
                                 count,
                                 i32_sub count retained,
-                                #if warp_owned { 1i32 } #else { 0i32 }
+                                #if warp_owned { 1i32 } #else { 0i32 },
+                                query_start
                             )
-                            (i32_add (i32_mul count 18i32) extra)
+                            (i32_sub (i32_add (i32_mul count 18i32) extra) (i32_mul query_start 16i32))
                             32i32
                             1i32
                             1i32

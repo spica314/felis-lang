@@ -228,6 +228,30 @@
     (x, w, skip, out, scratch)
 }
 
+// The same lane owns the residual and its MLP input. Finish all reads
+// of the first reduction before recycling scratch for the second.
+#pub #fn attention_mlp_input : (x : DeviceView f32) ->
+    (post : DeviceView f32) ->
+    (skip : DeviceView f32) ->
+    (y : DeviceView f32) ->
+    (prem : DeviceView f32) ->
+    (z : DeviceView f32) ->
+    (row : i32) ->
+    (scratch : SharedView f32) ->
+    (DeviceView f32, DeviceView f32, DeviceView f32, DeviceView f32,
+        DeviceView f32, DeviceView f32, SharedView f32)
+    #with PTX
+{
+    #let (prem, weights) <- read_norm_lane prem 0i32;
+    #let (x, post, skip, values, scratch) <-
+        residual_lane x post skip 0.2f32 0i32 row scratch;
+    #let y <- write_norm_lane y row values;
+    #let _ <- block_barrier ();
+    #let (scratch, normalized) <- normalize_lane values weights 1.0f32 scratch;
+    #let z <- write_norm_lane z row normalized;
+    (x, post, skip, y, prem, z, scratch)
+}
+
 #pub #fn plamo_kernel_norm : (x : DeviceView f32) ->
     (w : DeviceView f32) ->
     (out : DeviceView f32) ->

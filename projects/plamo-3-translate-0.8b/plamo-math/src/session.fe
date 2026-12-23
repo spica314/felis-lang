@@ -204,6 +204,8 @@
         i64 ->
         i64 ->
         i64 ->
+        i64 ->
+        i64 ->
         JoinedAttentionEntries ->
         JoinedTailEntries ->
         i64 ->
@@ -3597,7 +3599,7 @@
     };
     #let joined <- load_joined_layer_modules ();
     #let (joined_attention, joined_tail, history_entry, tile_entry, merge_entry) = #match joined {
-        JoinedLayerModules::modules _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ a b c d e =>
+        JoinedLayerModules::modules _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ a b c d e =>
             (a, b, c, d, e),
     };
     LayerModules::modules
@@ -3802,6 +3804,12 @@
     #let (status, joined_projection_module) <- plamo-math::packed_ptx::load_joined_projection ();
     #let _ <- check status;
     #let joined_projection_entry <- lookup_entry joined_projection_module "joined_projection";
+    #let (status, joined_decode_residual_module) <-
+        plamo-math::packed_ptx::load_joined_decode_residual ();
+    #let _ <- check status;
+    #let joined_decode_residual_entry <- lookup_entry
+        joined_decode_residual_module
+        "joined_decode_residual";
     #let (status, joined_attention_residual_module) <-
         plamo-math::packed_ptx::load_joined_attention_residual ();
     #let _ <- check status;
@@ -3815,9 +3823,6 @@
     #let (status, joined_gate_module) <- plamo-math::packed_ptx::load_joined_gate ();
     #let _ <- check status;
     #let joined_gate_entry <- lookup_entry joined_gate_module "joined_gate";
-    #let (status, joined_activation_module) <- plamo-math::packed_ptx::load_joined_activation ();
-    #let _ <- check status;
-    #let joined_activation_entry <- lookup_entry joined_activation_module "joined_activation";
     #let (status, joined_down_module) <- plamo-math::packed_ptx::load_joined_down ();
     #let _ <- check status;
     #let joined_down_entry <- lookup_entry joined_down_module "joined_down";
@@ -3831,6 +3836,12 @@
     #let (status, tile_module) <- plamo-math::inference_ptx::load_joined_softmax_context_tile ();
     #let _ <- check status;
     #let tile_entry <- lookup_entry tile_module "joined_softmax_context_tile";
+    #let (status, single_module) <- plamo-math::inference_ptx::load_joined_single_context ();
+    #let _ <- check status;
+    #let single_entry <- lookup_entry single_module "joined_single_context";
+    #let (status, four_module) <- plamo-math::inference_ptx::load_joined_four_context ();
+    #let _ <- check status;
+    #let four_entry <- lookup_entry four_module "joined_four_context";
     #let (status, merge_module) <- plamo-math::inference_ptx::load_joined_softmax_context_merge ();
     #let _ <- check status;
     #let merge_entry <- lookup_entry merge_module "joined_softmax_context_merge";
@@ -3845,14 +3856,16 @@
         joined_parallel_module
         joined_context_module
         joined_projection_module
+        joined_decode_residual_module
         joined_attention_residual_module
         joined_pre_mlp_norm_module
         joined_gate_module
-        joined_activation_module
         joined_down_module
         joined_mlp_residual_module
         history_module
         tile_module
+        single_module
+        four_module
         merge_module
         rotate_append_module
         cache_rotate_module
@@ -3869,14 +3882,16 @@
                 joined_scalar_entry
                 joined_parallel_entry
                 joined_context_entry
+                single_entry
+                four_entry
         )
         (
             JoinedTailEntries::entries
                 joined_projection_entry
+                joined_decode_residual_entry
                 joined_attention_residual_entry
                 joined_pre_mlp_norm_entry
                 joined_gate_entry
-                joined_activation_entry
                 joined_down_entry
                 joined_mlp_residual_entry
         )
@@ -3890,9 +3905,10 @@
         JoinedLayerModules::modules joined_pre_norm_module joined_qkv_module
             joined_split_norm_module joined_append_module joined_rotate_module joined_scores_module
             joined_scalar_module joined_parallel_module joined_context_module
-            joined_projection_module joined_attention_residual_module joined_pre_mlp_norm_module
-            joined_gate_module joined_activation_module joined_down_module
-            joined_mlp_residual_module history_module tile_module merge_module rotate_append_module
+            joined_projection_module joined_decode_residual_module joined_attention_residual_module joined_pre_mlp_norm_module
+            joined_gate_module joined_down_module
+            joined_mlp_residual_module history_module tile_module single_module four_module
+            merge_module rotate_append_module
             cache_rotate_module _ _ _ _ _ =>
             {
                 #let status <- IO::cu_module_unload cache_rotate_module;
@@ -3900,6 +3916,10 @@
                 #let status <- IO::cu_module_unload rotate_append_module;
                 #let _ <- check status;
                 #let status <- IO::cu_module_unload merge_module;
+                #let _ <- check status;
+                #let status <- IO::cu_module_unload four_module;
+                #let _ <- check status;
+                #let status <- IO::cu_module_unload single_module;
                 #let _ <- check status;
                 #let status <- IO::cu_module_unload tile_module;
                 #let _ <- check status;
@@ -3909,13 +3929,13 @@
                 #let _ <- check status;
                 #let status <- IO::cu_module_unload joined_down_module;
                 #let _ <- check status;
-                #let status <- IO::cu_module_unload joined_activation_module;
-                #let _ <- check status;
                 #let status <- IO::cu_module_unload joined_gate_module;
                 #let _ <- check status;
                 #let status <- IO::cu_module_unload joined_pre_mlp_norm_module;
                 #let _ <- check status;
                 #let status <- IO::cu_module_unload joined_attention_residual_module;
+                #let _ <- check status;
+                #let status <- IO::cu_module_unload joined_decode_residual_module;
                 #let _ <- check status;
                 #let status <- IO::cu_module_unload joined_projection_module;
                 #let _ <- check status;

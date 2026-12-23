@@ -60,7 +60,7 @@
         CacheReserve ->
         Cache,
 }
-// capacity, window, full, layer tag, absolute next position, retained rows,
+// capacity, window, full, layer tag, absolute next position, physical end of K/V,
 // Unrotated K,V and a RoPE table covering absolute prefill positions.
 // Local decode re-rotates the retained keys relative to the cropped window.
 #pub #fn cache_new : (capacity : i32) -> (window : i32) -> (layer : i32) -> Result Cache ()
@@ -144,7 +144,12 @@
                 #let _ <- free k;
                 #let _ <- free v;
                 #let _ <- cache_reserve_free reserve;
-                #let size = i32_mul (#if full { cap } #else { window }) 128i32;
+                // Leave room for 128 in-place slides. For a sliding cache
+                // used is the physical end, and its last window rows are live.
+                #let rows = #if full { cap } #else #if i32_eq window 2048i32 {
+                    i32_add window 128i32
+                } #else { window };
+                #let size = i32_mul rows 128i32;
                 #let k <- cache_buffer size;
                 #let v <- cache_buffer size;
                 #let alternate_k <- cache_buffer size;
@@ -1203,6 +1208,8 @@
         i64 ->
         i64 ->
         i64 ->
+        i64 ->
+        i64 ->
         JoinedAttentionEntries,
 }
 #pub #type JoinedTailEntries : Type[0] {
@@ -2152,9 +2159,9 @@
             Buffer::buffer postmn postm,
             JoinedAttentionEntries::entries pre_norm_entry qkv_entry split_norm_entry append_entry
                 rotate_entry rotate_append_entry cache_rotate_entry scores_entry scalar_entry
-                parallel_entry context_entry,
-            JoinedTailEntries::entries projection_entry attention_entry pre_entry gate_entry
-                activation_entry down_entry post_entry
+                parallel_entry context_entry single_entry four_entry,
+            JoinedTailEntries::entries projection_entry decode_entry attention_entry pre_entry gate_entry
+                down_entry post_entry
         ) =>
             {
                 #match (oldk, oldv, table) {
@@ -2261,9 +2268,10 @@
                                             reserved
                                             (bool_and cache_rotation (i32_lt 1024i32 count));
                                         #let rotation_grid = #if incremental { i32_add heads 1i32 }
-                                            #else #if i32_lt count heads { heads } #else { count };
-                                        // The decode kernel also appends K and V. Prefill
-                                        // sequences still launch the separate append kernel.
+                                            #else #if i32_eq prefill_mode 0i32 {
+                                                i32_add heads count
+                                            } #else #if i32_lt count heads { heads } #else { count };
+                                        // Only decode fuses split, normalization and append into rotation.
                                         #let rotate_entry = #if i32_eq prefill_mode 0i32 {
                                             cache_rotate_entry
                                         } #else #if incremental { rotate_append_entry } #else {
@@ -2284,14 +2292,20 @@
                                                 Buffer::buffer _ layer_out
                                             ) =>
                                                 {
-                                                    // Decode can extend a reserved pair in place until the
-                                                    // window slides. The launch writes nk/nv and returns
-                                                    // oldk/oldv as the spare. Both pairs have equal capacity.
-                                                    #let extend = bool_and
-                                                        reserved
-                                                        (bool_and (i32_eq keep used) (i32_eq prefill_mode 0i32));
+                                                    // Negative source_rows encodes the live offset in
+                                                    // nk/nv. Compact into the spare when the tail fills.
+                                                    #let decode = bool_and reserved (i32_eq prefill_mode 0i32);
+                                                    #let slide = #if bool_and decode (i32_eq keep 2047i32) {
+                                                        #if i32_lt keep used {
+                                                            i32_lt (i32_mul used 128i32) nks
+                                                        } #else { false }
+                                                    } #else { false };
+                                                    #let extend = #if slide { true } #else {
+                                                        bool_and decode (i32_eq keep used)
+                                                    };
+                                                    #let end = #if slide { i32_add used 1i32 } #else { count };
                                                     #let (oldk, oldv, nk, nv, source_rows) = #if extend {
-                                                        (nk, nv, oldk, oldv, 0i32)
+                                                        (nk, nv, oldk, oldv, i32_sub keep used)
                                                     } #else { (oldk, oldv, nk, nv, used) };
                                                     #let must_wait = #if wait { true } #else {
                                                         bool_not
@@ -2395,11 +2409,13 @@
                                                             scalar_entry
                                                             parallel_entry
                                                             context_entry
+                                                            single_entry
+                                                            four_entry
                                                             projection_entry
+                                                            decode_entry
                                                             attention_entry
                                                             pre_entry
                                                             gate_entry
-                                                            activation_entry
                                                             down_entry
                                                             post_entry
                                                             row
@@ -2462,7 +2478,7 @@
                                                             full
                                                             layer
                                                             (i32_add position 1i32)
-                                                            count
+                                                            end
                                                             (Buffer::buffer nks nk)
                                                             (Buffer::buffer nvs nv)
                                                             (Buffer::buffer tn table)
@@ -3496,6 +3512,7 @@
                     qkv
                     qkv_cache
                     count
+                    query_start
                     layer
                     gpu;
                 #let retained = #if full { count } #else #if i32_lt window count {

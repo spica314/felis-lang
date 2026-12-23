@@ -193,6 +193,7 @@ pub(super) fn cuda_instruction(
         | LaunchPackSequence9
         | LaunchPackSequence10
         | LaunchPackSequence17
+        | LaunchPackSequence9Wait
         | LaunchPackSequence10Wait
         | LaunchPackSequence12Wait
         | LaunchPackSequence11Wait

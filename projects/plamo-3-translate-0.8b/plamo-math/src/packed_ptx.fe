@@ -1125,6 +1125,134 @@
     IO::cu_module_load_data joined_projection_ptx
 }
 
+#pub #fn joined_decode_residual : (input : DeviceView f32) ->
+    (weight : DeviceView u32) ->
+    (projection : DeviceView f32) ->
+    (q : DeviceView f32) ->
+    (k : DeviceView f32) ->
+    (v : DeviceView f32) ->
+    (qw : DeviceView f32) ->
+    (kw : DeviceView f32) ->
+    (qn : DeviceView f32) ->
+    (kn : DeviceView f32) ->
+    (oldk : DeviceView f32) ->
+    (oldv : DeviceView f32) ->
+    (nk : DeviceView f32) ->
+    (nv : DeviceView f32) ->
+    (table : DeviceView f32) ->
+    (qr : DeviceView f32) ->
+    (kr : DeviceView f32) ->
+    (score : DeviceView f32) ->
+    (prob : DeviceView f32) ->
+    (out : DeviceView f32) ->
+    (residual : DeviceView f32) ->
+    (pre : DeviceView f32) ->
+    (op : DeviceView u32) ->
+    (attn_projected : DeviceView f32) ->
+    (post : DeviceView f32) ->
+    (y : DeviceView f32) ->
+    (prem : DeviceView f32) ->
+    (z : DeviceView f32) ->
+    (gate : DeviceView u32) ->
+    (up : DeviceView f32) ->
+    (active : DeviceView f32) ->
+    (down : DeviceView u32) ->
+    (down_out : DeviceView f32) ->
+    (postm : DeviceView f32) ->
+    (layer_out : DeviceView f32) ->
+    (hidden : i32) ->
+    (heads : i32) ->
+    (used : i32) ->
+    (keep : i32) ->
+    (window : i32) ->
+    (width : i32) ->
+    (row : i32) ->
+    (
+        DeviceView f32,
+        DeviceView u32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView u32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView u32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView u32,
+        DeviceView f32,
+        DeviceView f32,
+        DeviceView f32
+    )
+    #with PTX
+{
+    #let scratch <- shared_f32 128i32;
+    #let (attn_projected, post, residual, y, prem, z, scratch) <-
+        plamo-math::ptx::attention_mlp_input attn_projected post residual y prem z row scratch;
+    #let _ <- shared_end scratch;
+    (
+        input,
+        weight,
+        projection,
+        q,
+        k,
+        v,
+        qw,
+        kw,
+        qn,
+        kn,
+        oldk,
+        oldv,
+        nk,
+        nv,
+        table,
+        qr,
+        kr,
+        score,
+        prob,
+        out,
+        residual,
+        pre,
+        op,
+        attn_projected,
+        post,
+        y,
+        prem,
+        z,
+        gate,
+        up,
+        active,
+        down,
+        down_out,
+        postm,
+        layer_out
+    )
+}
+#compile_ptx joined_decode_residual #to joined_decode_residual_ptx;
+#pub #fn load_joined_decode_residual : (unit : ()) -> (i32, i64) #with IO {
+    IO::cu_module_load_data joined_decode_residual_ptx
+}
+
 #pub #fn joined_attention_residual : (input : DeviceView f32) ->
     (weight : DeviceView u32) ->
     (projection : DeviceView f32) ->
@@ -1468,7 +1596,25 @@
     )
     #with PTX
 {
-    #let (z, gate, up) <- bf16_warp_row z gate up 768i32;
+    // Each warp owns both halves of one SwiGLU output. Preserve the
+    // two independent dot products and reduce in their original order.
+    #let group = i32_div tid_x 32i32;
+    #let lane = i32_sub tid_x (i32_mul group 32i32);
+    #let row = i32_add (i32_mul ctaid_x 4i32) group;
+    #let (z, gate, g) <- bf16_lane_sum z gate row lane 768i32;
+    #let (z, gate, u) <- bf16_lane_sum z gate (i32_add row 6144i32) lane 768i32;
+    #let g <- plamo-math::ptx::warp_total g;
+    #let u <- plamo-math::ptx::warp_total u;
+    #let active <- #if i32_eq lane 0i32 {
+        // Finite expansion of exp_negative for the divergent lane.
+        #let e <- plamo-math::inference_ptx::softmax_exp
+            (#if f32_lt g 0.0f32 { g } #else { f32_sub 0.0f32 g });
+        #let sigmoid = #if f32_lt g 0.0f32 { f32_div e (f32_add 1.0f32 e) } #else {
+            f32_div 1.0f32 (f32_add 1.0f32 e)
+        };
+        #let x = f32_mul (f32_mul g sigmoid) u;
+        device_set active row x
+    } #else { active };
     (
         input,
         weight,
@@ -1510,131 +1656,6 @@
 #compile_ptx joined_gate #to joined_gate_ptx #with sm_52 #block_x 128;
 #pub #fn load_joined_gate : (unit : ()) -> (i32, i64) #with IO {
     IO::cu_module_load_data joined_gate_ptx
-}
-
-#pub #fn joined_activation : (input : DeviceView f32) ->
-    (weight : DeviceView u32) ->
-    (projection : DeviceView f32) ->
-    (q : DeviceView f32) ->
-    (k : DeviceView f32) ->
-    (v : DeviceView f32) ->
-    (qw : DeviceView f32) ->
-    (kw : DeviceView f32) ->
-    (qn : DeviceView f32) ->
-    (kn : DeviceView f32) ->
-    (oldk : DeviceView f32) ->
-    (oldv : DeviceView f32) ->
-    (nk : DeviceView f32) ->
-    (nv : DeviceView f32) ->
-    (table : DeviceView f32) ->
-    (qr : DeviceView f32) ->
-    (kr : DeviceView f32) ->
-    (score : DeviceView f32) ->
-    (prob : DeviceView f32) ->
-    (out : DeviceView f32) ->
-    (residual : DeviceView f32) ->
-    (pre : DeviceView f32) ->
-    (op : DeviceView u32) ->
-    (attn_projected : DeviceView f32) ->
-    (post : DeviceView f32) ->
-    (y : DeviceView f32) ->
-    (prem : DeviceView f32) ->
-    (z : DeviceView f32) ->
-    (gate : DeviceView u32) ->
-    (up : DeviceView f32) ->
-    (active : DeviceView f32) ->
-    (down : DeviceView u32) ->
-    (down_out : DeviceView f32) ->
-    (postm : DeviceView f32) ->
-    (layer_out : DeviceView f32) ->
-    (hidden : i32) ->
-    (heads : i32) ->
-    (used : i32) ->
-    (keep : i32) ->
-    (window : i32) ->
-    (width : i32) ->
-    (row : i32) ->
-    (
-        DeviceView f32,
-        DeviceView u32,
-        DeviceView f32,
-        DeviceView f32,
-        DeviceView f32,
-        DeviceView f32,
-        DeviceView f32,
-        DeviceView f32,
-        DeviceView f32,
-        DeviceView f32,
-        DeviceView f32,
-        DeviceView f32,
-        DeviceView f32,
-        DeviceView f32,
-        DeviceView f32,
-        DeviceView f32,
-        DeviceView f32,
-        DeviceView f32,
-        DeviceView f32,
-        DeviceView f32,
-        DeviceView f32,
-        DeviceView f32,
-        DeviceView u32,
-        DeviceView f32,
-        DeviceView f32,
-        DeviceView f32,
-        DeviceView f32,
-        DeviceView f32,
-        DeviceView u32,
-        DeviceView f32,
-        DeviceView f32,
-        DeviceView u32,
-        DeviceView f32,
-        DeviceView f32,
-        DeviceView f32
-    )
-    #with PTX
-{
-    #let (up, active) <- plamo-math::ptx::plamo_kernel_swiglu up active 1i32 6144i32;
-    (
-        input,
-        weight,
-        projection,
-        q,
-        k,
-        v,
-        qw,
-        kw,
-        qn,
-        kn,
-        oldk,
-        oldv,
-        nk,
-        nv,
-        table,
-        qr,
-        kr,
-        score,
-        prob,
-        out,
-        residual,
-        pre,
-        op,
-        attn_projected,
-        post,
-        y,
-        prem,
-        z,
-        gate,
-        up,
-        active,
-        down,
-        down_out,
-        postm,
-        layer_out
-    )
-}
-#compile_ptx joined_activation #to joined_activation_ptx;
-#pub #fn load_joined_activation : (unit : ()) -> (i32, i64) #with IO {
-    IO::cu_module_load_data joined_activation_ptx
 }
 
 #pub #fn joined_down : (input : DeviceView f32) ->

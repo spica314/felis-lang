@@ -261,6 +261,51 @@
     }
 }
 
+#fn select_tile : (tiles : DeviceView i32) ->
+    (i : i32) ->
+    (best : i32) ->
+    (value : f32) ->
+    (DeviceView i32, i32, f32)
+    #with PTX
+{
+    #let at = i32_mul i 2i32;
+    #let (tiles, candidate) <- device_get tiles at;
+    #let (tiles, score) <- device_get tiles (i32_add at 1i32);
+    #let (best, value) <- choose best value candidate (f32_from_bits_i32 score);
+    (tiles, best, value)
+}
+
+// Three groups of nine 128-thread rounds cover all 3360 candidates.
+// Only the final round is partial (32 lanes).
+#fn select_group : (tiles : DeviceView i32) ->
+    (base : i32) ->
+    (last : bool) ->
+    (best : i32) ->
+    (value : f32) ->
+    (DeviceView i32, i32, f32)
+    #with PTX
+{
+    #let (tiles, best, value) <- select_tile tiles (i32_add base 0i32) best value;
+    #let (tiles, best, value) <- select_tile tiles (i32_add base 128i32) best value;
+    #let (tiles, best, value) <- select_tile tiles (i32_add base 256i32) best value;
+    #let (tiles, best, value) <- select_tile tiles (i32_add base 384i32) best value;
+    #let (tiles, best, value) <- select_tile tiles (i32_add base 512i32) best value;
+    #let (tiles, best, value) <- select_tile tiles (i32_add base 640i32) best value;
+    #let (tiles, best, value) <- select_tile tiles (i32_add base 768i32) best value;
+    #let (tiles, best, value) <- select_tile tiles (i32_add base 896i32) best value;
+    #let i = i32_add base 1024i32;
+    #if (#if last { i32_lt i 3360i32 } #else { true }) {
+        select_tile tiles i best value
+    } #else { (tiles, best, value) }
+}
+
+#fn select_peer : (best : i32) -> (value : f32) -> (mask : i32) -> (i32, f32) #with PTX {
+    // Shuffle the ID as raw bits, including the -1 and -2 sentinels.
+    #let id <- std_core::ptx::warp_shuffle_xor_f32 (f32_from_bits_i32 best) mask;
+    #let score <- std_core::ptx::warp_shuffle_xor_f32 value mask;
+    choose best value (i32_bits_from_f32 id) score
+}
+
 #pub #fn select_finish : (x : DeviceView f32) ->
     (head : DeviceView u32) ->
     (tiles : DeviceView i32) ->
@@ -268,37 +313,40 @@
     (DeviceView f32, DeviceView u32, DeviceView i32, DeviceView i32)
     #with PTX
 {
-    #let scratch <- shared_i32 256i32;
-    #let (tiles, best, value) <- #loop
-        (tiles : DeviceView i32 = tiles)
-        (j : i32 = 0i32)
-        (best : i32 = -1i32)
-        (value : f32 = 0.0f32)
-    {
-        #if i32_lt j 3360i32 {
-            #let i = i32_add j tid_x;
-            #let (tiles, best, value) <- #if i32_lt i 3360i32 {
-                #let at = i32_mul i 2i32;
-                #let (tiles, candidate) <- device_get tiles at;
-                #let (tiles, score) <- device_get tiles (i32_add at 1i32);
-                #let (best, value) <- choose best value candidate (f32_from_bits_i32 score);
-                (tiles, best, value)
-            } #else { (tiles, best, value) };
-            #continue tiles (i32_add j 128i32) best value;
-        } #else {
-            #break (tiles, best, value);
-        };
-    };
-    #let scratch <- reduce_candidates scratch best value;
+    #let scratch <- shared_i32 8i32;
+    #let (tiles, best, value) <- select_group tiles tid_x false -1i32 0.0f32;
+    #let (tiles, best, value) <- select_group tiles (i32_add tid_x 1152i32) false best value;
+    #let (tiles, best, value) <- select_group tiles (i32_add tid_x 2304i32) true best value;
+    // Each warp publishes one winner. Only the final ID is observable.
+    #let group = i32_div tid_x 32i32;
+    #let lane = std_core::primitive::i32::i32_mod tid_x 32i32;
+    #let (best, value) <- select_peer best value 16i32;
+    #let (best, value) <- select_peer best value 8i32;
+    #let (best, value) <- select_peer best value 4i32;
+    #let (best, value) <- select_peer best value 2i32;
+    #let (best, value) <- select_peer best value 1i32;
+    #let scratch <- #if i32_eq lane 0i32 {
+        #let scratch <- shared_set scratch group best;
+        shared_set scratch (i32_add group 4i32) (i32_bits_from_f32 value)
+    } #else { scratch };
+    #let _ <- block_barrier ();
     #let (scratch, result) <- #if i32_eq tid_x 0i32 {
-        #let (scratch, id) <- shared_get scratch 0i32;
-        #let result <- device_set result 0i32 id;
+        #let (scratch, candidate) <- shared_get scratch 1i32;
+        #let (scratch, score) <- shared_get scratch 5i32;
+        #let (best, value) <- choose best value candidate (f32_from_bits_i32 score);
+        #let (scratch, candidate) <- shared_get scratch 2i32;
+        #let (scratch, score) <- shared_get scratch 6i32;
+        #let (best, value) <- choose best value candidate (f32_from_bits_i32 score);
+        #let (scratch, candidate) <- shared_get scratch 3i32;
+        #let (scratch, score) <- shared_get scratch 7i32;
+        #let (best, value) <- choose best value candidate (f32_from_bits_i32 score);
+        #let result <- device_set result 0i32 best;
         (scratch, result)
     } #else { (scratch, result) };
     #let _ <- shared_end scratch;
     (x, head, tiles, result)
 }
-#compile_ptx select_finish #to select_finish_ptx;
+#compile_ptx select_finish #to select_finish_ptx #with sm_52 #block_x 128;
 #pub #fn load_select_finish_module : (unit : ()) -> (i32, i64) #with IO {
     IO::cu_module_load_data select_finish_ptx
 }

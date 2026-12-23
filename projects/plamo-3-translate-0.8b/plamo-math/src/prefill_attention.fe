@@ -1292,8 +1292,6 @@
 // path's addition of a zero residual for every output channel.
 #fn warp_combine : (old : WarpAcc) ->
     (tile : WarpAcc) ->
-    (a0 : f32) ->
-    (a1 : f32) ->
     (b0 : f32) ->
     (b1 : f32) ->
     WarpAcc
@@ -1302,11 +1300,16 @@
     #let (a, b, c, d) = old;
     #let (x, y, z, w) = tile;
     (
-        f32_add (f32_mul a a0) (f32_mul b0 x),
-        f32_add (f32_mul b a0) (f32_mul b0 y),
-        f32_add (f32_mul c a1) (f32_mul b1 z),
-        f32_add (f32_mul d a1) (f32_mul b1 w)
+        f32_add a (f32_mul b0 x),
+        f32_add b (f32_mul b0 y),
+        f32_add c (f32_mul b1 z),
+        f32_add d (f32_mul b1 w)
     )
+}
+
+#fn rescale_values : (v : WarpAcc) -> (a0 : f32) -> (a1 : f32) -> WarpAcc #with PTX {
+    #let (a, b, c, d) = v;
+    (f32_mul a a0, f32_mul b a0, f32_mul c a1, f32_mul d a1)
 }
 
 #fn warp_attn_score : (score : f32) -> (key : i32) -> (query : i32) -> (window : i32) -> f32
@@ -1707,6 +1710,29 @@
             #let bottom_next = max_f32 bottom_max tile1;
             #let old0 <- prefix_exp_fast (f32_sub top_max top_next);
             #let old1 <- prefix_exp_fast (f32_sub bottom_max bottom_next);
+            // exp(0) is exactly one. Most late tiles leave both running
+            // maxima unchanged, so all 64 accumulator values can pass through.
+            #let changed = #if f32_lt top_max top_next { true } #else { f32_lt bottom_max bottom_next };
+            #let (v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15) = #if changed {
+                (
+                    rescale_values v0 old0 old1,
+                    rescale_values v1 old0 old1,
+                    rescale_values v2 old0 old1,
+                    rescale_values v3 old0 old1,
+                    rescale_values v4 old0 old1,
+                    rescale_values v5 old0 old1,
+                    rescale_values v6 old0 old1,
+                    rescale_values v7 old0 old1,
+                    rescale_values v8 old0 old1,
+                    rescale_values v9 old0 old1,
+                    rescale_values v10 old0 old1,
+                    rescale_values v11 old0 old1,
+                    rescale_values v12 old0 old1,
+                    rescale_values v13 old0 old1,
+                    rescale_values v14 old0 old1,
+                    rescale_values v15 old0 old1
+                )
+            } #else { (v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15) };
             #let now0 <- prefix_exp_fast (f32_sub tile0 top_next);
             #let now1 <- prefix_exp_fast (f32_sub tile1 bottom_next);
             #let next_m0 = f32_add (f32_mul m0 old0) (f32_mul sum0 now0);
@@ -1727,40 +1753,40 @@
             #let (stage, accum) <- warp_pv_step stage p2 vrow4 vrow5 (i32_add col 0i32) accum;
             #let (stage, accum) <- warp_pv_step stage p3 vrow6 vrow7 (i32_add col 0i32) accum;
             #let (a, b, c, d) = accum;
-            #let v0 = warp_combine v0 a old0 old1 now0 now1;
-            #let v1 = warp_combine v1 b old0 old1 now0 now1;
-            #let v2 = warp_combine v2 c old0 old1 now0 now1;
-            #let v3 = warp_combine v3 d old0 old1 now0 now1;
+            #let v0 = warp_combine v0 a now0 now1;
+            #let v1 = warp_combine v1 b now0 now1;
+            #let v2 = warp_combine v2 c now0 now1;
+            #let v3 = warp_combine v3 d now0 now1;
             #let accum = (zero, zero, zero, zero);
             #let (stage, accum) <- warp_pv_step stage p0 vrow0 vrow1 (i32_add col 128i32) accum;
             #let (stage, accum) <- warp_pv_step stage p1 vrow2 vrow3 (i32_add col 128i32) accum;
             #let (stage, accum) <- warp_pv_step stage p2 vrow4 vrow5 (i32_add col 128i32) accum;
             #let (stage, accum) <- warp_pv_step stage p3 vrow6 vrow7 (i32_add col 128i32) accum;
             #let (a, b, c, d) = accum;
-            #let v4 = warp_combine v4 a old0 old1 now0 now1;
-            #let v5 = warp_combine v5 b old0 old1 now0 now1;
-            #let v6 = warp_combine v6 c old0 old1 now0 now1;
-            #let v7 = warp_combine v7 d old0 old1 now0 now1;
+            #let v4 = warp_combine v4 a now0 now1;
+            #let v5 = warp_combine v5 b now0 now1;
+            #let v6 = warp_combine v6 c now0 now1;
+            #let v7 = warp_combine v7 d now0 now1;
             #let accum = (zero, zero, zero, zero);
             #let (stage, accum) <- warp_pv_step stage p0 vrow0 vrow1 (i32_add col 256i32) accum;
             #let (stage, accum) <- warp_pv_step stage p1 vrow2 vrow3 (i32_add col 256i32) accum;
             #let (stage, accum) <- warp_pv_step stage p2 vrow4 vrow5 (i32_add col 256i32) accum;
             #let (stage, accum) <- warp_pv_step stage p3 vrow6 vrow7 (i32_add col 256i32) accum;
             #let (a, b, c, d) = accum;
-            #let v8 = warp_combine v8 a old0 old1 now0 now1;
-            #let v9 = warp_combine v9 b old0 old1 now0 now1;
-            #let v10 = warp_combine v10 c old0 old1 now0 now1;
-            #let v11 = warp_combine v11 d old0 old1 now0 now1;
+            #let v8 = warp_combine v8 a now0 now1;
+            #let v9 = warp_combine v9 b now0 now1;
+            #let v10 = warp_combine v10 c now0 now1;
+            #let v11 = warp_combine v11 d now0 now1;
             #let accum = (zero, zero, zero, zero);
             #let (stage, accum) <- warp_pv_step stage p0 vrow0 vrow1 (i32_add col 384i32) accum;
             #let (stage, accum) <- warp_pv_step stage p1 vrow2 vrow3 (i32_add col 384i32) accum;
             #let (stage, accum) <- warp_pv_step stage p2 vrow4 vrow5 (i32_add col 384i32) accum;
             #let (stage, accum) <- warp_pv_step stage p3 vrow6 vrow7 (i32_add col 384i32) accum;
             #let (a, b, c, d) = accum;
-            #let v12 = warp_combine v12 a old0 old1 now0 now1;
-            #let v13 = warp_combine v13 b old0 old1 now0 now1;
-            #let v14 = warp_combine v14 c old0 old1 now0 now1;
-            #let v15 = warp_combine v15 d old0 old1 now0 now1;
+            #let v12 = warp_combine v12 a now0 now1;
+            #let v13 = warp_combine v13 b now0 now1;
+            #let v14 = warp_combine v14 c now0 now1;
+            #let v15 = warp_combine v15 d now0 now1;
 
             #continue
                 k

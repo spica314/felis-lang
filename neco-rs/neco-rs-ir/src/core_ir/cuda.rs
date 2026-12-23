@@ -23,6 +23,7 @@ pub enum CudaIntrinsic {
     LaunchPackSequence9,
     LaunchPackSequence7,
     LaunchPackSequence17,
+    LaunchPackSequence9Wait,
     LaunchPackSequence10Wait,
     LaunchPackSequence12Wait,
     LaunchPackSequence11Wait,
@@ -59,6 +60,7 @@ impl CudaIntrinsic {
             Self::LaunchPackSequence3 => "launch_pack_sequence3",
             Self::LaunchPackSequence7 => "launch_pack_sequence7",
             Self::LaunchPackSequence17 => "launch_pack_sequence17",
+            Self::LaunchPackSequence9Wait => "launch_pack_sequence9_wait",
             Self::LaunchPackSequence10Wait => "launch_pack_sequence10_wait",
             Self::LaunchPackSequence12Wait => "launch_pack_sequence12_wait",
             Self::LaunchPackSequence11Wait => "launch_pack_sequence11_wait",
@@ -80,6 +82,7 @@ impl CudaIntrinsic {
             Self::LaunchPackSequence3 => Some(3),
             Self::LaunchPackSequence7 => Some(7),
             Self::LaunchPackSequence17 => Some(17),
+            Self::LaunchPackSequence9Wait => Some(9),
             Self::LaunchPackSequence10Wait => Some(10),
             Self::LaunchPackSequence12Wait => Some(12),
             Self::LaunchPackSequence11Wait => Some(11),
@@ -99,6 +102,7 @@ impl CudaIntrinsic {
         matches!(
             self,
             Self::LaunchPackSequence1Wait
+                | Self::LaunchPackSequence9Wait
                 | Self::LaunchPackSequence10Wait
                 | Self::LaunchPackSequence12Wait
                 | Self::LaunchPackSequence11Wait
@@ -116,6 +120,7 @@ impl CudaIntrinsic {
             "IO::cu_launch_loaded_sequence3" => Some(Self::LaunchPackSequence3),
             "IO::cu_launch_loaded_sequence7" => Some(Self::LaunchPackSequence7),
             "IO::cu_launch_loaded_sequence17" => Some(Self::LaunchPackSequence17),
+            "IO::cu_launch_loaded_sequence9_wait" => Some(Self::LaunchPackSequence9Wait),
             "IO::cu_launch_loaded_sequence10_wait" => Some(Self::LaunchPackSequence10Wait),
             "IO::cu_launch_loaded_sequence12_wait" => Some(Self::LaunchPackSequence12Wait),
             "IO::cu_launch_loaded_sequence11_wait" => Some(Self::LaunchPackSequence11Wait),
@@ -145,6 +150,7 @@ impl CudaIntrinsic {
                     | Self::LaunchPackSequence3
                     | Self::LaunchPackSequence7
                     | Self::LaunchPackSequence17
+                    | Self::LaunchPackSequence9Wait
                     | Self::LaunchPackSequence10Wait
                     | Self::LaunchPackSequence12Wait
                     | Self::LaunchPackSequence11Wait
@@ -169,6 +175,7 @@ impl CudaIntrinsic {
                     | Self::LaunchPackSequence3
                     | Self::LaunchPackSequence7
                     | Self::LaunchPackSequence17
+                    | Self::LaunchPackSequence9Wait
                     | Self::LaunchPackSequence10Wait
                     | Self::LaunchPackSequence12Wait
                     | Self::LaunchPackSequence11Wait
@@ -196,6 +203,7 @@ impl CudaIntrinsic {
                     | Self::LaunchPackSequence3
                     | Self::LaunchPackSequence7
                     | Self::LaunchPackSequence17
+                    | Self::LaunchPackSequence9Wait
                     | Self::LaunchPackSequence10Wait
                     | Self::LaunchPackSequence12Wait
                     | Self::LaunchPackSequence11Wait
@@ -308,6 +316,7 @@ impl Module {
             | CudaIntrinsic::LaunchPackSequence3
             | CudaIntrinsic::LaunchPackSequence7
             | CudaIntrinsic::LaunchPackSequence17
+            | CudaIntrinsic::LaunchPackSequence9Wait
             | CudaIntrinsic::LaunchPackSequence10Wait
             | CudaIntrinsic::LaunchPackSequence12Wait
             | CudaIntrinsic::LaunchPackSequence11Wait
@@ -386,6 +395,7 @@ impl Module {
             | CudaIntrinsic::LaunchPackSequence3
             | CudaIntrinsic::LaunchPackSequence7
             | CudaIntrinsic::LaunchPackSequence17
+            | CudaIntrinsic::LaunchPackSequence9Wait
             | CudaIntrinsic::LaunchPackSequence10Wait
             | CudaIntrinsic::LaunchPackSequence12Wait
             | CudaIntrinsic::LaunchPackSequence11Wait
@@ -463,6 +473,7 @@ pub fn decode(i: &Intrinsic) -> Option<(CudaIntrinsic, Option<TypeId>, Option<Ty
         "launch_pack_sequence3" => CudaIntrinsic::LaunchPackSequence3,
         "launch_pack_sequence7" => CudaIntrinsic::LaunchPackSequence7,
         "launch_pack_sequence17" => CudaIntrinsic::LaunchPackSequence17,
+        "launch_pack_sequence9_wait" => CudaIntrinsic::LaunchPackSequence9Wait,
         "launch_pack_sequence10_wait" => CudaIntrinsic::LaunchPackSequence10Wait,
         "launch_pack_sequence12_wait" => CudaIntrinsic::LaunchPackSequence12Wait,
         "launch_pack_sequence11_wait" => CudaIntrinsic::LaunchPackSequence11Wait,

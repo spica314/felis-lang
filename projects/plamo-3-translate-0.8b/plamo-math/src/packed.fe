@@ -1233,11 +1233,13 @@
     (scalar_entry : i64) ->
     (parallel_entry : i64) ->
     (context_entry : i64) ->
+    (single_entry : i64) ->
+    (four_entry : i64) ->
     (projection_entry : i64) ->
+    (decode_entry : i64) ->
     (attention_entry : i64) ->
     (pre_entry : i64) ->
     (gate_entry : i64) ->
-    (activation_entry : i64) ->
     (down_entry : i64) ->
     (post_entry : i64) ->
     (row : i32) ->
@@ -1574,32 +1576,24 @@
                             1i32
                             wait
                     }
-                } #else #if fused_context {
-                    IO::cu_launch_loaded_sequence13_wait
+                } #else #if bool_and fused_context (i32_lt count 65i32) {
+                    IO::cu_launch_loaded_sequence9_wait
                         plamo-math::inference_ptx::joined_pre_norm
                         plamo-math::packed_ptx::joined_qkv
-                        plamo-math::inference_ptx::joined_split_norm
                         plamo-math::inference_ptx::joined_cache_rotate
-                        plamo-math::inference_ptx::joined_softmax_context_tile
-                        plamo-math::inference_ptx::joined_softmax_context_merge
+                        plamo-math::inference_ptx::joined_single_context
                         plamo-math::packed_ptx::joined_projection
-                        plamo-math::packed_ptx::joined_attention_residual
-                        plamo-math::packed_ptx::joined_pre_mlp_norm
+                        plamo-math::packed_ptx::joined_decode_residual
                         plamo-math::packed_ptx::joined_gate
-                        plamo-math::packed_ptx::joined_activation
                         plamo-math::packed_ptx::joined_down
                         plamo-math::packed_ptx::joined_mlp_residual
                         pre_norm_entry
                         qkv_entry
-                        split_norm_entry
                         rotate_entry
-                        parallel_entry
-                        context_entry
+                        single_entry
                         projection_entry
-                        attention_entry
-                        pre_entry
+                        decode_entry
                         gate_entry
-                        activation_entry
                         down_entry
                         post_entry
                         (
@@ -1648,15 +1642,173 @@
                         )
                         1i32
                         project_grid
-                        (i32_add heads 2i32)
+                        rotation_grid
+                        heads
+                        384i32
+                        1i32
+                        1536i32
+                        1536i32
+                        1i32
+                        128i32
+                        1i32
+                        1i32
+                        wait
+                } #else #if bool_and (i32_eq heads 16i32) (bool_not (i32_lt count 8192i32)) {
+                    // At long contexts four heads share each K/V load. Short
+                    // rows benefit more from one independent CTA per head.
+                    IO::cu_launch_loaded_sequence10_wait
+                        plamo-math::inference_ptx::joined_pre_norm
+                        plamo-math::packed_ptx::joined_qkv
+                        plamo-math::inference_ptx::joined_cache_rotate
+                        plamo-math::inference_ptx::joined_four_context
+                        plamo-math::inference_ptx::joined_softmax_context_merge
+                        plamo-math::packed_ptx::joined_projection
+                        plamo-math::packed_ptx::joined_decode_residual
+                        plamo-math::packed_ptx::joined_gate
+                        plamo-math::packed_ptx::joined_down
+                        plamo-math::packed_ptx::joined_mlp_residual
+                        pre_norm_entry
+                        qkv_entry
+                        rotate_entry
+                        four_entry
+                        context_entry
+                        projection_entry
+                        decode_entry
+                        gate_entry
+                        down_entry
+                        post_entry
+                        (
+                            input,
+                            weight,
+                            projection,
+                            q,
+                            k,
+                            v,
+                            qw,
+                            kw,
+                            qn,
+                            kn,
+                            oldk,
+                            oldv,
+                            nk,
+                            nv,
+                            table,
+                            qr,
+                            kr,
+                            score,
+                            prob,
+                            out,
+                            residual,
+                            pre,
+                            op,
+                            attn_projected,
+                            post,
+                            y,
+                            prem,
+                            z,
+                            gate,
+                            up,
+                            active,
+                            down,
+                            down_out,
+                            postm,
+                            layer_out,
+                            hidden,
+                            heads,
+                            source_rows,
+                            keep,
+                            window,
+                            width,
+                            row
+                        )
+                        1i32
+                        project_grid
+                        rotation_grid
+                        (i32_div softmax_grid 4i32)
+                        context_grid
+                        384i32
+                        1i32
+                        1536i32
+                        1536i32
+                        1i32
+                        128i32
+                        1i32
+                        1i32
+                        wait
+                } #else #if fused_context {
+                    IO::cu_launch_loaded_sequence10_wait
+                        plamo-math::inference_ptx::joined_pre_norm
+                        plamo-math::packed_ptx::joined_qkv
+                        plamo-math::inference_ptx::joined_cache_rotate
+                        plamo-math::inference_ptx::joined_softmax_context_tile
+                        plamo-math::inference_ptx::joined_softmax_context_merge
+                        plamo-math::packed_ptx::joined_projection
+                        plamo-math::packed_ptx::joined_decode_residual
+                        plamo-math::packed_ptx::joined_gate
+                        plamo-math::packed_ptx::joined_down
+                        plamo-math::packed_ptx::joined_mlp_residual
+                        pre_norm_entry
+                        qkv_entry
+                        rotate_entry
+                        parallel_entry
+                        context_entry
+                        projection_entry
+                        decode_entry
+                        gate_entry
+                        down_entry
+                        post_entry
+                        (
+                            input,
+                            weight,
+                            projection,
+                            q,
+                            k,
+                            v,
+                            qw,
+                            kw,
+                            qn,
+                            kn,
+                            oldk,
+                            oldv,
+                            nk,
+                            nv,
+                            table,
+                            qr,
+                            kr,
+                            score,
+                            prob,
+                            out,
+                            residual,
+                            pre,
+                            op,
+                            attn_projected,
+                            post,
+                            y,
+                            prem,
+                            z,
+                            gate,
+                            up,
+                            active,
+                            down,
+                            down_out,
+                            postm,
+                            layer_out,
+                            hidden,
+                            heads,
+                            source_rows,
+                            keep,
+                            window,
+                            width,
+                            row
+                        )
+                        1i32
+                        project_grid
                         rotation_grid
                         softmax_grid
                         context_grid
                         384i32
                         1i32
-                        1i32
-                        3072i32
-                        48i32
+                        1536i32
                         1536i32
                         1i32
                         128i32
@@ -1664,33 +1816,27 @@
                         1i32
                         wait
                 } #else #if parallel_path {
-                    IO::cu_launch_loaded_sequence14_wait
+                    IO::cu_launch_loaded_sequence11_wait
                         plamo-math::inference_ptx::joined_pre_norm
                         plamo-math::packed_ptx::joined_qkv
-                        plamo-math::inference_ptx::joined_split_norm
                         plamo-math::inference_ptx::joined_cache_rotate
                         plamo-math::inference_ptx::joined_scores
                         plamo-math::inference_ptx::joined_parallel
                         plamo-math::inference_ptx::joined_context
                         plamo-math::packed_ptx::joined_projection
-                        plamo-math::packed_ptx::joined_attention_residual
-                        plamo-math::packed_ptx::joined_pre_mlp_norm
+                        plamo-math::packed_ptx::joined_decode_residual
                         plamo-math::packed_ptx::joined_gate
-                        plamo-math::packed_ptx::joined_activation
                         plamo-math::packed_ptx::joined_down
                         plamo-math::packed_ptx::joined_mlp_residual
                         pre_norm_entry
                         qkv_entry
-                        split_norm_entry
                         rotate_entry
                         scores_entry
                         parallel_entry
                         context_entry
                         projection_entry
-                        attention_entry
-                        pre_entry
+                        decode_entry
                         gate_entry
-                        activation_entry
                         down_entry
                         post_entry
                         (
@@ -1739,16 +1885,13 @@
                         )
                         1i32
                         project_grid
-                        (i32_add heads 2i32)
                         rotation_grid
                         score_grid
                         softmax_grid
                         context_grid
                         384i32
                         1i32
-                        1i32
-                        3072i32
-                        48i32
+                        1536i32
                         1536i32
                         1i32
                         128i32
@@ -1756,33 +1899,27 @@
                         1i32
                         wait
                 } #else {
-                    IO::cu_launch_loaded_sequence14_wait
+                    IO::cu_launch_loaded_sequence11_wait
                         plamo-math::inference_ptx::joined_pre_norm
                         plamo-math::packed_ptx::joined_qkv
-                        plamo-math::inference_ptx::joined_split_norm
                         plamo-math::inference_ptx::joined_cache_rotate
                         plamo-math::inference_ptx::joined_scores
                         plamo-math::inference_ptx::joined_scalar
                         plamo-math::inference_ptx::joined_context
                         plamo-math::packed_ptx::joined_projection
-                        plamo-math::packed_ptx::joined_attention_residual
-                        plamo-math::packed_ptx::joined_pre_mlp_norm
+                        plamo-math::packed_ptx::joined_decode_residual
                         plamo-math::packed_ptx::joined_gate
-                        plamo-math::packed_ptx::joined_activation
                         plamo-math::packed_ptx::joined_down
                         plamo-math::packed_ptx::joined_mlp_residual
                         pre_norm_entry
                         qkv_entry
-                        split_norm_entry
                         rotate_entry
                         scores_entry
                         scalar_entry
                         context_entry
                         projection_entry
-                        attention_entry
-                        pre_entry
+                        decode_entry
                         gate_entry
-                        activation_entry
                         down_entry
                         post_entry
                         (
@@ -1831,16 +1968,13 @@
                         )
                         1i32
                         project_grid
-                        (i32_add heads 2i32)
                         rotation_grid
                         score_grid
                         score_grid
                         context_grid
                         384i32
                         1i32
-                        1i32
-                        3072i32
-                        48i32
+                        1536i32
                         1536i32
                         1i32
                         128i32
