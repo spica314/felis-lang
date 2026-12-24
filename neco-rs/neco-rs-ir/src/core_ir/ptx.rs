@@ -53,7 +53,9 @@ pub fn declaration(
                 | "copy_to_shared_v4"
                 | "copy_to_shared_v4_async"
                 | "copy_to_shared_v4_async_ca"
+                | "device_get_v2"
                 | "device_get_v4"
+                | "device_set_v2"
                 | "device_set_v4"
                 | "exp2_approx_f32"
                 | "div_approx_f32"
@@ -88,6 +90,7 @@ pub fn declaration(
                     name,
                     "device_get"
                         | "device_get_streaming"
+                        | "device_get_v2"
                         | "device_get_v4"
                         | "shared_get"
                         | "copy_to_shared_v4"
@@ -99,6 +102,7 @@ pub fn declaration(
             writes_memory: matches!(
                 name,
                 "device_set"
+                    | "device_set_v2"
                     | "device_set_v4"
                     | "shared_set"
                     | "copy_to_shared_v4"
@@ -112,7 +116,9 @@ pub fn declaration(
                 "device_get"
                     | "device_get_streaming"
                     | "device_set"
+                    | "device_get_v2"
                     | "device_get_v4"
+                    | "device_set_v2"
                     | "device_set_v4"
                     | "copy_to_shared_v4"
                     | "copy_to_shared_v4_async"
@@ -256,7 +262,11 @@ pub fn decode<'a>(m: &Module, d: &'a Intrinsic) -> Option<&'a str> {
     {
         return None;
     }
-    if matches!(name, "device_get_v4" | "device_set_v4") {
+    if matches!(
+        name,
+        "device_get_v2" | "device_set_v2" | "device_get_v4" | "device_set_v4"
+    ) {
+        let width = if name.ends_with("_v2") { 2 } else { 4 };
         if !matches!(
             m.types.get(element.0),
             Some(Type::I32 | Type::U32 | Type::F32)
@@ -265,9 +275,9 @@ pub fn decode<'a>(m: &Module, d: &'a Intrinsic) -> Option<&'a str> {
         }
         let vector = |ty: TypeId| {
             matches!(m.types.get(ty.0), Some(Type::Tuple(words))
-            if words.len() == 4 && words.iter().all(|word| word == element))
+            if words.len() == width && words.iter().all(|word| word == element))
         };
-        return if name == "device_get_v4" {
+        return if name.starts_with("device_get_") {
             (p.len() == 2
                 && matches!(m.types.get(r.0), Some(Type::Tuple(fields))
                 if fields.len() == 2 && fields[0] == p[0] && vector(fields[1])))

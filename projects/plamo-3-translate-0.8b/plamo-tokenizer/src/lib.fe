@@ -134,7 +134,7 @@
     #let _ <- ensure (i32_eq size (i32_add 24i32 (i32_add (i32_mul total 4i32) r)));
     #let (data, nodes) = ints data 24i32 nc 0i32;
     #let p = i32_add 24i32 (i32_mul nc 4i32);
-    #let (data, edges) = ints data p ec 65536i32;
+    #let (data, edges) = ints data p ec (lookup_words ());
     #let p = i32_add p (i32_mul ec 4i32);
     #let (data, offsets) = ints data p (i32_add v 1i32) 0i32;
     #let p = i32_add p (i32_mul (i32_add v 1i32) 4i32);
@@ -205,6 +205,9 @@
                         )
                 );
             #let _ <- ensure (bool_and (i32_gt child i) (i32_lt child n));
+            #let edges = #if index_children i count {
+                array_set edges (edge_slot ec i cp) (i32_add (i32_add start j) 1i32)
+            } #else { edges };
             #continue edges (i32_add j 1i32) cp;
         };
         #continue nodes edges (i32_add i 1i32);
@@ -259,6 +262,18 @@
     };
     Tokenizer::tokenizer nodes edges offsets bytes raw
 }
+// Keep the direct BMP root table followed by a 1 MiB index for branching
+// nodes. Both are built from validated edges, never serialized.
+#fn lookup_words : (unit : ()) -> i32 { i32_add 65536i32 262144i32 }
+#fn index_children : (node : i32) -> (count : i32) -> bool {
+    bool_and (i32_gt node 0i32) (i32_gte count 12i32)
+}
+#fn edge_slot : (root : i32) -> (node : i32) -> (cp : i32) -> i32 {
+    // The odd stride spreads adjacent nodes over the power-of-two table.
+    // With at most 1,000,000 nodes and cp <= 0x10ffff the sum fits in i32.
+    #let slot = i32_mod (i32_add (i32_mul node 1579i32) cp) 262144i32;
+    i32_add (i32_add root 65536i32) slot
+}
 #fn child : (nodes : ArrayVL i32) ->
     (edges : ArrayVL i32) ->
     (root : i32) ->
@@ -271,6 +286,22 @@
     };
     #let (nodes, start) = array_get nodes (i32_mul node 4i32);
     #let (nodes, count) = array_get nodes (i32_add (i32_mul node 4i32) 1i32);
+    #let edges = #if bool_and (i32_gte root 0i32) (index_children node count) {
+        // Store edge number + 1. Every indexed edge sets a nonzero slot,
+        // so zero proves absence. On collision check the parent range and
+        // label before accepting a hit, otherwise search the sorted edges.
+        #let (edges, code) = array_get edges (edge_slot root node cp);
+        #if i32_eq code 0i32 { #return (nodes, edges, -1i32); };
+        #let index = i32_sub code 1i32;
+        #if bool_and (i32_gte index start) (i32_lt index (i32_add start count)) {
+            #let (edges, label) = array_get edges (i32_mul index 2i32);
+            #if i32_eq label cp {
+                #let (edges, target) = array_get edges (i32_add (i32_mul index 2i32) 1i32);
+                #return (nodes, edges, target);
+            };
+            edges
+        } #else { edges }
+    } #else { edges };
     #loop
         (nodes : ArrayVL i32 = nodes)
         (edges : ArrayVL i32 = edges)
@@ -427,7 +458,11 @@
             #if i32_eq p n {
                 #break (text, cps, array_set positions count p, count, true);
             };
-            #let (text, c, next) = utf8_next text n p;
+            #let (text, byte) = array_get text p;
+            #let ascii = i32_from_u8 byte;
+            #let (text, c, next) = #if i32_lt ascii 128i32 {
+                (text, ascii, i32_add p 1i32)
+            } #else { utf8_next text n p };
             #if i32_lt c 0i32 {
                 #break (text, cps, positions, count, false);
             };
@@ -451,7 +486,9 @@
                         #let (edges, len) = array_len edges;
                         #let (nodes, words) = array_len nodes;
                         #let base = i32_sub (i32_div words 2i32) 2i32;
-                        #let root = #if i32_eq len (i32_add base 65536i32) { base } #else { -1i32 };
+                        #let root = #if i32_eq len (i32_add base (lookup_words ())) {
+                            base
+                        } #else { -1i32 };
                         #let costs = array_set (arrayvl_new i64 (i32_add count 1i32)) count 0i64;
                         #let (nodes, edges, cps, bounds, costs, choices, ends) = #loop
                             (nodes : ArrayVL i32 = nodes)

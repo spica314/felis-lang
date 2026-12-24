@@ -121,10 +121,11 @@
         Option (i32, plamo-math::prefix::Modules) ->
         PrefixModuleCache,
 }
+#type_alias ScratchSlot = (std_core::primitive::i32::i32, plamo-math::prefix::Chunk);
 #type PrefixScratchCache : Type[0] {
     disabled : () -> PrefixScratchCache,
-    empty : () -> PrefixScratchCache,
-    ready : i32 -> plamo-math::prefix::Chunk -> PrefixScratchCache,
+    enabled : Option ScratchSlot ->
+        Option ScratchSlot -> PrefixScratchCache,
 }
 #use plamo-math::packed::PackedHead;
 #type Head : Type[0] {
@@ -932,14 +933,15 @@
     }
 }
 
-// Keep a single batch workspace and replace it when the padded size changes.
+// Cache prefill storage by layout. Large workspaces remain exclusive.
 #pub #fn cache_prefill_scratch : (s : Session) -> Session {
     #match s {
         Session::session hidden vocab cap pos e n h ls kernels scratch prefix_modules
             prefix_scratch =>
             {
                 #let prefix_scratch = #match prefix_scratch {
-                    PrefixScratchCache::disabled _ => PrefixScratchCache::empty (),
+                    PrefixScratchCache::disabled _ =>
+                        PrefixScratchCache::enabled (Option::none ScratchSlot) (Option::none ScratchSlot),
                     current => current,
                 };
                 Session::session
@@ -2596,11 +2598,58 @@
             },
     }
 }
+#fn free_prefix_slot : (slot : Option ScratchSlot) -> () #with IO {
+    #match slot {
+        Option::some _ (_, chunk) => plamo-math::prefix::chunk_free chunk,
+        Option::none _ => (),
+    }
+}
 #fn free_prefix_scratch : (scratch : PrefixScratchCache) -> () #with IO {
     #match scratch {
-        PrefixScratchCache::ready _ chunk => plamo-math::prefix::chunk_free chunk,
+        PrefixScratchCache::enabled small compact =>
+            {
+                #let _ <- free_prefix_slot small;
+                free_prefix_slot compact
+            },
         PrefixScratchCache::disabled _ => (),
-        PrefixScratchCache::empty _ => (),
+    }
+}
+#fn take_prefix_slot : (slot : Option ScratchSlot) ->
+    (rows : i32) -> (plamo-math::prefix::Chunk, i32) #with IO
+{
+    #match slot {
+        Option::none _ =>
+            {
+                #let chunk <- plamo-math::prefix::chunk_new rows;
+                (chunk, rows)
+            },
+        Option::some _ (previous, chunk) =>
+            {
+                #let fits = #if i32_lt previous rows { false } #else #if i32_lt 2048i32 rows {
+                    bool_not (i32_lt (i32_mul rows 2i32) previous)
+                } #else { true };
+                #if fits { (chunk, previous) } #else {
+                    #let _ <- plamo-math::prefix::chunk_free chunk;
+                    #let chunk <- plamo-math::prefix::chunk_new rows;
+                    (chunk, rows)
+                }
+            },
+    }
+}
+// Only keep both layouts when the compact slot is at most 8192 rows.
+// Discard the inactive slot before allocating a larger workspace.
+#fn trim_prefix_slot : (other : Option ScratchSlot) ->
+    (requested : i32) -> Option ScratchSlot #with IO
+{
+    #match other {
+        Option::some _ (previous, chunk) =>
+            {
+                #if std_core::primitive::bool::bool_or (i32_lt 8192i32 previous) (i32_lt 8192i32 requested) {
+                    #let _ <- plamo-math::prefix::chunk_free chunk;
+                    Option::none ScratchSlot
+                } #else { Option::some ScratchSlot (previous, chunk) }
+            },
+        Option::none _ => Option::none ScratchSlot,
     }
 }
 #fn take_prefix_scratch : (cache : PrefixScratchCache) ->
@@ -2614,23 +2663,17 @@
                 #let chunk <- plamo-math::prefix::chunk_new rows;
                 (chunk, PrefixScratchCache::disabled (), rows)
             },
-        PrefixScratchCache::empty _ =>
+        PrefixScratchCache::enabled small compact =>
             {
-                #let chunk <- plamo-math::prefix::chunk_new rows;
-                (chunk, PrefixScratchCache::empty (), rows)
-            },
-        PrefixScratchCache::ready previous chunk =>
-            {
-                // Compact prefill and the diagnostic-capable workspace have
-                // different buffer sizes. Never reuse one layout for the other.
-                #let fits = #if i32_lt previous rows { false } #else #if i32_lt 2048i32 rows {
-                    // Release large allocations when the prompt shrinks substantially.
-                    bool_not (i32_lt (i32_mul rows 2i32) previous)
-                } #else { bool_not (i32_lt 2048i32 previous) };
-                #if fits { (chunk, PrefixScratchCache::empty (), previous) } #else {
-                    #let _ <- plamo-math::prefix::chunk_free chunk;
-                    #let chunk <- plamo-math::prefix::chunk_new rows;
-                    (chunk, PrefixScratchCache::empty (), rows)
+                // A compact allocation cannot supply diagnostic buffers.
+                #if i32_lt 2048i32 rows {
+                    #let small <- trim_prefix_slot small rows;
+                    #let (chunk, allocated) <- take_prefix_slot compact rows;
+                    (chunk, PrefixScratchCache::enabled small (Option::none ScratchSlot), allocated)
+                } #else {
+                    #let compact <- trim_prefix_slot compact rows;
+                    #let (chunk, allocated) <- take_prefix_slot small rows;
+                    (chunk, PrefixScratchCache::enabled (Option::none ScratchSlot) compact, allocated)
                 }
             },
     }
@@ -2650,7 +2693,17 @@
         ) =>
             {
                 #let prefix_scratch <- #match prefix_scratch {
-                    PrefixScratchCache::empty _ => PrefixScratchCache::ready rows chunk,
+                    PrefixScratchCache::enabled small compact =>
+                        {
+                            #let slot = Option::some ScratchSlot (rows, chunk);
+                            #if i32_lt 2048i32 rows {
+                                #let _ <- free_prefix_slot compact;
+                                PrefixScratchCache::enabled small slot
+                            } #else {
+                                #let _ <- free_prefix_slot small;
+                                PrefixScratchCache::enabled slot compact
+                            }
+                        },
                     current =>
                         {
                             #let _ <- plamo-math::prefix::chunk_free chunk;

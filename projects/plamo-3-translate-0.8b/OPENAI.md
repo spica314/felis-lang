@@ -125,12 +125,15 @@ Each request still computes the full prompt and starts with a fresh KV state.
 
 The GPU processes the prompt in one prefill pass. Local attention heads see
 at most the latest 2,048 tokens at each position. Full attention heads see
-the entire causal prefix. The server reuses a GPU workspace with capacity
-rounded up to 32 rows. Prompts of up to 2,048 tokens share the largest
-allocation needed since the last switch to this size range. Longer prompts
-use a compact layout. The server shrinks that workspace when the new rounded
-length falls below half the allocated capacity. Switching layouts always
-replaces the workspace. At 32K, the workspace
+the entire causal prefix. The server rounds GPU workspace capacity up to
+32 rows. Prompts of up to 2,048 tokens share a short workspace. Longer
+prompts use a compact workspace that shrinks when the requested capacity
+falls below half its size.
+
+The server can keep both workspaces while the compact one holds at most
+8,192 rows. Together they use up to 794 MiB. Larger compact allocations
+release the short workspace first and are released in turn on a switch
+back to short prompts. At 32K, the workspace
 alone takes about 1.88 GiB in addition to model weights, caches and CUDA
 runtime allocations.
 

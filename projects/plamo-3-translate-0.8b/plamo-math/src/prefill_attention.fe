@@ -1618,7 +1618,7 @@
     {
         #if i32_lt offset upper {
             // K is ready and all four warps have finished reading the previous
-            // V plane. Copy this tile's V while computing QK and the row maxima.
+            // V plane. Copy this tile's V while computing QK.
             #let _ <- block_barrier_wait_async ();
             #let (k, stage) <- stage_plane k stage offset 512i32;
             #let rows = (0i32, 1024i32, 2048i32, 3072i32, 4096i32, 5120i32, 6144i32, 7168i32);
@@ -1628,6 +1628,13 @@
             #let (stage, scores) <- warp_qk_step stage query2 32i32 rows scores;
             #let (stage, scores) <- warp_qk_step stage query3 48i32 rows scores;
             #let (s0, s1, s2, s3, s4, s5, s6, s7) = scores;
+            // QK has consumed this K plane. Overlap the next K copy with
+            // masking, reductions and PV after all warps finish reading K.
+            #let _ <- block_barrier_wait_async ();
+            #let next = i32_add offset 64i32;
+            #let (k, stage) <- #if i32_lt next upper { stage_plane k stage next 0i32 } #else {
+                (k, stage)
+            };
             // All 16 queries see all 64 keys only inside both window edges.
             #let full = #if i32_lt (i32_add offset 63i32) start {
                 i32_lt (i32_sub (i32_add start 15i32) offset) window
@@ -1667,12 +1674,6 @@
             #let (tile0, tile1) = warp_attn_max_local s7 tile0 tile1;
             #let tile0 <- warp_attn_local_max tile0;
             #let tile1 <- warp_attn_local_max tile1;
-            // V is ready. Reuse the K plane for the next tile while computing PV.
-            #let _ <- block_barrier_wait_async ();
-            #let next = i32_add offset 64i32;
-            #let (k, stage) <- #if i32_lt next upper { stage_plane k stage next 0i32 } #else {
-                (k, stage)
-            };
             #let sum0 = 0.0f32;
             #let sum1 = 0.0f32;
             // The probability pairs already have the operand order for the value MMAs.

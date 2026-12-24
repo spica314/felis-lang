@@ -29,6 +29,10 @@ def synthetic_rows():
         ('round-even-positive', 0.00025), ('round-even-negative', -0.00025), ('界', -0.5), ('a界', -1.5), ('   ', -0.2), ('a  b', 0),
         ('aaaa', 0), ('baaaab', 0), ('<|plamo:bos|>', 0),
         ('a<|plamo:bos|>b', 0), ('\uee00a', 0), ('\n\n\n\n', 0)]]
+    # A and U+40041 map to the same slot under Q. The entry inserted
+    # last must leave the other edge reachable through binary search.
+    rows += [['Q' + chr(cp), -1, 'NORMAL']
+             for cp in [*range(65, 81), 0x40041]]
     return rows
 
 
@@ -111,6 +115,9 @@ def verify(binary, real=False, all_pieces=False):
                  'a<|plamo:bos|>b', 'a<|plamo:aaaa|>b', '<|plamo:|>',
                  '<|plamo:'+'x'*64+'|>', '<|plamo:'+'x'*65+'|>',
                  '<|plamo:a\x1cb|>', '\x00\r\n\t', 'é𐀀\U0010ffff']
+        # Hit, same-parent collision, absent edge with an occupied slot,
+        # and absent edge with an empty slot, all under a branching node.
+        texts += ['Q' + chr(cp) for cp in (0x40041, 65, 0x80041, 90)]
         rng = random.Random(903)
         texts += [''.join(rng.choices('abx界 \n\uee00', k=rng.randrange(50))) for _ in range(150)]
         for text in texts:
@@ -118,6 +125,21 @@ def verify(binary, real=False, all_pieces=False):
         for i in range(len(rows)): checks.decode([i], oracle.decode([i]))
         for ids in ([0, 1, 2, 3, 16], [0xE3, 0x81, 0x82], [0xF0, 0x90], [0xED, 0xA0, 0x80], [255, 0, 128]):
             for skip in (False, True): checks.decode(ids, oracle.decode(ids, skip), skip)
+        # Exercise each UTF-8 continuation boundary and every truncated prefix.
+        # Encoding rejects malformed input. Decoding must leave the first
+        # unrelated ASCII byte for the next scalar after a replacement.
+        for cp in (0x80, 0x7ff, 0x800, 0xd7ff, 0xe000, 0xffff, 0x10000, 0x10ffff):
+            text = chr(cp)
+            checks.encode(text, oracle.encode(text))
+            raw = text.encode()
+            checks.decode(list(raw), text)
+            for end in range(1, len(raw)):
+                checks.add(0, raw, end, 10, -2)
+                checks.decode(list(raw[:end] + b'a'), '\ufffda')
+        for raw in (b'\xc1\xbf', b'\xe0\x9f\xbf', b'\xed\xa0\x80',
+                    b'\xf0\x8f\xbf\xbf', b'\xf4\x90\x80\x80', b'\xf5\x80\x80\x80'):
+            checks.add(0, raw, len(raw), 10, -2)
+            checks.decode(list(raw), raw.decode(errors='replace'))
         # Exact token capacity, checked failure then valid reuse of the same owner.
         checks.encode('ab', [258], limit=1); checks.encode('', [], limit=0)
         for mode, data, n, limit, code in [

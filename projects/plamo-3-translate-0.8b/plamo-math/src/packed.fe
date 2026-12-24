@@ -1653,9 +1653,9 @@
                         1i32
                         1i32
                         wait
-                } #else #if bool_and (i32_eq heads 16i32) (bool_not (i32_lt count 8192i32)) {
-                    // At long contexts four heads share each K/V load. Short
-                    // rows benefit more from one independent CTA per head.
+                } #else #if bool_and (i32_eq heads 16i32) (bool_not (i32_lt count 1921i32)) {
+                    // From 31 tiles (1921 keys), share K/V across four heads.
+                    // Below that, keep more CTAs in flight with one head per CTA.
                     IO::cu_launch_loaded_sequence10_wait
                         plamo-math::inference_ptx::joined_pre_norm
                         plamo-math::packed_ptx::joined_qkv

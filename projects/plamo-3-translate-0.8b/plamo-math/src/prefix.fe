@@ -205,13 +205,12 @@
         #let entry <- get_entry module "fp16_mma_prefill_gate";
         (module, entry)
     };
-    #let (status, down_module) <- plamo-math::tensor_ptx::load_prefill_down ();
-    #let _ <- check status;
-    #let down_entry <- get_entry down_module "bf16_mma_prefill_down";
-    #let (fp16_down_module, fp16_down_entry) <- #if residual { (0i64, 0i64) } #else #if warp_owned {
-        #let (status, module) <- plamo-math::tensor_ptx::load_fp16_prefill_down ();
+    // The diagnostic path uses BF16 throughout. FP16 always needs the
+    // 64-row kernel, including for short suffixes of longer requests.
+    #let (down_module, down_entry) <- #if residual {
+        #let (status, module) <- plamo-math::tensor_ptx::load_prefill_down ();
         #let _ <- check status;
-        #let entry <- get_entry module "fp16_mma_prefill_down";
+        #let entry <- get_entry module "bf16_mma_prefill_down";
         (module, entry)
     } #else {
         #let (status, module) <- plamo-math::tensor_ptx::load_fp16_prefill_down_pipelined ();
@@ -219,6 +218,12 @@
         #let entry <- get_entry module "fp16_mma_prefill_down_pipelined";
         (module, entry)
     };
+    #let (tall_module, tall_entry) <- #if residual { (0i64, 0i64) } #else #if warp_owned {
+        #let (status, module) <- plamo-math::tensor_ptx::load_fp16_prefill_down ();
+        #let _ <- check status;
+        #let entry <- get_entry module "fp16_mma_prefill_down";
+        (module, entry)
+    } #else { (0i64, 0i64) };
     #let (status, wide) <- plamo-math::tensor_ptx::load_bf16_mma_prefill ();
     #let _ <- check status;
     #let (qkv_module, qkv_entry) <- #if residual { (0i64, 0i64) } #else #if warp_owned {
@@ -307,7 +312,7 @@
         (wide, qkv_module)
         (gate_module, fp16_gate_module)
         gate_pad_module
-        (down_module, fp16_down_module)
+        (down_module, tall_module)
         swiglu
         (finish, next_norm)
         norm
@@ -322,7 +327,7 @@
                 (we, qkv_entry)
                 (gate_entry, fp16_gate_entry)
                 gate_pad
-                (down_entry, fp16_down_entry)
+                (down_entry, tall_entry)
                 se
                 (fe, next_entry)
                 ne
@@ -342,7 +347,7 @@
 #pub #fn unload : (modules : Modules) -> () #with IO {
     #match modules {
         Modules::modules copy pad (wide, qkv_module) (gate_module, fp16_gate_module) gate_pad_module
-            (down_module, fp16_down_module) swiglu (finish, next_norm) norm prep prefix weight_module
+            (down_module, tall_module) swiglu (finish, next_norm) norm prep prefix weight_module
             (OutputModules::output_modules out_pack out_weight out_mma out_norm) _ =>
             {
                 #let s <- IO::cu_module_unload out_norm;
@@ -371,8 +376,8 @@
                 #let _ <- check s;
                 #let s <- IO::cu_module_unload swiglu;
                 #let _ <- check s;
-                #let _ <- #if i64_eq fp16_down_module 0i64 { () } #else {
-                    #let s <- IO::cu_module_unload fp16_down_module;
+                #let _ <- #if i64_eq tall_module 0i64 { () } #else {
+                    #let s <- IO::cu_module_unload tall_module;
                     check s
                 };
                 #let s <- IO::cu_module_unload down_module;
@@ -730,8 +735,8 @@
         (
             Chunk::chunk tokens y z gate active projected scratch packed_weights qkv,
             Buffer::buffer n post,
-            Entries::entries _ _ _ (gate_mma, fp16_gate_mma) gate_pack (down_mma, fp16_down_mma)
-                swiglu (finish, next_norm) _ _ (_, tall) weight_pack (OutputEntries::output_entries _ _ _ _ residual)
+            Entries::entries _ _ _ (gate_mma, fp16_gate_mma) gate_pack (down_mma, tall_mma)
+                swiglu (finish, next_norm) _ _ (_, warp_owned) weight_pack (OutputEntries::output_entries _ _ _ _ residual)
         ) =>
             {
                 // FP16 gate/up and down can move logits past the BF16 tolerance even
@@ -851,6 +856,10 @@
                     #let _ <- check s;
                     (scratch, d, packed_weights, projected, down_cache)
                 } #else {
+                    // With up to 768 padded rows the smaller blocks
+                    // distribute the projection over more SMs.
+                    #let tall = #if warp_owned { i32_lt 768i32 capacity } #else { false };
+                    #let fp16_down_mma = #if tall { tall_mma } #else { down_mma };
                     #match down_cache {
                         Option::none _ =>
                             {

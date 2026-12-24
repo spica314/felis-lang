@@ -400,6 +400,10 @@ These per-thread operations emit `ld.global.v4.b32` and `st.global.v4.b32`.
 The caller provides a 16-byte-aligned base address, an index that is a
 multiple of four, and four accessible elements. The index counts elements.
 
+The two-element variants `device_get_v2` and `device_set_v2` use pairs
+and emit `ld.global.v2.b32` and `st.global.v2.b32`. They require an
+8-byte-aligned base, an even element index and two accessible elements.
+
 ## Floating-point maximum
 
 `std_core::ptx::max_f32 a b` takes two `f32` values in PTX and returns an

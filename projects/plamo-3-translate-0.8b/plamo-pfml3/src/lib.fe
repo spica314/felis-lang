@@ -78,8 +78,10 @@
             #if i32_lt c 0i32 {
                 #break (text, false);
             };
-            #let (text, reserved) = #if i32_lte 8i32 (i32_sub n p) {
-                #loop (text : ArrayVL u8 = text) (j : i32 = 0i32) {
+            // Only ASCII < can start the reserved prefix. Its first byte
+            // is already checked by the scalar comparison.
+            #let (text, reserved) = #if bool_and (i32_eq c 60i32) (i32_lte 8i32 (i32_sub n p)) {
+                #loop (text : ArrayVL u8 = text) (j : i32 = 1i32) {
                     #if i32_gte j 8i32 {
                         #break (text, true);
                     };
@@ -156,6 +158,27 @@
         #loop (out : ArrayVL u8 = out) (text : ArrayVL u8 = text) (i : i32 = 0i32) {
             #if i32_gte i n {
                 #break (out, text);
+            };
+            // Copy eight bytes per iteration. Both buffers may be unaligned.
+            #if i32_gte (i32_sub n i) 8i32 {
+                #let dest = i32_add p i;
+                #let (text, b) = array_get text i;
+                #let out = array_set out dest b;
+                #let (text, b) = array_get text (i32_add i 1i32);
+                #let out = array_set out (i32_add dest 1i32) b;
+                #let (text, b) = array_get text (i32_add i 2i32);
+                #let out = array_set out (i32_add dest 2i32) b;
+                #let (text, b) = array_get text (i32_add i 3i32);
+                #let out = array_set out (i32_add dest 3i32) b;
+                #let (text, b) = array_get text (i32_add i 4i32);
+                #let out = array_set out (i32_add dest 4i32) b;
+                #let (text, b) = array_get text (i32_add i 5i32);
+                #let out = array_set out (i32_add dest 5i32) b;
+                #let (text, b) = array_get text (i32_add i 6i32);
+                #let out = array_set out (i32_add dest 6i32) b;
+                #let (text, b) = array_get text (i32_add i 7i32);
+                #let out = array_set out (i32_add dest 7i32) b;
+                #continue out text (i32_add i 8i32);
             };
             #let (text, b) = array_get text i;
             #continue (array_set out (i32_add p i) b) text (i32_add i 1i32);

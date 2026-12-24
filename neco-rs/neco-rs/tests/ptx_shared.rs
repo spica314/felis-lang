@@ -79,6 +79,25 @@ const EXCHANGE: &str = r#"
 v
 "#;
 #[test]
+fn forwarded_views_reuse_registers_across_branches() {
+    let ptx = Temp::new()
+        .compile(
+            r#"
+#let a = #if i32_lt tid_x n { n } #else { 1i32 };
+#let b = #if i32_eq a 1i32 { tid_x } #else { a };
+#let c = #if i32_lt b n { a } #else { b };
+device_set v tid_x c
+"#,
+            "",
+        )
+        .unwrap();
+    // Only the device_set result needs a pointer move. The unchanged
+    // incoming view must not acquire temporary registers on every edge.
+    assert!(ptx.matches("mov.b64 ").count() <= 1, "{ptx}");
+    assert!(ptx.contains("st.global.u32"), "{ptx}");
+}
+
+#[test]
 fn public_static_shared_exchange_ptx() {
     let ptx = Temp::new().compile(EXCHANGE, "").unwrap();
     assert!(ptx.contains(".shared .align 16 .b8 shared_0[256]"), "{ptx}");
@@ -379,9 +398,28 @@ fn shared_cuda_multiwarp_blocks_partial_tiles() {
         t
     })
     .collect();
+    // Four simultaneous rotations of three values move the reversed
+    // element into a. Sequential copies would destroy the cycle.
+    let rotation = Temp::new();
+    rotation
+        .compile(
+            r#"
+#let (v, x) <- device_get v (i32_sub 63i32 tid_x);
+#let y <- #loop (a : i32 = tid_x) (b : i32 = x) (c : i32 = n) (i : i32 = 0i32) {
+    #if i32_lt i 4i32 {
+        #continue b c a (i32_add i 1i32);
+    } #else { #break a; };
+};
+device_set v (i32_add n tid_x) y
+"#,
+            "",
+        )
+        .unwrap();
     let output = std::process::Command::new("timeout")
         .args(["60s", "python3", "-B"])
         .arg(root.join("tests/ptx_shared_check.py"))
+        .arg("--rotation")
+        .arg(rotation.0.join(".neco/kernel.ptx"))
         .args(cases.iter().map(|t| t.0.join(".neco/kernel.ptx")))
         .output()
         .unwrap();
@@ -503,12 +541,16 @@ fn public_vector_device_access_and_approximate_math_ptx() {
     let source = r#"
 #use std_core::ptx::PTX;
 #use std_core::ptx::DeviceView;
+#use std_core::ptx::device_get_v2;
+#use std_core::ptx::device_set_v2;
 #use std_core::ptx::device_get_v4;
 #use std_core::ptx::device_set_v4;
 #use std_core::ptx::exp2_approx_f32;
 #use std_core::ptx::div_approx_f32;
 #fn kernel : (v : DeviceView f32) -> DeviceView f32 #with PTX {
  #let (v,(a,b,c,d)) <- device_get_v4 v 0i32;
+ #let v <- device_set_v2 v 2i32 (a,b);
+ #let (v,(a,b)) <- device_get_v2 v 2i32;
  #let c <- exp2_approx_f32 c;
  #let c <- div_approx_f32 c d;
  device_set_v4 v 4i32 (a,b,c,d)
@@ -517,6 +559,10 @@ fn public_vector_device_access_and_approximate_math_ptx() {
 #entrypoint main; #fn main : () { () }
 "#;
     let ptx = Temp::new().source(source).unwrap();
+    assert_eq!(ptx.matches("ld.global.v2.b32").count(), 1, "{ptx}");
+    assert_eq!(ptx.matches("st.global.v2.b32").count(), 1, "{ptx}");
+    let wrong_width = source.replace("device_set_v2 v", "device_set_v4 v");
+    assert!(Temp::new().source(&wrong_width).is_err());
     assert_eq!(ptx.matches("ld.global.v4.b32").count(), 1, "{ptx}");
     assert_eq!(ptx.matches("st.global.v4.b32").count(), 1, "{ptx}");
     assert_eq!(ptx.matches("ex2.approx.f32").count(), 1, "{ptx}");

@@ -1,5 +1,5 @@
 use crate::{Result, core_ir as c};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::error;
 
@@ -13,7 +13,7 @@ pub(super) fn emit(
     Emitter::new(verified.module(), entry)?.compile(name, target, warp_block_x)
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 struct Register {
     ty: c::TypeId,
     name: String,
@@ -42,12 +42,39 @@ impl<'a> Emitter<'a> {
             shared: String::new(),
             shared_count: 0,
         };
-        for b in &module.functions[function.0].blocks {
-            for v in b
-                .parameters
-                .iter()
-                .chain(b.instructions.iter().map(|i| &i.result))
-            {
+        let f = &module.functions[function.0];
+        // Expanded helpers forward every live view through many branches.
+        // A block parameter with one common incoming register needs no copy.
+        // Only reuse already allocated registers. Loop headers with unresolved
+        // back edges keep their own registers for parallel assignment.
+        let mut incoming = vec![Vec::new(); f.blocks.len()];
+        for block in &f.blocks {
+            if let Some(term) = &block.terminator {
+                for edge in term.edges() {
+                    incoming[edge.block.index].push(edge);
+                }
+            }
+        }
+        for (index, b) in f.blocks.iter().enumerate() {
+            for (slot, v) in b.parameters.iter().enumerate() {
+                let edges = &incoming[index];
+                let common = edges.first().and_then(|first| {
+                    let regs = this.values.get(&first.arguments[slot])?;
+                    (index != f.entry.index
+                        && edges
+                            .iter()
+                            .all(|edge| this.values.get(&edge.arguments[slot]) == Some(regs)))
+                    .then(|| regs.clone())
+                });
+                let regs = match common {
+                    Some(regs) => regs,
+                    None => this.allocate(v.ty)?,
+                };
+                this.values.insert(v.id, regs);
+                this.types.insert(v.id, v.ty);
+            }
+            for ins in &b.instructions {
+                let v = &ins.result;
                 let regs = this.allocate(v.ty)?;
                 this.values.insert(v.id, regs);
                 this.types.insert(v.id, v.ty);
@@ -113,20 +140,29 @@ impl<'a> Emitter<'a> {
         }
         Ok(())
     }
-    /// Snapshot every source before writing any destination; this handles
-    /// exchanges and longer cycles, including aggregate leaves, on one edge.
+    /// Preserve parallel assignment for exchanges and longer cycles.
+    /// Only sources also written on this edge need a snapshot.
     fn edge(&mut self, edge: &c::Edge) -> Result<()> {
         let params = &self.module.functions[self.function.0].blocks[edge.block.index].parameters;
         let mut copies = vec![];
+        let mut written = BTreeSet::new();
         for (parameter, argument) in params.iter().zip(&edge.arguments) {
-            let src = self.values[argument].clone();
-            let dst = self.values[&parameter.id].clone();
-            let temps = self.allocate(parameter.ty)?;
-            self.copy(&temps, &src)?;
-            copies.push((dst, temps));
+            let src = &self.values[argument];
+            let dst = &self.values[&parameter.id];
+            if src != dst {
+                written.extend(dst.iter().map(|r| r.name.clone()));
+                copies.push((parameter.ty, dst.clone(), src.clone()));
+            }
         }
-        for (dst, temp) in copies {
-            self.copy(&dst, &temp)?;
+        for (ty, _, src) in &mut copies {
+            if src.iter().any(|r| written.contains(&r.name)) {
+                let temps = self.allocate(*ty)?;
+                self.copy(&temps, src)?;
+                *src = temps;
+            }
+        }
+        for (_, dst, src) in copies {
+            self.copy(&dst, &src)?;
         }
         self.instruction(format!("bra B{}", edge.block.index));
         Ok(())
@@ -609,8 +645,12 @@ impl<'a> Emitter<'a> {
         } else {
             "global"
         };
-        if matches!(name, "device_get_v4" | "device_set_v4") {
-            let load = name == "device_get_v4";
+        if matches!(
+            name,
+            "device_get_v2" | "device_set_v2" | "device_get_v4" | "device_set_v4"
+        ) {
+            let width = if name.ends_with("_v2") { 2 } else { 4 };
+            let load = name.starts_with("device_get_");
             let registers = if load {
                 &dst[1..]
             } else {
@@ -622,9 +662,9 @@ impl<'a> Emitter<'a> {
                 .collect::<Vec<_>>()
                 .join(", ");
             let instruction = if load {
-                format!("ld.global.v4.b32 {{{words}}}, [{}]", address.name)
+                format!("ld.global.v{width}.b32 {{{words}}}, [{}]", address.name)
             } else {
-                format!("st.global.v4.b32 [{}], {{{words}}}", address.name)
+                format!("st.global.v{width}.b32 [{}], {{{words}}}", address.name)
             };
             self.instruction(instruction);
         } else if matches!(name, "device_get" | "device_get_streaming" | "shared_get") {

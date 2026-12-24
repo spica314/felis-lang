@@ -86,6 +86,12 @@
 #pub #use pack_f16x2;
 #pub #use unpack_f16_low;
 
+#bind_builtin "device_get_v2" #as device_get_v2;
+#pub #use device_get_v2;
+
+#bind_builtin "device_set_v2" #as device_set_v2;
+#pub #use device_set_v2;
+
 #bind_builtin "device_get_v4" #as device_get_v4;
 #pub #use device_get_v4;
 

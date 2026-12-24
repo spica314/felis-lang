@@ -27,38 +27,39 @@
 #pub #fn utf8_next : (bytes : ArrayVL u8) -> (n : i32) -> (p : i32) -> (ArrayVL u8, i32, i32) {
     #let (bytes, b) = array_get bytes p;
     #let b = i32_from_u8 b;
-    #if i32_lt b 128i32 { (bytes, b, i32_add p 1i32) } #else {
-        #let count = #if bool_and (i32_gte b 194i32) (i32_lte b 223i32) { 2i32 } #else {
-            #if bool_and (i32_gte b 224i32) (i32_lte b 239i32) { 3i32 } #else {
-                #if bool_and (i32_gte b 240i32) (i32_lte b 244i32) { 4i32 } #else { 0i32 }
-            }
-        };
-        #if i32_eq count 0i32 { (bytes, -1i32, i32_add p 1i32) } #else {
-            #let initial = #if i32_eq count 2i32 { i32_sub b 192i32 } #else {
-                #if i32_eq count 3i32 { i32_sub b 224i32 } #else { i32_sub b 240i32 }
-            };
-            #loop (bytes : ArrayVL u8 = bytes) (j : i32 = 1i32) (cp : i32 = initial) {
-                #if i32_eq j count {
-                    #break (bytes, cp, i32_add p j);
-                };
-                #if i32_gte j (i32_sub n p) {
-                    #break (bytes, -1i32, i32_add p j);
-                };
-                #let (bytes, x) = array_get bytes (i32_add p j);
-                #let x = i32_from_u8 x;
-                #let lo = #if bool_and (i32_eq j 1i32) (i32_eq b 224i32) { 160i32 } #else {
-                    #if bool_and (i32_eq j 1i32) (i32_eq b 240i32) { 144i32 } #else { 128i32 }
-                };
-                #let hi = #if bool_and (i32_eq j 1i32) (i32_eq b 237i32) { 159i32 } #else {
-                    #if bool_and (i32_eq j 1i32) (i32_eq b 244i32) { 143i32 } #else { 191i32 }
-                };
-                #if bool_or (i32_lt x lo) (i32_gt x hi) {
-                    #break (bytes, -1i32, i32_add p j);
-                };
-                #continue bytes (i32_add j 1i32) (i32_add (i32_mul cp 64i32) (i32_sub x 128i32));
-            }
-        }
-    }
+    #let next = i32_add p 1i32;
+    #if i32_lt b 128i32 { #return (bytes, b, next); };
+    #if bool_or (i32_lt b 194i32) (i32_gt b 244i32) {
+        #return (bytes, -1i32, next);
+    };
+    // The first continuation excludes overlong encodings, surrogates
+    // and code points above U+10FFFF. Later bytes all use 80..BF.
+    #if i32_gte next n { #return (bytes, -1i32, next); };
+    #let (bytes, x) = array_get bytes next;
+    #let x = i32_from_u8 x;
+    #let lo = #if i32_eq b 224i32 { 160i32 } #else #if i32_eq b 240i32 { 144i32 } #else { 128i32 };
+    #let hi = #if i32_eq b 237i32 { 159i32 } #else #if i32_eq b 244i32 { 143i32 } #else { 191i32 };
+    #if bool_or (i32_lt x lo) (i32_gt x hi) { #return (bytes, -1i32, next); };
+    #let next = i32_add next 1i32;
+    #let x = i32_sub x 128i32;
+    #if i32_lt b 224i32 {
+        #return (bytes, i32_add (i32_mul (i32_sub b 192i32) 64i32) x, next);
+    };
+    #if i32_gte next n { #return (bytes, -1i32, next); };
+    #let (bytes, y) = array_get bytes next;
+    #let y = i32_from_u8 y;
+    #if bool_or (i32_lt y 128i32) (i32_gt y 191i32) { #return (bytes, -1i32, next); };
+    #let next = i32_add next 1i32;
+    #let xy = i32_add (i32_mul x 64i32) (i32_sub y 128i32);
+    #if i32_lt b 240i32 {
+        #return (bytes, i32_add (i32_mul (i32_sub b 224i32) 4096i32) xy, next);
+    };
+    #if i32_gte next n { #return (bytes, -1i32, next); };
+    #let (bytes, z) = array_get bytes next;
+    #let z = i32_from_u8 z;
+    #if bool_or (i32_lt z 128i32) (i32_gt z 191i32) { #return (bytes, -1i32, next); };
+    #let xyz = i32_add (i32_mul xy 64i32) (i32_sub z 128i32);
+    (bytes, i32_add (i32_mul (i32_sub b 240i32) 262144i32) xyz, i32_add next 1i32)
 }
 #fn replace_valid : (bytes : ArrayVL u8) -> (n : i32) -> (ArrayVL u8, ArrayVL u8, i32) {
     #loop

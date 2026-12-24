@@ -119,6 +119,7 @@ def main():
     p.add_argument('exchange')
     p.add_argument('shared')
     p.add_argument('global_only')
+    p.add_argument('--rotation', help='optional one-block cyclic copy test')
     p.add_argument('--benchmark', action='store_true')
     args = p.parse_args()
     driver = Driver()
@@ -128,6 +129,9 @@ def main():
         for label, function, floating in zip(('exchange', 'shared', 'global'), functions, (False, True, True)):
             for n, block in [(64,(64,1,1)), (128,(32,2,1)), (173,(8,4,2)), (65,(8,8,1))]:
                 result['checks'].append({'kernel': label, **driver.run(function,n,block,floating)})
+        if args.rotation:
+            result['checks'].append({'kernel': 'rotation', **driver.run(
+                driver.load(args.rotation), 64, (64, 1, 1), False)})
         if args.benchmark:
             result['benchmarks'] = []
             # Alternate global/shared order across sizes. Each sample synchronizes.

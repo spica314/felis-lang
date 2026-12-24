@@ -327,7 +327,7 @@
     (DeviceView f32, DeviceView f32, DeviceView f32)
     #with PTX
 {
-    #let s <- shared_i32 3072i32;
+    #let s <- shared_i32 6144i32;
     #let (x, w, out, s) <- plamo-math::tensor_ptx::fp16_output_k32
         x w out s m false;
     #let _ <- shared_end s;

@@ -714,8 +714,12 @@ impl Checker<'_> {
             }
             return Ok(Ty::Tuple(vec![source, destination]));
         }
-        if matches!(id, "device_get_v4" | "device_set_v4") {
-            let load = id == "device_get_v4";
+        if matches!(
+            id,
+            "device_get_v2" | "device_set_v2" | "device_get_v4" | "device_set_v4"
+        ) {
+            let width = if id.ends_with("_v2") { 2 } else { 4 };
+            let load = id.starts_with("device_get_");
             if !self.ptx || args.len() != if load { 2 } else { 3 } {
                 return Err(err(
                     "vector access requires PTX, view, index and optional vector",
@@ -733,7 +737,7 @@ impl Checker<'_> {
             }
             let index = self.expr(&args[1], env)?;
             self.expect(&index, &scalar("i32"))?;
-            let vector = Ty::Tuple(vec![fields[0].clone(); 4]);
+            let vector = Ty::Tuple(vec![fields[0].clone(); width]);
             if load {
                 return Ok(Ty::Tuple(vec![view, vector]));
             }
